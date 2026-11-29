@@ -349,13 +349,161 @@ ok("수정로그 창 — 판마다 날짜 · 고친 것", dl.isVisible() and dl.
    and km.CHANGE_LOG[0][1] in html and km.CHANGE_LOG[0][2][0] in html, html[:200])
 days = [c[0] for c in km.CHANGE_LOG]
 ok("새것이 위(날짜가 내려간다)", days == sorted(days, reverse=True), days)
-ok("절마다 한 줄 이상 다섯 줄 안쪽 · 한 줄 90자 안쪽",
-   all(1 <= len(c[2]) <= 5 and all(0 < len(t) <= 90 for t in c[2]) for c in km.CHANGE_LOG))
+ok("절마다 한 줄 이상 네 줄 안쪽 · 한 줄 40자 안쪽 · 'OO 추가 · 제거 · 변경 · 수정' 으로 끝난다(v1.41 — 짧게)",
+   all(1 <= len(c[2]) <= 4 and all(0 < len(t) <= 40 and re.search(r"(추가|제거|변경|수정)$", t) for t in c[2])
+       for c in km.CHANGE_LOG), [t for c in km.CHANGE_LOG for t in c[2] if len(t) > 40])
 ok("절마다 어느 판인지(일정관리기 · 업무자료검색 판 번호)", all(re.search(r"\d+\.\d+", c[1]) for c in km.CHANGE_LOG)
    and "일정관리기 v" in km.CHANGE_LOG[0][1] and "업무자료검색 v" in km.CHANGE_LOG[0][1], km.CHANGE_LOG[0][1])
 ok("글로도(change_log_text)", km.change_log_text().startswith(f"■ {days[0]}  {km.CHANGE_LOG[0][1]}\n  · "))
 dl.close()
 v.shutdown()
+
+print("[12] v1.41 K4 — 같은 문구 기억(문구마다 받은 사람 · 두 프로그램 · 계정과 맞추기)")
+K = kh.campaign_key(km.MODE_TEXT, "안녕하세요\n11월 프로모션", "")
+ok("글 문구 표 — 띄어쓰기 · 줄바꿈 모양은 보지 않는다", K and K == kh.campaign_key(km.MODE_TEXT, "  안녕하세요 11월   프로모션 ", ""))
+ok("글이 다르면 다른 문구", K != kh.campaign_key(km.MODE_TEXT, "안녕하세요 12월 프로모션", ""))
+ok("방식을 안 골랐거나 글이 비면 표 없음", kh.campaign_key(-1, "x", "") == "" and kh.campaign_key(km.MODE_TEXT, "  ", "") == "")
+IA, IB, IC = TMP / "a.png", TMP / "b.png", TMP / "c.png"
+IA.write_bytes(b"PNG-A")
+IB.write_bytes(b"PNG-A")
+IC.write_bytes(b"PNG-C")
+ok("그림은 파일 내용으로(이름이 달라도 같은 그림이면 같은 문구 · 그림만 보내면 글은 안 본다)",
+   kh.campaign_key(km.MODE_IMAGE, "", str(IA)) == kh.campaign_key(km.MODE_IMAGE, "무시", str(IB))
+   != kh.campaign_key(km.MODE_IMAGE, "", str(IC)))
+ok("그림+글은 둘 다 본다", kh.campaign_key(km.MODE_IMAGE_TEXT, "a", str(IA)) != kh.campaign_key(km.MODE_IMAGE_TEXT, "b", str(IA))
+   != kh.campaign_key(km.MODE_TEXT, "a", ""))
+ok("그림 파일이 없으면 표 없음", kh.campaign_key(km.MODE_IMAGE, "", str(TMP / "없음.png")) == "")
+ok("문구 이름 — 글의 첫 줄 · 그림만이면 파일 이름", kh.campaign_title(km.MODE_TEXT, "\n  첫 줄\n둘째", "") == "첫 줄"
+   and kh.campaign_title(km.MODE_IMAGE, "글", str(IA)) == "a.png")
+CA, _b = pc("CA")
+cb = kh.CampaignBook(tsv=CA / "data" / "customers.tsv")
+ok("처음엔 아무도 안 받았다", cb.count(K) == 0 and not cb.has(K, "홍길동"))
+ok("받은 사람 적기 — 두 번 적어도 한 번 · 이름 앞뒤 빈칸은 같은 사람",
+   cb.add(K, "안녕하세요", "홍길동", T1) and not cb.add(K, "안녕하세요", " 홍길동 ") and cb.count(K) == 1 and cb.has(K, " 홍길동"))
+ok("파일은 customers.tsv 옆(두 프로그램이 같이 본다)", (CA / "data" / "customers.campaigns.json").is_file())
+cb_side = kh.CampaignBook(tsv=CA / "data" / "customers.tsv")       # 옆 프로그램(업무자료검색)
+cb_side.add(K, "안녕하세요", "김민")
+ok("옆 프로그램이 적은 것도 보이고, 더 적어도 덮지 않는다", cb.has(K, "김민") and cb.add(K, "안녕하세요", "이영희")
+   and cb_side.count(K) == 3)
+GC = Drive()
+cb.sync(GC, "me@example.com")
+up = json.loads(GC.files[kh.CAMP_REMOTE])
+ok("계정에 올린다(kakao_campaigns.json — 발송 기록 파일과 따로)", set(up["c"][K]["n"]) == {"홍길동", "김민", "이영희"}
+   and kh.REMOTE_NAME not in GC.files, up)
+CB2, _b = pc("CB")
+cb_b = kh.CampaignBook(tsv=CB2 / "data" / "customers.tsv")
+ok("다른 PC — 맞추면 그 PC 에서 받은 사람도 안다", cb_b.sync(GC, "me@example.com") and cb_b.has(K, "홍길동") and cb_b.count(K) == 3)
+cb_b.add(K, "안녕하세요", "박철수")
+cb.add(K, "안녕하세요", "최지우")
+cb_b.sync(GC, "me@example.com")
+cb.sync(GC, "me@example.com")
+cb_b.sync(GC, "me@example.com")
+ok("두 PC 가 따로 보낸 것도 모두 합친다(합집합)", cb.count(K) == 5 and cb_b.count(K) == 5)
+ok("이름마다 처음 받은 시각을 남긴다", json.loads(GC.files[kh.CAMP_REMOTE])["c"][K]["n"]["홍길동"] == T1)
+w0 = GC.writes
+cb.sync(GC, "me@example.com")
+ok("바뀐 것이 없으면 올리지 않는다", GC.writes == w0)
+GC.files[kh.CAMP_REMOTE] = "{깨짐"
+ok("계정 파일이 깨졌으면 쓰지 않는다(남의 것을 덮지 않게)", not cb.sync(GC, "me@example.com")
+   and GC.files[kh.CAMP_REMOTE] == "{깨짐" and cb.count(K) == 5)
+GO = Drive()
+GO.files[kh.CAMP_REMOTE] = json.dumps({"v": 1, "c": {K: {"t": "x", "n": {"남의손님": T1}}}})
+cb.sync(GO, "other@example.com")
+ok("다른 계정으로 맞추면 이 PC 사본을 올리지 않고 그 계정 것으로", cb.count(K) == 1 and cb.has(K, "남의손님")
+   and "홍길동" not in GO.files[kh.CAMP_REMOTE])
+many = kh.CampaignBook(tsv=TMP / "many" / "customers.tsv")
+for i in range(kh.CAMP_MAX + 5):
+    many.add(f"{i:016x}", f"문구{i}", "손님", km.stamp(NOW - timedelta(days=100 - i)))
+doc = many._read()
+ok(f"문구는 {kh.CAMP_MAX}개까지 — 가장 오래 안 보낸 것부터 버린다", len(doc["c"]) == kh.CAMP_MAX and f"{0:016x}" not in doc["c"]
+   and f"{kh.CAMP_MAX + 4:016x}" in doc["c"])
+ok("로그 줄 — '같은 문구 받음' 건너뜀도 이름을 읽는다", kh.parse_line(f"⏭ {T1} → 건너뜀: 같은 문구 받음: 홍길동")
+   == (T1, "skip", "홍길동", "같은 문구 받음: 홍길동"))
+
+print("[13] v1.41 화면 — '같은 문구 건너뛰기' 칸 · 받은 사람 수 · 끝나거나 저절로 멈추면 폰 알림(K5)")
+CF, bf = pc("CF")
+PUSH = []
+pv2 = km.Prefs(TMP / "pv2.json")
+v2 = kv.KakaoMacroView(prefs=pv2, store=km.CustomerStore(CF / "data" / "customers.tsv"), env=kv.QtEnv(win=kw.NullWin()),
+                       history=bf, notify=lambda t, b: PUSH.append((t, b)))
+v2.show()
+ok("보낼 내용 칸에 '같은 문구를 이미 받은 사람은 건너뛰기'(처음엔 꺼짐)",
+   v2.chk_same.text() == "같은 문구를 이미 받은 사람은 건너뛰기" and not v2.chk_same.isChecked() and v2.lbl_same.text() == "")
+v2.rb_modes[0].click()
+v2.memo.setPlainText("11월 프로모션 안내")
+key2 = v2._current_key()
+v2.campaigns.add(key2, "11월 프로모션 안내", "홍길동")
+v2._paint_same()
+ok("이 문구를 받은 사람 수", v2.lbl_same.text() == "이 문구를 받은 사람 1명", v2.lbl_same.text())
+v2.chk_same.setChecked(True)
+ok("켜면 설정에 남고 '— 건너뜁니다'", pv2.option("skipsame") and v2.lbl_same.text() == "이 문구를 받은 사람 1명 — 건너뜁니다")
+v2.memo.setPlainText("다른 문구")
+ok("글을 바꾸면 잠시 뒤 다시 센다", wait(lambda: v2.lbl_same.text() == "", 2))
+v2.memo.setPlainText("11월 프로모션 안내")
+wait(lambda: v2.lbl_same.text() != "", 2)
+v2.set_running(True)
+ok("도는 동안은 칸을 바꿀 수 없다", not v2.chk_same.isEnabled())
+ok("받은 사람은 건너뛰라고 엔진에 답한다", v2.already_got("홍길동") and not v2.already_got("김민"))
+v2.got_it("김민")
+ok("보낸 사람은 적는다", v2.campaigns.has(key2, "김민"))
+v2.set_running(False)
+ok("끝나면 칸이 다시 켜지고 숫자가 는다", v2.chk_same.isEnabled() and "2명" in v2.lbl_same.text(), v2.lbl_same.text())
+v2.chk_same.setChecked(False)
+v2.set_running(True)
+ok("끄고 돌리면 건너뛰지 않는다", not v2.already_got("홍길동"))
+v2.got_it("이영희")
+v2.set_running(False)
+ok("…그래도 받은 사람은 적는다(나중에 켜면 쓴다)", v2.campaigns.has(key2, "이영희"))
+pv2.set_option("skipsame", True)
+v2._on_prefs_changed()
+ok("다른 PC 에서 켰으면 칸도 따라간다", v2.chk_same.isChecked())
+v2.tray_balloon("A1Auto — 정상 종료", "성공 3 · 건너뜀 0 · 처리 3건")
+ok("정상 종료 → 폰 알림 '카톡 매크로 — 정상 종료' · 결과 · PC 이름", PUSH and PUSH[-1][0] == "카톡 매크로 — 정상 종료"
+   and PUSH[-1][1] == "성공 3 · 건너뜀 0 · 처리 3건 · CF-PC", PUSH)
+v2.tray_balloon("A1Auto — 카카오톡 창 이탈 — 오발송 방지", "성공 1 · 건너뜀 0 · 처리 1건")
+ok("저절로 멈춤 → '카톡 매크로 — 멈춤: 까닭'", PUSH[-1][0] == "카톡 매크로 — 멈춤: 카카오톡 창 이탈 — 오발송 방지", PUSH[-1])
+n0 = len(PUSH)
+v2.tray_balloon("A1Auto — 사용자 중단", "x")
+v2.tray_balloon("A1Auto — 프로그램 종료", "x")
+ok("직접 멈춘 것(사용자 중단 · 프로그램 종료)은 보내지 않는다", len(PUSH) == n0)
+pv2.set_option("notify", False)
+v2.tray_balloon("A1Auto — 정상 종료", "x")
+ok("환경설정에서 끄면 보내지 않는다", len(PUSH) == n0)
+v2.open_env()
+ed = v2._dlg_env
+ok("환경설정 — '끝나거나 저절로 멈추면 폰으로 알림'(지금 값)", ed.chk_notify.text() == "끝나거나 저절로 멈추면 폰으로 알림"
+   and not ed.chk_notify.isChecked())
+ed.chk_notify.setChecked(True)
+ed.on_apply()
+ok("[닫기(적용)] 하면 켜진다", pv2.option("notify"))
+v3 = kv.KakaoMacroView(prefs=km.Prefs(TMP / "pv3.json"), store=km.CustomerStore(CF / "data" / "customers.tsv"),
+                       env=kv.QtEnv(win=kw.NullWin()), history=bf)
+v3.tray_balloon("A1Auto — 정상 종료", "x")
+ok("앱이 알림 길을 안 넣었으면(notify 없음) 아무 일 없다", len(PUSH) == n0)
+from planner import members as mb  # noqa: E402
+
+
+class _Auth:
+    @staticmethod
+    def _headers():
+        return {"Authorization": "Bearer T-me"}
+
+
+CALLS = []
+
+
+def _post(url, json=None, headers=None, timeout=None):
+    CALLS.append((url, json, headers))
+    return type("R", (), {"status_code": 200})()
+
+
+ok("앱이 넣는 알림 길(members.notify) — 서버 /api/push/notify 에 제목 · 글 · 내 토큰",
+   mb.notify(_Auth, "제목", "글", post=_post) and CALLS[0][0].endswith("/api/push/notify")
+   and CALLS[0][1] == {"title": "제목", "body": "글"} and CALLS[0][2]["Authorization"] == "Bearer T-me", CALLS)
+ok("실패해도 조용히 False", not mb.notify(_Auth, "제목", "글", post=lambda *a, **k: 1 / 0))
+ok("검사(리눅스)에서는 진짜 서버로 보내지 않는다", not mb.notify(_Auth, "제목", "글") or mb.ENABLED)
+v2.shutdown()
+v3.shutdown()
 
 print()
 print(f"{len(FAIL)}건 실패" if FAIL else "전부 통과", flush=True)

@@ -45,8 +45,13 @@ const exeOf = (rel) => (rel.assets || []).find((a) =>
 const isMembers = (req) => /^\/api\/members(\?|$)/.test(req.url || "")
   || new URL(req.url || "/", "http://x").searchParams.get("route") === "members";
 
+// 폰 알림(/api/push/notify — v1.41 카톡 매크로가 끝나거나 멈추면 PC 가 부른다)도 이 함수가 받는다(같은 까닭)
+const isNotify = (req) => /^\/api\/push\/notify(\?|$)/.test(req.url || "")
+  || new URL(req.url || "/", "http://x").searchParams.get("route") === "notify";
+
 module.exports = async (req, res) => {
   if (isMembers(req)) { await require("./_members.js")(req, res); return; }
+  if (isNotify(req)) { await require("./_notify.js")(req, res); return; }
   if (req.method !== "GET") { send(res, 405, { error: "method" }); return; }
   const token = (process.env.GITHUB_UPDATE_TOKEN || "").trim();
   if (!token) { send(res, 503, { error: "not_configured" }); return; }

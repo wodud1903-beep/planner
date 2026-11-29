@@ -1,7 +1,10 @@
-"""오늘의 뉴스 — 제미나이가 매일 아침 구글 문서에 써 두는 뉴스 요약을 받아 보여 준다.
+"""오늘의 뉴스 — 매일 아침 구글 문서에 써 두는 뉴스 요약을 받아 보여 준다.
 
-문서는 매일 통째로 새로 쓰인다(맨 위 제목 + 표 한 장: 구분 · 뉴스 제목 및 내용 · 투자
-관점 분석). 표 칸 안의 글은 **마크다운 글자 그대로** 들어 있다 — `**제목**`,
+v1.41 부터 Claude 예약 작업(매일 7:40)이 문서를 JSON 한 덩어리로 쓴다(json_items — 제미나이가 11/2 에 쓴
+배열과 같은 칸). 읽으면 아래 예전 표와 같은 블록으로 바꿔 그린다(from_json).
+
+예전 문서는 맨 위 제목 + 표 한 장(구분 · 뉴스 제목 및 내용 · 투자
+관점 분석)이었다. 표 칸 안의 글은 **마크다운 글자 그대로** 들어 있다 — `**제목**`,
 `[기사 원문 보기](주소)`, `*시각*`. 그래서 받아 온 글을 다시 읽어 굵은 제목·링크·시각을
 제자리에 그려 준다(문서에 진짜 굵게·링크가 있어도 같은 모양이 되게 마크다운으로 맞춘다).
 
@@ -234,6 +237,77 @@ def blocks_from_html(text: str) -> list:
     p.feed(text or "")
     p._flush()
     return p.blocks
+
+
+# ---- JSON 모양(v1.41) — 매일 아침 Claude 예약 작업이 쓰는 모양 ----
+#   {"title": "오늘의 뉴스 · 2026-11-30 (월)", "date": "2026-11-30",
+#    "items": [{title, published_at, summary, sentiment, sentiment_reason, risk, risk_summary, url}, …]}
+#   items 배열만 있어도 된다(제미나이가 11/2 에 쓴 모양). 문서 글이 이 모양이면 예전 표와 같은 블록으로 바꿔
+#   화면 · 복사가 그대로 쓴다. 아니면 블록을 그대로 둔다(예전 표 문서도 계속 읽는다).
+NEWS_HEAD = ["구분", "뉴스 제목 및 내용", "투자 관점 분석"]
+_MD_LINK = re.compile(r"\[[^\[\]]*\]\((https?://[^)\s]+)\)")
+
+
+def _jtext(v) -> str:
+    """JSON 칸 → 표 칸 글. 마크다운으로 읽힐 글자(* · '](')는 비슷한 글자로 바꾼다."""
+    s = str(v if v is not None else "").replace("\xa0", " ").strip()
+    s = _MD_LINK.sub(lambda m: m.group(1), s)   # 문서가 주소에 링크를 걸면 [주소](주소) 로 온다
+    return s.replace("*", "＊").replace("](", "] (")
+
+
+def _jurl(v) -> str:
+    s = str(v if v is not None else "").strip()
+    m = _MD_LINK.search(s)
+    s = m.group(1) if m else s
+    return s if re.fullmatch(r"https?://[^\s()]+", s) else ""
+
+
+def json_items(text: str):
+    """문서 글 → (제목, 뉴스 [dict]) · JSON 뉴스가 아니면 None."""
+    s = str(text or "").replace("﻿", "").replace("\xa0", " ").strip()
+    if not s or s[0] not in "[{":
+        return None
+    try:
+        j = json.loads(s)
+    except ValueError:
+        return None
+    head = ""
+    if isinstance(j, dict):
+        head = _jtext(j.get("title"))
+        j = j.get("items")
+    if not isinstance(j, list):
+        return None
+    items = [x for x in j if isinstance(x, dict) and _jtext(x.get("title"))]
+    return (head, items) if items else None
+
+
+def blocks_from_json(head: str, items: list) -> list:
+    rows = [list(NEWS_HEAD)]
+    for x in items:
+        cell = [f"**{_jtext(x.get('title'))}**"]
+        if _jtext(x.get("summary")):
+            cell.append(_jtext(x.get("summary")))
+        if _jurl(x.get("url")):
+            cell.append(f"[기사 원문 보기]({_jurl(x.get('url'))})")
+        if _jtext(x.get("published_at")):
+            cell.append(f"*{_jtext(x.get('published_at'))}*")
+        ana = []
+        if _jtext(x.get("sentiment_reason")):
+            ana.append(f"**판단 근거:** {_jtext(x.get('sentiment_reason'))}")
+        risk = _jtext(x.get("risk"))
+        if _jtext(x.get("risk_summary")):
+            ana.append(f"**리스크 요인 ({risk or '있음'}):** {_jtext(x.get('risk_summary'))}")
+        tone = _jtext(x.get("sentiment"))
+        rows.append([f"**{tone}**" if tone else "", "\n".join(cell), "\n".join(ana)])
+    return ([("h", head)] if head else []) + [("table", rows)]
+
+
+def from_json(blocks: list) -> list:
+    """문서 글이 JSON 뉴스면 → 뉴스 표 블록. 아니면 그대로."""
+    if not blocks or any(b[0] == "table" for b in blocks):
+        return blocks
+    got = json_items("\n".join(str(b[1]) for b in blocks))
+    return blocks_from_json(*got) if got else blocks
 
 
 # ---------------------------------------------------------------------------
@@ -516,7 +590,7 @@ def load_cache(doc_id: str) -> Optional[dict]:
         j = json.loads(p.read_text(encoding="utf-8"))
         if j.get("docId") != doc_id:
             return None
-        j["blocks"] = [tuple(b) for b in j.get("blocks") or []]
+        j["blocks"] = from_json([tuple(b) for b in j.get("blocks") or []])
         return j
     except Exception:
         return None
@@ -548,5 +622,6 @@ def fetch(auth, doc_id: str) -> dict:
         news = fetch_docs_api(auth, doc_id)
     else:
         raise NeedScope("documents.readonly")
+    news["blocks"] = from_json(news["blocks"])
     news["at"] = datetime.now().isoformat(timespec="seconds")
     return news

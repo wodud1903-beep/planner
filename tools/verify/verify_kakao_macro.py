@@ -906,6 +906,56 @@ bad_words = ("http://", "https://", "dothome", ".php", "sv.txt", "pwhash", "AppP
 hits = [(s.name, w) for s in srcs for w in bad_words if w in s.read_text(encoding="utf-8")]
 ok(f"{len(srcs)}개 파일에 서버 주소 · 비밀번호 · 킬스위치 흔적 없음", not hits and len(srcs) >= 2, hits)
 
+# ===========================================================================
+print("[17] v1.41 K4 — 같은 문구를 이미 받은 사람(화면이 켰을 때) · 연속 실패로 세지 않는다 · 보낸 사람은 화면에 알린다")
+env, win, sim, ui, eng = make(friends("김민", "김민수", "이영희", "박철수"), count="4")
+asked, got = [], []
+ui.already_got = lambda n: asked.append(n) or n in ("김민", "김민수", "이영희")
+ui.got_it = lambda n: got.append(n)
+eng.button1_click()
+run(env, eng)
+ok("이미 받은 셋은 건너뛰고 넷째에게만 보낸다", sim.sent == [("박철수", "text", MSG)], sim.sent)
+ok("셋을 연달아 건너뛰어도 '연속 3회 실패 — 안전 중단' 이 아니다(멈췄다 다시 돌릴 때)",
+   not any("안전 중단" in t for _k, t in ui.logs) and ui.logs[-1][1].endswith("→ 중단: 정상 종료"), ui.logs)
+skips = [t for k, t in ui.logs if k == "skip"]
+ok("로그 '⏭ … → 건너뜀: 같은 문구 받음: 이름'(호박색)", len(skips) == 3 and all(
+    re.fullmatch(f"⏭ {STAMP} → 건너뜀: 같은 문구 받음: {n}", t) for t, n in zip(skips, ("김민", "김민수", "이영희"))), skips)
+ok("건너뜀 숫자 3 · 처리 4건 · 보낸 사람만 화면에 알린다", eng.skip_count == 3 and eng.ni == 4 and got == ["박철수"],
+   (eng.skip_count, eng.ni, got))
+ok("방마다 보내기 전에 묻는다", asked == ["김민", "김민수", "이영희", "박철수"], asked)
+ok("건너뛸 때 키는 ESC · ↓ 만(메시지를 넣지 않는다)", seq(win) == ["ENTER", "ESC", "DOWN"] * 3 + ["ENTER", "^V", "ENTER", "ESC", "DOWN"],
+   seq(win))
+env, win, sim, ui, eng = make(friends("김민", "김민수"), count="2", store=first_store)
+ui.already_got = lambda n: n == "김민"
+eng.button1_click()
+run(env, eng)
+ok("어제 보낸 사람이어도 같은 문구를 받았으면 '같은 문구 받음' 으로(중복 일수 검사보다 먼저)",
+   ui.logs[0][1].endswith("건너뜀: 같은 문구 받음: 김민") and ui.logs[1][1].endswith("최근 1일 내 발송함: 김민수"), ui.logs)
+env, win, sim, ui, eng = make(friends("가나", "다라"), count="2")
+ui.already_got = lambda n: False
+
+
+def _boom(n):
+    raise RuntimeError("파일을 못 씀")
+
+
+ui.got_it = _boom
+eng.button1_click()
+run(env, eng)
+ok("받은 사람 적기가 탈나도 보내기는 계속", len(sim.sent) == 2 and ui.logs[-1][1].endswith("정상 종료"), ui.logs)
+p_opt = km.Prefs(TMP / "opt.json")
+ok("설정 — 처음엔 같은 문구 건너뛰기 꺼짐 · 폰 알림 켜짐", not p_opt.option("skipsame") and p_opt.option("notify"))
+p_opt.set_option("skipsame", True)
+p_opt2 = km.Prefs(TMP / "opt.json")
+ok("켜면 이 PC 사본에 남는다(발송 간격과 같은 settings)", p_opt2.option("skipsame") and p_opt2.data["settings"]["at"])
+mrg, push = km.merge(p_opt2.data, {"settings": {"textsleep": 900, "nextsleep": 700, "imagesleep": 1200, "dupdays": 1,
+                                                 "at": "2000-01-01T00:00:00.000000Z"}})
+ok("계정과 맞출 때 나중에 바꾼 쪽이 이긴다(켜고 끄는 것도 함께)", mrg["settings"]["skipsame"] == 1 and push, mrg["settings"])
+old = km._clean_settings({"textsleep": 700})
+ok("예전 판이 쓴 설정(칸 없음)이면 기본값", old["skipsame"] == 0 and old["notify"] == 1 and old["textsleep"] == 700)
+ok("발송 간격 기본값 · jy.ini 칸은 그대로", km.DEFAULTS == {"textsleep": 700, "nextsleep": 700, "imagesleep": 1200,
+                                                         "dupdays": 1})
+
 print()
 print(f"{len(FAIL)}건 실패" if FAIL else "전부 통과", flush=True)
 _sys.exit(1 if FAIL else 0)

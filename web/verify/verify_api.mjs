@@ -455,6 +455,17 @@ ok("[알림 끄기] — 기록을 지운다", r.statusCode === 200 && !mem.has(i
 const empty = PU.compose(PU.kst(CLOCK), { events: [], tasks: [], sheet: null, news: null });
 ok("아무것도 없는 날은 인사 한 줄", empty.body.endsWith("좋은 하루 보내세요!"), empty.body);
 
+console.log("\n[8-1b] v1.41 — 뉴스 문서가 JSON(매일 아침 Claude 예약 작업이 쓰는 모양)");
+const NEWS_J = { title: "오늘의 뉴스 · 2026-11-30 (월)", date: "2026-11-30", items: [
+  { title: "가상 뉴스 A", sentiment: "호재" }, { title: "가상 뉴스 B", sentiment: "중립" },
+  { title: "가상 뉴스 C", sentiment: "?" }, { title: "", sentiment: "악재" }] };
+const newsT = PU.titlesFrom("﻿" + JSON.stringify(NEWS_J, null, 2).replace(/\n/g, "\r\n"));
+ok("문서 글이 JSON 이면 그 항목들(문서 내보내기의 BOM · 줄바꿈 그대로)", newsT.length === 2 && newsT[0].tone === "호재"
+   && newsT[0].title === "가상 뉴스 A" && newsT[1].tone === "중립", JSON.stringify(newsT));
+ok("배열만 있어도(제미나이가 11/2 에 쓴 모양)", PU.titlesFrom(JSON.stringify(NEWS_J.items)).length === 2);
+ok("예전 표 문서는 예전처럼", PU.titlesFrom("**호재**\n**제목 X**\n본문").length === 1);
+ok("깨진 JSON 은 예전 방식으로 읽는다(제목 없음)", PU.titlesFrom("{\"items\": [").length === 0);
+
 console.log("\n[8-2] 금요일 주간 보고 알림 — 금 17시대 한 번 · 누르면 주간 요약에서 [복사]");
 r = res();
 await subscribe({ ...req({ method: "POST", cookie: sessCookie }), body: { subscription: SUB } }, r);
@@ -726,6 +737,78 @@ console.log("\n[회원] v1.37 — PC 앱에 로그인한 계정 목록 · 관리
     ok(`update.js 가 회원 목록도 받는다(${url})`, rr.statusCode === 200 && Array.isArray(rr.json().members), rr.body);
   }
   MM._test.setStore(null);
+  delete process.env.GOOGLE_CLIENT_SECRET;
+}
+
+console.log("\n[폰 알림] v1.41 — 카톡 매크로가 끝나거나 멈추면 PC 가 내 폰으로(/api/push/notify)");
+{
+  process.env.GOOGLE_CLIENT_SECRET = "test-secret";
+  const PN = load("_push.js");
+  const MN = load("_members.js");
+  const NT = load("_notify.js");                  // 위 둘을 그대로 쓴다(require 캐시)
+  const roles = new Map();
+  MN._test.setStore({ async get(id) { return roles.has(id) ? JSON.parse(roles.get(id)) : null; },
+                      async put(id, rec) { roles.set(id, JSON.stringify(rec)); }, async list() { return [...roles.keys()]; } });
+  const toks = { "T-me": "me@example.com", "T-bad": "bad@example.com" };
+  MN._test.setWho(async (t) => toks[t] || "");
+  const subs = new Map([
+    ["a1", { rec: { email: "me@example.com", sub: { endpoint: "https://push.example/a1" } } }],
+    ["a2", { rec: { email: "ME@example.com", sub: { endpoint: "https://push.example/a2" } } }],
+    ["b1", { rec: { email: "other@example.com", sub: { endpoint: "https://push.example/b1" } } }],
+    ["gone", { rec: { email: "me@example.com", sub: { endpoint: "https://push.example/gone" } } }],
+  ]);
+  PN._setStore({ async get(id) { return subs.get(id) || null; }, async list() { return [...subs.keys()]; },
+                 async del(id) { subs.delete(id); }, async put() {} });
+  const pushedN = [];
+  PN._setSend(async (sub, payload) => {
+    if (sub.endpoint.endsWith("/gone")) { const e = new Error("gone"); e.statusCode = 410; throw e; }
+    pushedN.push({ to: sub.endpoint, payload });
+  });
+  const callN = async (tok, body, method = "POST") => {
+    const rr = res();
+    await NT({ method, url: "/api/push/notify", headers: { authorization: tok ? "Bearer " + tok : "" }, body }, rr);
+    return rr;
+  };
+  let rn = await callN("", { title: "x" });
+  ok("토큰이 없으면 401 — 아무에게도 안 보낸다", rn.statusCode === 401 && pushedN.length === 0);
+  rn = await callN("T-zzz", { title: "x" });
+  ok("구글이 모르는 토큰도 401", rn.statusCode === 401 && pushedN.length === 0);
+  rn = await callN("T-me", {}, "GET");
+  ok("POST 만", rn.statusCode === 405);
+  rn = await callN("T-me", { title: "카톡 매크로 — 정상 종료", body: "성공 48 · 건너뜀 2 · 처리 50건 · 사무실PC" });
+  const to = pushedN.map((x) => x.to).sort();
+  ok("내 계정 폰에만(대소문자 상관없이) — 남의 폰엔 안 간다", rn.statusCode === 200 && rn.json().sent === 2
+     && to.join() === "https://push.example/a1,https://push.example/a2", JSON.stringify(rn.json()) + " " + to.join());
+  ok("알림 글 · 묶음표(macro) · 누르면 앱 첫 화면", pushedN[0].payload.title === "카톡 매크로 — 정상 종료"
+     && pushedN[0].payload.body.startsWith("성공 48") && pushedN[0].payload.tag === "macro"
+     && pushedN[0].payload.url === "#/agenda");
+  ok("폰이 버린 알림 주소(410)는 지운다", !subs.has("gone"));
+  pushedN.length = 0;
+  rn = await callN("T-me", { title: "가".repeat(200), body: "나\n\n다   라" });
+  ok("너무 긴 제목은 자르고 줄바꿈은 한 칸으로", rn.statusCode === 200 && pushedN[0].payload.title.length === 60
+     && pushedN[0].payload.body === "나 다 라");
+  pushedN.length = 0;
+  roles.set("_roles", JSON.stringify({ admins: {}, blocked: { "bad@example.com": "2026-11-29T00:00:00Z" } }));
+  rn = await callN("T-bad", { title: "x" });
+  ok("사용 제한된 계정은 403", rn.statusCode === 403 && pushedN.length === 0, rn.body);
+  PN._setStore(null);
+  const env = { ...process.env };
+  delete process.env.BLOB_READ_WRITE_TOKEN; delete process.env.BLOB_STORE_ID;
+  rn = await callN("T-me", { title: "x" });
+  ok("저장소 준비 전이면 503", rn.statusCode === 503, rn.body);
+  Object.assign(process.env, env);
+  const U2 = load("update.js");
+  for (const url of ["/api/push/notify", "/api/update?route=notify"]) {
+    const rr = res();
+    await U2({ method: "POST", url, headers: { authorization: "" }, body: {} }, rr);
+    ok(`update.js 가 폰 알림도 받는다(${url})`, rr.statusCode === 401, rr.body);
+  }
+  const vj2 = JSON.parse(readFileSync(join(ROOT, "vercel.json"), "utf-8"));
+  ok("/api/push/notify 는 api/update 로 이어 준다", (vj2.rewrites || []).some((x) => x.source === "/api/push/notify"
+     && x.destination === "/api/update?route=notify"));
+  ok("함수 파일을 새로 만들지 않았다(_notify.js 는 밑줄)", !readdirSync(join(ROOT, "api", "push")).includes("notify.js"));
+  MN._test.setStore(null);
+  MN._test.setWho(null);
   delete process.env.GOOGLE_CLIENT_SECRET;
 }
 

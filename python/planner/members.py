@@ -56,6 +56,24 @@ def report(auth, app: str, ver: str, post=None) -> bool:
         return False
 
 
+NOTIFY_URL = "https://jyplanner.vercel.app/api/push/notify"
+
+
+def notify(auth, title: str, body: str, post=None) -> bool:
+    """내 폰으로 바로 알림(v1.41 — 카톡 매크로가 끝나거나 저절로 멈췄을 때). 서버가 이 토큰으로 계정을 확인해
+    그 계정이 폰 웹에서 [알림 켜기] 한 폰에만 보낸다(남의 폰으로는 못 보낸다). 실패해도 조용히 False."""
+    if post is None and not ENABLED:
+        return False
+    try:
+        hdr = dict(auth._headers())
+        hdr["Content-Type"] = "application/json"
+        r = (post or requests.post)(NOTIFY_URL, json={"title": str(title or "")[:80], "body": str(body or "")[:300]},
+                                    headers=hdr, timeout=15)
+        return getattr(r, "status_code", 0) == 200
+    except Exception:
+        return False
+
+
 def report_async(auth, account: str, app: str, ver: str) -> bool:
     """하루 한 번만(같은 계정 · 같은 앱) 뒤에서 알린다. 이번에 보냈으면 True."""
     if not ENABLED or auth is None or not auth.is_connected() or not account:

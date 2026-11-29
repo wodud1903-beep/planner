@@ -53,7 +53,8 @@ ok("옛 형식 'v1.1.1: 제목' 도 제목을 뽑았다",
 print("\n[B] 릴리스 본문 뽑기")
 r = subprocess.run([sys.executable, "tools/extract_release_notes.py", "v1.11.0"],
                    cwd=ROOT, capture_output=True, text=True)
-ok("최신 태그 본문이 나온다", r.returncode == 0 and len(r.stdout) > 200, f"{len(r.stdout)}자")
+ok("최신 태그 본문이 나온다", r.returncode == 0 and r.stdout.startswith("· ") and "팩스" in r.stdout,
+   r.stdout[:60])
 # 변경 이력은 '· 한 줄에 한 가지' 로 적는다(파일 맨 위의 규칙). 본문이 그 모양인가.
 ok("뽑은 본문에 항목이 있다", "·" in r.stdout, r.stdout[:60])
 ok("다음 버전 절이 섞여 들지 않았다", "## v" not in r.stdout)
@@ -98,9 +99,10 @@ w.close(); pump()
 
 print("\n[D-2] 짧게 적혀 있는가")
 # ⚠️ 변경 이력이 길어지면 아무도 안 읽는다. 실제로 '부가 설명이 많아 보기
-#    어렵다' 는 이야기를 듣고 통째로 줄였다(v1.20.0). 다시 길어지지 않게 못 박는다.
-#    규칙은 파일 맨 위에도 적어 두었다 — 한 판에 다섯 줄 안쪽, 한 줄에 한 가지.
-MAX_LINES, MAX_CHARS = 6, 90
+#    어렵다' 는 이야기를 듣고 통째로 줄였다(v1.20.0). v1.41 지점장: "업데이트 이력 로그는
+#    현재 너무 긴데, 최대한 간결하게 — 'OO기능 추가/제거/변경' 정도로만." 그래서 한 번 더 줄였다.
+#    규칙은 파일 맨 위에도 적어 두었다 — 한 판에 네 줄 안쪽, 한 줄에 한 가지를 짧게.
+MAX_LINES, MAX_CHARS = 4, 40
 _long = [(s_["version"], len([l for l in s_["body"].split("\n") if l.strip()]))
          for s_ in secs
          if len([l for l in s_["body"].split("\n") if l.strip()]) > MAX_LINES]
@@ -113,7 +115,12 @@ _shape = [(s_["version"], l[:24]) for s_ in secs for l in s_["body"].split("\n")
 ok("모든 줄이 '· ' 로 시작한다 (소제목·문단 없이)", not _shape, _shape[:3])
 ok("■ 소제목을 쓰지 않는다", not [s_["version"] for s_ in secs if "■" in s_["body"]],
    [s_["version"] for s_ in secs if "■" in s_["body"]][:3])
-ok("규칙이 파일 맨 위에 적혀 있다", "한 판에 다섯 줄 안쪽" in changelog.text())
+_verb = [(s_["version"], l) for s_ in secs for l in s_["body"].split("\n")
+         if l.strip() and not re.search(r"(추가|제거|변경|수정|없음)$", l.strip())]
+ok("줄마다 'OO 추가 · 제거 · 변경 · 수정' 으로 끝난다(무엇이 달라졌는지만)", not _verb, _verb[:3])
+ok("⚠️ 안내 · 문장체를 쓰지 않는다", not [s_["version"] for s_ in secs
+                                     if "⚠️" in s_["body"] or "습니다" in s_["body"]])
+ok("규칙이 파일 맨 위에 적혀 있다", "한 판에 네 줄 안쪽" in changelog.text())
 
 print("\n[E] 배관")
 spec = open(f"{ROOT}/python/planner.spec", encoding="utf-8").read()

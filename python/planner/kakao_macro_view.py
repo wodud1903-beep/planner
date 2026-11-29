@@ -159,6 +159,12 @@ class _HistorySync(QObject):
             plan, err = self.book.prepare(io, account), ""
         except Exception as e:          # 인터넷 · 계정 오류 · 깨진 파일 — 이 PC 기록으로 계속, 다음에 다시
             plan, err = None, (str(e).strip() or e.__class__.__name__)
+        camps = getattr(self.view, "campaigns", None)
+        if io is not None and camps is not None:
+            try:
+                camps.sync(io, account)            # 같은 문구 기억(v1.41 K4)도 같은 때에 — 실패해도 다음에
+            except Exception:
+                pass
         self.done.emit(plan, err)
 
     def _finished(self, plan, err: str):
@@ -408,10 +414,12 @@ class KakaoMacroView(QWidget):
     history_synced = Signal()           # 발송 기록을 맞추기 시작했다 · 끝났다(발송 기록 창이 다시 그린다)
 
     def __init__(self, parent=None, tray=None, io_getter=None, armed=None, prefs=None, store=None, env=None,
-                 need_login=None, history=None):
+                 need_login=None, history=None, notify=None):
         super().__init__(parent)
         self.setObjectName("kakaoMacro")
         self.tray = tray
+        # 폰 알림(v1.41 K5) — notify(제목, 글): 앱이 넣는다(뒤에서 서버에 보낸다). 없으면 보내지 않는다.
+        self.notify = notify
         # 로그인 안 했으면 그 안내 글, 했으면 "" — 매크로는 구글 로그인을 해야만 시작한다(v1.37)
         self.need_login = need_login or (lambda: "")
         self.io_getter = io_getter or (lambda: (None, ""))
@@ -432,6 +440,10 @@ class KakaoMacroView(QWidget):
         self._history_wanted = False
         # 발송 기록(v1.38) — customers.tsv 옆 파일 · 계정 kakao_history.json
         self.history = history if history is not None else kh.HistoryBook(tsv=self.store.path)
+        # 같은 문구 기억(v1.41 K4) — customers.campaigns.json · 계정 kakao_campaigns.json
+        self.campaigns = kh.CampaignBook(tsv=self.store.path)
+        self._camp_key, self._camp_title, self._camp_skip = "", "", False
+        self._img_hash = ("", 0, 0, "")
         self._build()
         self.engine = km.MacroEngine(self, self.env, self.store, self.prefs)
         self.sync_worker = _Sync(self.prefs, self)
@@ -450,7 +462,9 @@ class KakaoMacroView(QWidget):
         self.hist_timer.setInterval(HISTORY_EVERY_MS)
         self.hist_timer.timeout.connect(self.sync_history)
         self.hist_timer.start()
+        self.history_synced.connect(self._paint_same)     # 다른 PC 에서 보낸 사람도 '받은 사람' 숫자에
         self.engine.update_progress_ui()
+        self._paint_same()
 
     # ------------------------------------------------------------ 만들기
     def _build(self):
@@ -617,6 +631,26 @@ class KakaoMacroView(QWidget):
         crow.addWidget(_label("0 = 끝까지", "kmHint"))
         crow.addStretch(1)
         cl.addLayout(crow)
+        # 같은 문구는 한 번만(v1.41 K4) — 켜면 이 문구(글 · 그림이 같은 것)를 이미 받은 사람은 건너뛴다
+        srow = QHBoxLayout()
+        srow.setSpacing(8)
+        self.chk_same = QCheckBox("같은 문구를 이미 받은 사람은 건너뛰기")
+        self.chk_same.setObjectName("kmSame")
+        self.chk_same.setToolTip("글 · 그림이 같은 문구를 이미 받은 사람은 다시 보내지 않습니다(다른 PC 에서 보낸 것도).\n"
+                                 "멈췄다 다시 돌릴 때 앞사람들을 건너뛰어도 '안전 중단' 되지 않습니다.\n"
+                                 "끄면 예전처럼 환경설정의 '중복 발송 막기(일)' 만 봅니다.")
+        self.chk_same.setChecked(self.prefs.option("skipsame"))
+        self.chk_same.toggled.connect(self._on_same_toggled)
+        srow.addWidget(self.chk_same)
+        self.lbl_same = _label("", "kmHint")
+        srow.addWidget(self.lbl_same)
+        srow.addStretch(1)
+        cl.addLayout(srow)
+        self._same_timer = QTimer(self)                # 글을 치는 동안은 기다렸다가 한 번만 센다
+        self._same_timer.setSingleShot(True)
+        self._same_timer.setInterval(400)
+        self._same_timer.timeout.connect(self._paint_same)
+        self.memo.textChanged.connect(self._same_timer.start)
         cols.addWidget(self.card_content, 11)
         # 오른쪽 — 발송 로그 · 로그 불러오기
         self.card_log = QFrame()
@@ -782,10 +816,19 @@ class KakaoMacroView(QWidget):
         # button1.Enabled · RadioGroup1.Enabled := not on (메시지 · 이미지 · 인원수 칸은 A1Auto 처럼 그대로 둔다)
         self.btn_start.setEnabled(not on)
         self.grp_mode.setEnabled(not on)
+        self.chk_same.setEnabled(not on)           # 도는 동안은 '같은 문구 건너뛰기' 를 바꾸지 않는다(v1.41)
         self.btn_start.set_busy(on)                # 도는 동안 '● 보내는 중…'(v1.39)
         if on:
             self._state, self._stop_reason = "run", ""
+            # 이번에 보내는 문구 — 받은 사람을 적고(늘), 켰으면 이미 받은 사람을 건너뛴다(v1.41 K4)
+            try:
+                self._camp_key = self._current_key()
+            except Exception:
+                self._camp_key = ""
+            self._camp_title = kh.campaign_title(self.mode(), self.message_text(), self._image_path)
+            self._camp_skip = self.chk_same.isChecked()
         else:
+            self._paint_same()
             # 돌다가 멈췄거나 멈춘 까닭(❌ 줄)이 있을 때만 '끝' — 아무 일 없이 꺼짐만 오면 대기 중 그대로
             if self._state == "run" or self._stop_reason:
                 self._state = "done"
@@ -862,10 +905,67 @@ class KakaoMacroView(QWidget):
     def tray_balloon(self, title: str, text: str) -> None:
         if self.tray is not None and self.tray.isVisible():
             self.tray.showMessage(title, text, self.tray.icon(), 4000)
+        self._notify_phone(title, text)
+
+    def already_got(self, name: str) -> bool:
+        """엔진이 보내기 전에 묻는다(v1.41 K4) — 켰고, 이 문구를 이미 받은 사람이면 True."""
+        return bool(self._camp_skip and self._camp_key and self.campaigns.has(self._camp_key, name))
+
+    def got_it(self, name: str) -> None:
+        """엔진이 보낸 뒤에 알린다 — 이 문구를 받은 사람으로 적는다(건너뛰기를 꺼 두어도 늘 적는다)."""
+        if self._camp_key:
+            self.campaigns.add(self._camp_key, self._camp_title, name)
+
+    # ------------------------------------------------------------ 폰 알림(v1.41 K5)
+    PHONE_QUIET = ("사용자 중단", "프로그램 종료")      # 직접 멈춘 것 — 자리에 있으니 폰으로는 알리지 않는다
+
+    def _notify_phone(self, title: str, text: str) -> None:
+        """끝나거나(정상 종료) 저절로 멈추면(카톡 창 이탈 · 연속 실패 …) 내 폰으로 바로 알린다. 환경설정에서 끌 수 있다."""
+        reason = title.split(" — ", 1)[1].strip() if " — " in title else ""
+        if self.notify is None or not reason or reason in self.PHONE_QUIET or not self.prefs.option("notify"):
+            return
+        head = "카톡 매크로 — 정상 종료" if reason == "정상 종료" else f"카톡 매크로 — 멈춤: {reason}"
+        pc = str(getattr(self.history, "pc", "") or "")
+        try:
+            self.notify(head, text + (f" · {pc}" if pc else ""))
+        except Exception:
+            pass
+
+    # ------------------------------------------------------------ 같은 문구(v1.41 K4)
+    def _image_hash(self, path: str) -> str:
+        """그림 파일 내용의 표 — 같은 파일이면(고친 시각 · 크기가 같으면) 다시 읽지 않는다."""
+        try:
+            st = Path(path).stat()
+            sig = (path, st.st_mtime_ns, st.st_size)
+        except (OSError, TypeError, ValueError):
+            return ""
+        if self._img_hash[:3] != sig:
+            self._img_hash = sig + (kh.file_hash(path),)
+        return self._img_hash[3]
+
+    def _current_key(self) -> str:
+        mode = self.mode()
+        h = self._image_hash(self._image_path) if mode in (km.MODE_IMAGE, km.MODE_IMAGE_TEXT) else None
+        return kh.campaign_key(mode, self.message_text(), self._image_path, image_hash=h)
+
+    def _paint_same(self) -> None:
+        """'이 문구를 받은 사람 N명' — 글 · 그림 · 전송방식을 바꾸거나 계정과 맞춘 뒤 다시 센다."""
+        try:
+            n = self.campaigns.count(self._current_key())
+        except Exception:
+            n = 0
+        self.lbl_same.setText((f"이 문구를 받은 사람 {n}명" + (" — 건너뜁니다" if self.chk_same.isChecked() else ""))
+                              if n else "")
+
+    def _on_same_toggled(self, on: bool) -> None:
+        self.prefs.set_option("skipsame", on)
+        self._paint_same()
+        self.sync()
 
     # ------------------------------------------------------------ 단추 · 메뉴
     def _on_mode_clicked(self, idx: int) -> None:
         self.btn_image.setEnabled(idx != km.MODE_TEXT)           # image.Enabled := ItemIndex <> 0
+        self._paint_same()
 
     def pick_image(self) -> None:
         fn, _f = QFileDialog.getOpenFileName(self, "이미지 불러오기", str(Path(self._image_path).parent)
@@ -882,6 +982,7 @@ class KakaoMacroView(QWidget):
         fm = QFontMetrics(self.lbl_image.font())
         self.lbl_image.setText(fm.elidedText(name, Qt.ElideMiddle, 220) if name else "그림을 고르지 않았습니다")
         self.lbl_image.setToolTip(path)
+        self._paint_same()
 
     def load_log(self) -> None:
         """[로그 불러오기] — '===== 불러오기: 파일 =====' 아래에 이어 붙인다."""
@@ -987,6 +1088,12 @@ class KakaoMacroView(QWidget):
     def _on_prefs_changed(self) -> None:
         if self._dlg_phrases is not None and self._dlg_phrases.isVisible():
             self._dlg_phrases.refresh_list(sync=False)
+        on = self.prefs.option("skipsame")                # 다른 PC 에서 바꿨을 수 있다
+        if self.chk_same.isChecked() != on:
+            self.chk_same.blockSignals(True)
+            self.chk_same.setChecked(on)
+            self.chk_same.blockSignals(False)
+            self._paint_same()
 
     # ------------------------------------------------------------ 단축키 · 끄기
     def _on_hotkey(self) -> None:
@@ -1175,6 +1282,16 @@ class EnvDialog(QDialog):
         self.ed2 = row("다음 채팅창을 열기 전 지연시간(ms) : ", "└ 이번 채팅창이 닫히고 다음 채팅창이 열리기 전 지연시간")
         self.ed3 = row("이미지 전송 후 지연시간(ms) :", "└ 이미지 전송 후 다음 작업을 수행하기 전 지연시간")
         self.ed4 = row("중복 발송 막기(일) :", "└ 이 일수 안에 보낸 사람은 건너뜀 (0 = 검사 안 함)")
+        # 폰 알림(v1.41 K5)
+        self.chk_notify = QCheckBox("끝나거나 저절로 멈추면 폰으로 알림")
+        lay.addWidget(self.chk_notify)
+        nl = QLabel("└ 폰 웹(일정관리기)에서 알림을 켠 폰으로 바로 보냅니다 · 직접 멈춘 것은 보내지 않음")
+        f = nl.font()
+        f.setPixelSize(11)
+        nl.setFont(f)
+        nl.setObjectName("kmSub")
+        nl.setContentsMargins(4, 0, 0, 10)
+        lay.addWidget(nl)
         self.btn_import = QPushButton("A1Auto 기록 가져오기")
         self.btn_import.setToolTip("예전 A1Auto 폴더의 발송 기록(data\\customers.tsv)과 로그(logs)를 옮겨 옵니다")
         self.btn_import.clicked.connect(self.on_import)
@@ -1198,6 +1315,7 @@ class EnvDialog(QDialog):
         self.ed2.setText(str(p.interval2))
         self.ed3.setText(str(p.interval3))
         self.ed4.setText(str(p.dupdays))
+        self.chk_notify.setChecked(p.option("notify"))
 
     def on_default(self) -> None:
         d = km.DEFAULT_BUTTON
@@ -1214,6 +1332,8 @@ class EnvDialog(QDialog):
         v4 = km.str_to_int_def(self.ed4.text(), d["dupdays"])
         for ed, v in ((self.ed1, v1), (self.ed2, v2), (self.ed3, v3), (self.ed4, v4)):
             ed.setText(str(v))
+        if self.view.prefs.option("notify") != self.chk_notify.isChecked():
+            self.view.prefs.set_option("notify", self.chk_notify.isChecked())
         self.view.prefs.set_intervals(v1, v2, v3, dupdays=v4)
         self.view.sync()
         self.close()
@@ -1589,14 +1709,15 @@ class HistoryDialog(QDialog):
 class KakaoMacroWindow(QWidget):
     """업무자료검색의 [카톡 매크로] — A1Auto 창처럼 따로 뜬다. 닫으면 A1Auto 를 끈 것과 같다(멈춤 · 로그 저장)."""
 
-    def __init__(self, tray=None, io_getter=None, icon=None, parent=None, need_login=None):
+    def __init__(self, tray=None, io_getter=None, icon=None, parent=None, need_login=None, notify=None):
         super().__init__(parent, Qt.Window)
         self.setWindowTitle(TITLE)
         if icon is not None:
             self.setWindowIcon(icon)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(12, 10, 12, 12)
-        self.view = KakaoMacroView(self, tray=tray, io_getter=io_getter, armed=self._armed, need_login=need_login)
+        self.view = KakaoMacroView(self, tray=tray, io_getter=io_getter, armed=self._armed, need_login=need_login,
+                                   notify=notify)
         lay.addWidget(self.view)
         self.resize(QSize(840, 700))
 
