@@ -600,7 +600,7 @@ class MainWindow(QMainWindow):
         """[카톡 매크로] — A1Auto 창처럼 따로 뜬다(닫으면 A1Auto 를 끈 것과 같다 — 멈춤 · 로그 저장)."""
         if self._macro is None:
             self._macro = KakaoMacroWindow(tray=self.tray, io_getter=self._macro_io, icon=self._icon,
-                                           need_login=self._macro_login_msg)
+                                           need_login=self._macro_login_msg, notify=self._macro_notify)
         w = self._macro
         if w.isMinimized():
             w.showNormal()
@@ -615,6 +615,12 @@ class MainWindow(QMainWindow):
         if not (self.gauth.is_connected() and email):
             return None, ""
         return _AppDataIO(self.gauth), email
+
+    def _macro_notify(self, title: str, text: str) -> None:
+        """카톡 매크로가 끝나거나 저절로 멈췄다(kb-v1.14 K5) — 내 폰으로 바로 알린다(뒤에서 · 실패는 조용히)."""
+        if not self.gauth.is_connected():
+            return
+        threading.Thread(target=members.notify, args=(self.gauth, title, text), daemon=True).start()
 
     def _macro_login_msg(self) -> str:
         """매크로는 구글 로그인을 해야 시작한다(지점장). 로그인했으면 ""."""

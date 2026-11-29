@@ -39,6 +39,7 @@ import re
 import socket
 import threading
 import uuid
+from datetime import datetime
 from pathlib import Path
 
 from . import kakao_macro as km
@@ -52,7 +53,7 @@ _DT = r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}"
 _DT_RE = re.compile(_DT)
 # '✅ 2026-11-27 09:00:00 → 홍길동 발송완료' — 앞 표시는 가리지 않는다(예전 A1Auto 가 ANSI 로 저장해 '?' 가 된 줄)
 _LINE_RE = re.compile(r"^\S*\s*(" + _DT + r") → (.*)$")
-_DUP_RE = re.compile(r"^최근 \d+일 내 발송함: (.*)$")
+_DUP_RE = re.compile(r"^(?:최근 \d+일 내 발송함|" + re.escape(km.SAME_SKIP) + r"): (.*)$")
 
 
 class HistoryError(Exception):
@@ -440,3 +441,183 @@ class HistoryBook:
         if dev == self.me:
             return "이 PC"
         return doc["devices"].get(dev) or ("PC " + dev[:4] if dev else "")
+
+
+# ---------------------------------------------------------------------------
+# 같은 문구 기억(v1.41 — 지점장이 고른 K4 '같은 문구는 한 번만')
+#   문구마다 받은 사람을 적는다. 이 PC 는 customers.campaigns.json(두 프로그램이 같이), 계정은 앱 전용 공간의
+#   kakao_campaigns.json(모든 PC). 발송 기록(kakao_history.json)과 따로 둔다 — 예전 판이 모르는 칸을 지우지 않게.
+#     {"v": 1, "a": 계정, "c": {문구 표: {"t": 문구 첫 줄, "n": {이름: 처음 받은 시각}}}}
+#   더하기만 한다 — 합치기는 합집합이라 몇 번을 맞춰도 같다. 문구가 CAMP_MAX 개를 넘으면 가장 오래 안 보낸 것부터
+#   버린다(모든 PC 가 같은 규칙이라 버린 것이 다시 살아나지 않는다).
+# ---------------------------------------------------------------------------
+CAMP_REMOTE = "kakao_campaigns.json"
+CAMP_MAX = 60
+
+
+def file_hash(path) -> str:
+    try:
+        return hashlib.sha1(Path(path).read_bytes()).hexdigest()
+    except (OSError, TypeError, ValueError):
+        return ""
+
+
+def campaign_key(mode, text, image_path, image_hash=None) -> str:
+    """같은 문구인지 가리는 표 — 보내는 방식 · 글(띄어쓰기 · 줄바꿈 모양은 보지 않는다) · 그림 파일 내용.
+    보낼 것이 없으면(방식을 안 골랐거나 글 · 그림이 비었으면) ""."""
+    if mode not in (km.MODE_TEXT, km.MODE_IMAGE, km.MODE_IMAGE_TEXT):
+        return ""
+    parts = [str(mode)]
+    if mode != km.MODE_IMAGE:
+        t = re.sub(r"\s+", " ", str(text or "")).strip()
+        if not t and mode == km.MODE_TEXT:
+            return ""
+        parts.append(t)
+    if mode != km.MODE_TEXT:
+        h = image_hash if image_hash is not None else file_hash(image_path)
+        if not h:
+            return ""
+        parts.append(h)
+    return hashlib.sha1("\x1f".join(parts).encode("utf-8")).hexdigest()[:16]
+
+
+def campaign_title(mode, text, image_path) -> str:
+    """목록에 보일 문구 이름 — 글의 첫 줄(그림만 보내면 그림 파일 이름)."""
+    if mode != km.MODE_IMAGE:
+        for ln in str(text or "").splitlines():
+            if ln.strip():
+                return km._sanitize(ln)[:40]
+    return Path(str(image_path or "")).name[:40] if mode != km.MODE_TEXT else ""
+
+
+def _camp_last(r: dict) -> str:
+    return max(r["n"].values()) if r["n"] else ""
+
+
+def _camp_trim(c: dict) -> dict:
+    if len(c) <= CAMP_MAX:
+        return c
+    keep = set(sorted(c, key=lambda k: (_camp_last(c[k]), k), reverse=True)[:CAMP_MAX])
+    return {k: v for k, v in c.items() if k in keep}
+
+
+def camp_clean(o) -> dict:
+    o = o if isinstance(o, dict) else {}
+    c = o.get("c")
+    out = {}
+    for k, r in (c.items() if isinstance(c, dict) else ()):
+        if not re.fullmatch(r"[0-9a-f]{16}", str(k)) or not isinstance(r, dict):
+            continue
+        n = r.get("n")
+        names = {}
+        for nm, at in (n.items() if isinstance(n, dict) else ()):
+            nm, at = km.CustomerStore.normalize_key(nm), _ds(at)
+            if nm and at:
+                names[nm] = at
+        out[str(k)] = {"t": km._sanitize(r.get("t"))[:40], "n": names}
+    return {"v": 1, "a": str(o.get("a") or ""), "c": _camp_trim(out)}
+
+
+def camp_merge(a: dict, b: dict) -> dict:
+    """둘을 합친다(합집합) — 이름마다 먼저 받은 시각, 문구 이름은 있는 쪽. 계정 표시는 a 것."""
+    out = {}
+    for k in list(a["c"]) + [k for k in b["c"] if k not in a["c"]]:
+        ra, rb = a["c"].get(k), b["c"].get(k)
+        if ra is None or rb is None:
+            out[k] = copy.deepcopy(ra if rb is None else rb)
+            continue
+        n = dict(rb["n"])
+        for nm, at in ra["n"].items():
+            n[nm] = min(at, n[nm]) if nm in n else at
+        out[k] = {"t": ra["t"] or rb["t"], "n": n}
+    return {"v": 1, "a": a.get("a", ""), "c": _camp_trim(out)}
+
+
+class CampaignBook:
+    """같은 문구를 받은 사람 — 매크로가 보낼 때마다 더하고(add), 보내기 전에 묻는다(has). 쉴 때 계정과 맞춘다(sync)."""
+
+    def __init__(self, tsv=None):
+        tsv = Path(tsv) if tsv else km.data_file()
+        self.path = tsv.with_name(tsv.stem + ".campaigns.json")
+        self.lock = threading.Lock()
+        self._cache = (None, camp_clean({}))       # (파일 표, 문서) — 바뀌었을 때만 다시 읽는다
+
+    def _read(self) -> dict:
+        try:
+            st = self.path.stat()
+            sig = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            return camp_clean({})
+        if self._cache[0] != sig:
+            try:
+                doc = camp_clean(json.loads(self.path.read_text(encoding="utf-8")))
+            except (OSError, ValueError):
+                doc = camp_clean({})
+            self._cache = (sig, doc)
+        return copy.deepcopy(self._cache[1])
+
+    def _write(self, doc: dict) -> None:
+        text = json.dumps(doc, ensure_ascii=False, separators=(",", ":"))
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_name(f"{self.path.name}.{os.getpid()}.tmp")
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, self.path)
+
+    def count(self, key: str) -> int:
+        if not key:
+            return 0
+        r = self._read()["c"].get(key)
+        return len(r["n"]) if r else 0
+
+    def has(self, key: str, name: str) -> bool:
+        if not key:
+            return False
+        r = self._read()["c"].get(key)
+        return bool(r) and km.CustomerStore.normalize_key(name) in r["n"]
+
+    def add(self, key: str, title: str, name: str, at: str = "") -> bool:
+        """받은 사람으로 적는다(이미 있으면 그대로). 파일을 다시 읽어 더한다 — 옆 프로그램이 그사이 쓴 것을 덮지 않게."""
+        nm = km.CustomerStore.normalize_key(name)
+        if not key or not nm:
+            return False
+        with self.lock:
+            doc = self._read()
+            r = doc["c"].setdefault(key, {"t": km._sanitize(title)[:40], "n": {}})
+            if nm in r["n"]:
+                return False
+            r["n"][nm] = _ds(at) or km.stamp(datetime.now())
+            r["t"] = r["t"] or km._sanitize(title)[:40]
+            doc["c"] = _camp_trim(doc["c"])
+            try:
+                self._write(doc)
+            except OSError:
+                return False
+        return True
+
+    def sync(self, io, account: str = "") -> bool:
+        """계정과 맞춘다(뒤에서). 계정 파일이 깨졌으면 쓰지 않는다. 이 PC 사본이 바뀌었으면 True.
+        이 PC 사본이 다른 계정 것이면 올리지 않고 지금 계정 것으로 바꾼다(남의 고객 이름이 섞이지 않게)."""
+        account = (account or "").strip().lower()
+        fid = io.find(CAMP_REMOTE)
+        R = camp_clean({})
+        if fid:
+            txt = io.read(fid)
+            try:
+                o = json.loads(txt) if (txt or "").strip() else {}
+            except ValueError:
+                return False
+            if not isinstance(o, dict):
+                return False
+            R = camp_clean(o)
+        with self.lock:
+            L = self._read()
+            mine = L if not (L["a"] and account and L["a"] != account) else camp_clean({})
+            out = camp_merge(mine, R)
+            out["a"] = account or L["a"]
+            changed = out != L
+            if changed:
+                self._write(out)
+        up = {"v": 1, "c": out["c"]}
+        if out["c"] and up["c"] != R["c"]:
+            io.write(CAMP_REMOTE, json.dumps(up, ensure_ascii=False, separators=(",", ":")))
+        return changed

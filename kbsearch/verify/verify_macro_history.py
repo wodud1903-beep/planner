@@ -349,8 +349,9 @@ ok("수정로그 창 — 판마다 날짜 · 고친 것", dl.isVisible() and dl.
    and km.CHANGE_LOG[0][1] in html and km.CHANGE_LOG[0][2][0] in html, html[:200])
 days = [c[0] for c in km.CHANGE_LOG]
 ok("새것이 위(날짜가 내려간다)", days == sorted(days, reverse=True), days)
-ok("절마다 한 줄 이상 다섯 줄 안쪽 · 한 줄 90자 안쪽",
-   all(1 <= len(c[2]) <= 5 and all(0 < len(t) <= 90 for t in c[2]) for c in km.CHANGE_LOG))
+ok("절마다 한 줄 이상 네 줄 안쪽 · 한 줄 40자 안쪽 · 'OO 추가 · 제거 · 변경 · 수정' 으로 끝난다(v1.41 — 짧게)",
+   all(1 <= len(c[2]) <= 4 and all(0 < len(t) <= 40 and re.search(r"(추가|제거|변경|수정)$", t) for t in c[2])
+       for c in km.CHANGE_LOG), [t for c in km.CHANGE_LOG for t in c[2] if len(t) > 40])
 ok("절마다 어느 판인지(일정관리기 · 업무자료검색 판 번호)", all(re.search(r"\d+\.\d+", c[1]) for c in km.CHANGE_LOG)
    and "일정관리기 v" in km.CHANGE_LOG[0][1] and "업무자료검색 v" in km.CHANGE_LOG[0][1], km.CHANGE_LOG[0][1])
 ok("글로도(change_log_text)", km.change_log_text().startswith(f"■ {days[0]}  {km.CHANGE_LOG[0][1]}\n  · "))
