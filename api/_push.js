@@ -223,7 +223,25 @@ async function newsTitles(token, docId, t) {
 }
 
 const TONES = ["호재", "악재", "중립"];
+
+/** 문서 글이 JSON 뉴스(v1.41 — 매일 아침 Claude 예약 작업이 쓰는 모양)면 그 항목들, 아니면 null.
+ *  {"title", "date", "items": [{title, sentiment, …}]} 또는 items 배열만(제미나이가 11/2 에 쓴 모양). */
+function jsonNews(text) {
+  const s = String(text || "").replace(/﻿/g, "").replace(/ /g, " ").trim();
+  if (!s || (s[0] !== "{" && s[0] !== "[")) return null;
+  let j;
+  try { j = JSON.parse(s); } catch (e) { return null; }
+  const items = Array.isArray(j) ? j : (j && Array.isArray(j.items) ? j.items : null);
+  if (!items) return null;
+  return items.filter((x) => x && typeof x === "object" && String(x.title || "").trim());
+}
+
 function titlesFrom(text) {
+  const items = jsonNews(text);
+  if (items) {
+    return items.filter((x) => TONES.includes(String(x.sentiment || "").trim()))
+      .map((x) => ({ tone: String(x.sentiment).trim(), title: String(x.title).trim() }));
+  }
   const bold = [...String(text).matchAll(/\*\*(.+?)\*\*/gs)].map((m) => m[1].replace(/\\/g, "").trim());
   const out = [];
   for (let i = 0; i < bold.length - 1; i++) {

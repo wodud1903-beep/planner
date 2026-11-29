@@ -192,6 +192,7 @@ module.exports = async (req, res) => {
 };
 
 module.exports.check = check;
+module.exports.who = who;            // 폰 알림(_notify.js)도 같은 방법으로 계정을 확인한다
 
 module.exports._test = {
   OWNER,

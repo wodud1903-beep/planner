@@ -64,6 +64,10 @@
     {
       "source": "/api/members",
       "destination": "/api/update?route=members"
+    },
+    {
+      "source": "/api/push/notify",
+      "destination": "/api/update?route=notify"
     }
   ]
 }

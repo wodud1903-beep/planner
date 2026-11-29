@@ -1242,7 +1242,7 @@ class MainWindow(QMainWindow):
         # (앱 전용 공간 kakao_macro.json)에 두고 계정이 확인되면 맞춘다. Insert · Delete 는 이 메뉴가 지금 화면일 때만.
         self.tab_macro = KakaoMacroView(io_getter=self._macro_io,
                                         armed=lambda: self.tabs.currentWidget() is self.tab_macro,
-                                        need_login=self._macro_login_msg)
+                                        need_login=self._macro_login_msg, notify=self._macro_notify)
         self.tabs.addTab(self.tab_macro, "카톡 매크로")
         # 쪽 제목줄이 이름을 크게 보여 주므로 화면 안의 작은 제목('💬 멘트 복사' 등)은
         # 숨긴다 — 같은 이름이 두 번 나와 어수선했다. 설명·[편집] 단추는 그대로.
@@ -1403,6 +1403,12 @@ class MainWindow(QMainWindow):
             self.tab_files.reload()
         if hasattr(self, "tab_promo") and self.tabs.widget(idx) is self.tab_promo:
             self.tab_promo.on_shown()
+
+    def _macro_notify(self, title: str, text: str) -> None:
+        """카톡 매크로가 끝나거나 저절로 멈췄다(v1.41 K5) — 내 폰으로 바로 알린다(뒤에서 · 실패는 조용히)."""
+        if not self.gauth.is_connected():
+            return
+        threading.Thread(target=members.notify, args=(self.gauth, title, text), daemon=True).start()
 
     def _macro_login_msg(self) -> str:
         """매크로는 구글 로그인을 해야 시작한다(v1.37 지점장). 로그인했으면 ""."""

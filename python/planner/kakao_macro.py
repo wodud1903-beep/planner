@@ -72,6 +72,11 @@ MODE_TEXT, MODE_IMAGE, MODE_IMAGE_TEXT = 0, 1, 2
 # 지연(ms) — FormCreate 가 jy.ini 를 못 읽었을 때 쓰던 값 · 환경설정 [기본값] 단추가 넣는 값(서로 다르다 — 그대로)
 DEFAULTS = {"textsleep": 700, "nextsleep": 700, "imagesleep": 1200, "dupdays": 1}
 DEFAULT_BUTTON = {"textsleep": 800, "nextsleep": 800, "imagesleep": 1200}
+# 켜고 끄는 것(v1.41) — 발송 간격과 같은 settings 에 두고 같이 맞춘다(A1Auto 에는 없던 것 · jy.ini 와 상관없다)
+#   skipsame: 같은 문구를 이미 받은 사람은 건너뛰기(지점장이 고른 K4 — 처음엔 꺼 둔다)
+#   notify:   끝나거나 저절로 멈추면 폰으로 알림(K5 — 처음부터 켠다 · 폰 웹에서 알림을 켠 사람만 받는다)
+OPTIONS = {"skipsame": 0, "notify": 1}
+SAME_SKIP = "같은 문구 받음"       # 건너뛴 까닭 글 — '⏭ … → 건너뜀: 같은 문구 받음: 이름'
 
 TSV_HEADER = "이름\t최초발견\t최종발송\t발송횟수\t수신거부\t메모"
 DT_FMT = "%Y-%m-%d %H:%M:%S"
@@ -83,39 +88,37 @@ TITLE_MAX = 100                     # 문구 제목 길이(예전 문구 서버�
 # ---------------------------------------------------------------------------
 # 수정로그(도구 → 수정로그) — A1Auto 는 '도움말 내용 생략' 이었다. 지점장(v1.38): "수정로그는 앞으로 너가 직접
 # 업데이트해서 올려줘." ⚠️ 매크로(kakao_*.py)를 고칠 때마다 맨 위에 한 절을 더한다(CLAUDE.md 규칙 · 검사가 모양을 본다).
-# (날짜, 판, 직원이 읽을 말 — 다섯 줄 안쪽)
+# (날짜, 판, 한 줄에 한 가지를 짧게 — 'OO 추가 · 제거 · 변경' 이나 'OO 오류 수정', 네 줄 안쪽 · 한 줄 40자 안쪽)
+# v1.41 지점장: "업데이트 이력 로그는 현재 너무 긴데, 최대한 간결하게 — OO기능 추가/제거/변경 정도로만."
 # ---------------------------------------------------------------------------
 CHANGE_LOG = (
+    ("2026-11-29", "일정관리기 v1.41.0 · 업무자료검색 v1.14.0", (
+        "같은 문구 한 번만 보내기 추가",
+        "끝나거나 멈추면 폰 알림 추가",
+    )),
     ("2026-11-28", "일정관리기 v1.39.0 · 업무자료검색 v1.12.0", (
-        "화면을 현황판으로: 맨 위 상태 띠(대기 중 / 보내는 중 / 정상 종료 · 멈춘 까닭)에 진행과 시작 · 중지",
-        "성공 · 중단 · 건너뜀 · 속도를 큰 숫자와 색으로(성공 초록 · 중단 빨강 · 건너뜀 주황)",
-        "전송방식은 한 줄 단추 · 시작/중지 단추에 ▶ ■ 와 INSERT / DELETE · 도는 중엔 '보내는 중…'",
-        "자주 쓰는 문구 · 환경설정 · 발송 기록 · 수정로그 창도 같은 모양으로",
-        "보내는 동작 · Insert / Delete · 로그 글은 그대로입니다",
+        "화면을 현황판 모양으로 변경",
     )),
     ("2026-11-27", "일정관리기 v1.38.0 · 업무자료검색 v1.11.0", (
-        "발송 기록(고객 목록)과 발송 로그를 내 구글 계정에 올려, 다른 PC 에서도 자동으로 불러옵니다",
-        "도구 → 발송 기록: 발송 로그(기간 · 결과 · 검색)와 고객 목록(마지막 발송 · 횟수), 엑셀로 저장",
-        "다른 PC 에서 보낸 사람도 '최근 N일 내 발송함' 으로 건너뜁니다",
-        "예전 A1Auto 로그 파일(logs 폴더)도 처음 한 번 읽어 올립니다",
-        "수정로그를 채웠습니다 — 앞으로 고칠 때마다 여기에 적습니다",
+        "발송 기록 · 발송 로그 구글 계정 저장 추가",
+        "도구 → 발송 기록 목록 추가",
+        "수정로그 추가",
     )),
     ("2026-11-27", "일정관리기 v1.37.0 · 업무자료검색 v1.10.0", (
-        "A1Auto 를 일정관리기 · 업무자료검색 안으로 옮겼습니다 — 화면 · 순서 · 기다리는 시간 · 로그 그대로",
-        "서버 점검(킬스위치) · 비밀번호 인증을 없앴습니다 — 대신 구글 로그인을 해야 시작합니다",
-        "자주 쓰는 문구 · 발송 간격을 내 구글 계정에 저장합니다(다른 PC · 두 프로그램이 같이 봅니다)",
-        "환경설정에 '중복 발송 막기(일)' 칸과 [A1Auto 기록 가져오기] 단추",
-        "오발송 막기: 도는 중 Insert 는 무시 · Delete 로 멈추면 클립보드는 그 사람 차례 뒤에 되돌림",
+        "일정관리기 · 업무자료검색에 A1Auto 매크로 추가",
+        "서버 점검 · 비밀번호 인증 제거",
+        "문구 · 발송 간격 구글 계정 저장 추가",
+        "중복 발송 막기(일) · 오발송 막기 추가",
     )),
     ("2026-09-27", "A1Auto 1.1.2", (
-        "이미지를 보낼 때 카톡 창 확인이 매크로를 멈추던 문제를 고쳤습니다",
+        "이미지 보낼 때 매크로가 멈추던 오류 수정",
     )),
     ("2026-09-21", "A1Auto 1.1", (
-        "발송 안정성: 방 이름 확인 · 연속 3회 실패하면 안전 중단 · 최근 발송한 사람 건너뛰기",
-        "진행률 · 남은 시간 · 트레이 알림 · 자동 업데이트",
+        "방 이름 확인 · 안전 중단 · 최근 발송 건너뛰기 추가",
+        "진행률 · 남은 시간 · 트레이 알림 추가",
     )),
     ("2026-08-03", "A1Auto 1.0", (
-        "처음 — 카카오톡 친구 목록을 차례로 돌며 같은 메시지 · 이미지를 보냅니다",
+        "카톡 친구 목록 차례로 보내기 추가",
     )),
 )
 
@@ -445,6 +448,8 @@ def _clean_settings(o) -> dict:
     o = o if isinstance(o, dict) else {}
     out = {k: str_to_int_def(o.get(k, ""), v) if not isinstance(o.get(k), int) else int(o[k])
            for k, v in DEFAULTS.items()}
+    for k, v in OPTIONS.items():
+        out[k] = 1 if o.get(k, v) in (1, True, "1") else 0
     out["at"] = str(o.get("at") or "")
     return out
 
@@ -529,7 +534,18 @@ class Prefs:
     # ---- 발송 간격(interval1·2·3 · DupDays) ----
     def value(self, key: str) -> int:
         with self.lock:
-            return int(self.data["settings"].get(key, DEFAULTS[key]))
+            return int(self.data["settings"].get(key, DEFAULTS.get(key, OPTIONS.get(key, 0))))
+
+    def option(self, key: str) -> bool:
+        """켜고 끄는 것(OPTIONS — 같은 문구 건너뛰기 · 폰 알림)."""
+        return bool(self.value(key))
+
+    def set_option(self, key: str, on: bool) -> None:
+        with self.lock:
+            st = self.data["settings"]
+            st[key] = 1 if on else 0
+            st["at"] = _utc_now()
+        self.save_local()
 
     @property
     def interval1(self) -> int:
@@ -906,6 +922,12 @@ class MacroEngine:
         self.current_name = name
         self.store.register_seen(name)
         self.update_progress_ui()
+        # 3-0) 같은 문구를 이미 받은 사람(v1.41 K4 — 화면에서 켰을 때만 화면이 답한다). 일부러 건너뛰는 것이라
+        #      연속 실패로 세지 않는다 — 멈췄다 다시 돌릴 때 앞사람들을 건너뛰다 '안전 중단' 되지 않게. 그래서 3) 보다 먼저.
+        seen = getattr(self.ui, "already_got", None)
+        if seen is not None and seen(name):
+            self.pass_step(f"{SAME_SKIP}: {name}")
+            return
         # 3) 중복 검사(이름 정확히 같을 때)
         if self.store.sent_within_days(name, self.dupdays):
             self.skip_step(f"최근 {self.dupdays}일 내 발송함: {name}")
@@ -949,6 +971,12 @@ class MacroEngine:
             return
         self.store.register_sent(name)
         self.ui.add_log(f"✅ {stamp(self.env.now())} → {name.strip()} 발송완료", "ok")
+        got = getattr(self.ui, "got_it", None)          # v1.41 K4 — 이 문구를 받은 사람으로 적어 둔다(늘)
+        if got is not None:
+            try:
+                got(name)
+            except Exception:
+                pass
         self.success_count += 1
         self.consecutive_fail = 0
         # 5) 다음 방으로
@@ -971,6 +999,14 @@ class MacroEngine:
         if not self.safe_send_key(kw.VK_RETURN):
             return "fatal"
         return "ok"
+
+    def pass_step(self, reason: str) -> None:
+        """건너뜀(v1.41 K4) — 같은 문구를 이미 받은 사람. 로그 · 건너뜀 숫자는 skip_step 과 같고, 연속 실패로는 세지 않는다."""
+        self.ui.add_log(f"⏭ {stamp(self.env.now())} → 건너뜀: {reason}", "skip")
+        self.skip_count += 1
+        if not self.goto_next_room():
+            return
+        self.advance_and_check_end()
 
     def skip_step(self, reason: str) -> None:
         self.ui.add_log(f"⏭ {stamp(self.env.now())} → 건너뜀: {reason}", "skip")

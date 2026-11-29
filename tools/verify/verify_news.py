@@ -13,6 +13,8 @@ _sys.path.insert(0, str(_ROOT / "python"))
 import os as _os
 _os.chdir(_ROOT / "python")
 
+import html as _html
+import json
 import os
 import tempfile
 import threading
@@ -279,6 +281,60 @@ w._on_news(None, w.NEWS_NOACCESS + "x", False)
 ok("직접 정한 문서는 못 열어도 숨기지 않는다(주소를 고치라고 알린다)", w.btn_news.isVisibleTo(w))
 w.settings.news_doc = config.DEF_NEWS_DOC
 w.hide()
+
+print("[10] v1.41 — Claude 예약 작업이 쓰는 JSON 뉴스(제미나이가 11/2 에 쓴 배열도)")
+J_ITEMS = [
+    {"title": "가상 뉴스 A — 지수 회복", "published_at": "2026-11-30 08:05 KST",
+     "summary": "가상 요약 첫 문장입니다. 둘째 문장입니다.", "sentiment": "호재",
+     "sentiment_reason": "가상 근거입니다.", "risk": "있음", "risk_summary": "가상 리스크.",
+     "url": "https://example.com/news/a"},
+    {"title": "가상 뉴스 B — 환율", "published_at": "2026-11-30", "summary": "S&P* 별표가 든 요약입니다.",
+     "sentiment": "중립", "sentiment_reason": "", "risk": "없음", "risk_summary": "",
+     "url": "javascript:alert(1)"},
+]
+J_DOC = {"title": "오늘의 뉴스 · 2026-11-30 (월)", "date": "2026-11-30", "items": J_ITEMS}
+JTXT = json.dumps(J_DOC, ensure_ascii=False, indent=2)
+docs_j = {"title": "daily_news", "body": {"content": [{"sectionBreak": {}}] + [para(x) for x in JTXT.split("\n")]}}
+JB = news.from_json(news.blocks_from_docs(docs_j))
+ok("문서 API 로 받은 JSON → 제목 줄 + 뉴스 표", JB[0] == ("h", "오늘의 뉴스 · 2026-11-30 (월)")
+   and JB[1][0] == "table" and JB[1][1][0] == news.NEWS_HEAD and len(JB[1][1]) == 3, JB[:1])
+row = JB[1][1][1]
+NP2 = news.news_parts(row[1])
+ok("제목 · 원문 링크 · 시각 · 요약", NP2["title"] == "가상 뉴스 A — 지수 회복"
+   and NP2["url"] == "https://example.com/news/a" and NP2["time"] == "2026-11-30 08:05 KST"
+   and "첫 문장" in NP2["body"], NP2)
+ok("구분은 호재 알약", news._plain(row[0]) == "호재")
+ok("분석 — 판단 근거 · 리스크", news.analysis_parts(row[2]) == [("판단 근거", "가상 근거입니다."),
+                                                             ("리스크 요인 (있음)", "가상 리스크.")],
+   news.analysis_parts(row[2]))
+row2 = JB[1][1][2]
+NP3 = news.news_parts(row2[1])
+ok("이상한 주소(javascript:)는 링크로 걸지 않는다", NP3["url"] == "" and "javascript" not in row2[1], row2[1])
+ok("요약의 * 는 굵게·기울임으로 읽히지 않는다", "별표가 든 요약" in NP3["body"] and NP3["time"] == "2026-11-30", NP3)
+ok("리스크가 없으면 분석 칸은 비어도 된다", row2[2] == "")
+h2 = news.render_html({"blocks": JB}, news_dialog.colors())
+ok("화면 — 뉴스 카드로 그린다", "가상 뉴스 A" in h2 and "기사 원문 보기" in h2 and "호재" in h2)
+t2 = news.render_text({"blocks": JB})
+ok("[복사] — 제목 줄 + [호재] 제목", t2.startswith("오늘의 뉴스 · 2026-11-30 (월)")
+   and "[호재] 가상 뉴스 A" in t2, t2[:80])
+ARR = json.dumps(J_ITEMS, ensure_ascii=False, indent=2)
+EXP = "<html><body>" + "".join(f"<p>{_html.escape(x).replace('  ', '&nbsp;&nbsp;')}</p>"
+                               for x in ARR.split("\n")) + "</body></html>"
+JH = news.from_json(news.blocks_from_html(EXP))
+ok("드라이브 HTML 로 받은 배열(들여쓰기 &nbsp; · &quot;) → 같은 뉴스 표, 제목 줄 없이",
+   JH and JH[0][0] == "table" and len(JH[0][1]) == 3, JH[:1])
+LK = dict(J_ITEMS[0], url="[https://example.com/news/a](https://example.com/news/a)")
+JL = news.from_json([("p", json.dumps([LK], ensure_ascii=False))])
+ok("문서가 주소에 링크를 걸어 마크다운이 돼도 주소만", news.news_parts(JL[0][1][1][1])["url"] == "https://example.com/news/a")
+ok("JSON 이 아니면 그대로(예전 표 문서 · 그냥 글)", news.from_json(B) == B
+   and news.from_json([("p", "그냥 글")]) == [("p", "그냥 글")])
+ok("깨진 JSON 도 그대로", news.from_json([("p", '{"title": "x", "items": [')]) == [("p", '{"title": "x", "items": [')])
+news.save_cache(DOC, {"blocks": [("p", x) for x in JTXT.split("\n")], "at": "2026-11-30T08:00:00"})
+ok("예전에 받아 둔 JSON 글도 켤 때 표로", news.load_cache(DOC)["blocks"][1][0] == "table")
+news.fetch_drive_export = lambda a, d: {"blocks": [("p", x) for x in JTXT.split("\n")]}
+N3 = news.fetch(FakeAuth([config.SCOPE_DRIVE_READ]), DOC)
+news.fetch_drive_export = _de
+ok("받을 때 JSON 이면 바로 표로", N3["blocks"][1][0] == "table")
 
 print()
 if FAIL:
