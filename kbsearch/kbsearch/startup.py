@@ -19,7 +19,10 @@ TRAY_ARG = "/tray"
 def command() -> str:
     """등록할 명령줄. 소스로 돌릴 때는 파이썬 + main.py 를 적는다."""
     if getattr(sys, "frozen", False):
-        return f'"{sys.executable}" {TRAY_ARG}'
+        # 진짜 파일로 — 업데이트 사본('_update_…')으로 켜져 있어도(v1.16). 예전엔 사본 경로를 적어
+        # PC 를 켜면 옛 사본이 떴다(refresh 가 지금 도는 파일로 고쳐 버렸다).
+        from .updater import real_exe
+        return f'"{real_exe()}" {TRAY_ARG}'
     main = Path(__file__).resolve().parents[1] / "main.py"
     return f'"{sys.executable}" "{main}" {TRAY_ARG}'
 

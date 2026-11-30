@@ -156,6 +156,14 @@ def main() -> int:
             updater.release_bootloader()
             return 0
         time.sleep(1.5)                 # 끝낸 옛 판이 소켓·파일을 놓을 때까지
+    # (이미 켜진 것이 없을 때만) 업데이트가 남긴 사본('_update_업무자료검색.exe')으로 켜졌으면 진짜 자리로
+    # 옮겨 다시 켠다(v1.16). 사본으로 쓰면 그 뒤 업데이트가 사본만 바꿔, 진짜 파일은 옛 판에 머물렀다.
+    try:
+        if updater.heal_stray_copy():
+            updater.release_bootloader()
+            return 0
+    except Exception:
+        pass
     # 켜 둔 채로(트레이) 조용히 업데이트한 뒤 다시 켜진 판이면 트레이로(updater.mark_resume)
     # ⚠️ 하나만 도는 것이 정해진 뒤에 읽는다 — 두 번째 실행이 표시를 먹어 버리지 않게
     resume = updater.take_resume()

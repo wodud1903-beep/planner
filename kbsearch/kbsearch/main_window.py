@@ -148,6 +148,8 @@ class MainWindow(QMainWindow):
         self._upd_idle_timer.timeout.connect(self._try_pending_update)
         # 지난번 실행(업데이트 · 종료 · 두 번째 실행)이 남긴 임시 폴더를 켜고 1분 뒤 조용히 지운다(kb-v1.5.1)
         self.schedule_temp_cleanup(60)
+        # 업데이트가 남긴 사본('_update_…' · '….old')을 켜고 1분 뒤 지운다(v1.16 — 잘 켜진 뒤에, .old 로 되돌릴 수 있게)
+        QTimer.singleShot(60 * 1000, self._tidy_update_files)
         if not update_checked:
             QTimer.singleShot(60 * 1000, lambda: self.check_update(manual=False))
 
@@ -1022,6 +1024,11 @@ class MainWindow(QMainWindow):
             self._updating = False
         if out == update_ui.RESTART:
             self.quit_app()                 # 바꾸는 배치가 기다린다
+
+    def _tidy_update_files(self):
+        if not updater.is_frozen() or sys.platform != "win32" or updater.is_stray():
+            return
+        threading.Thread(target=updater.cleanup_leftovers, daemon=True).start()
 
     def schedule_temp_cleanup(self, after_sec: int = 60) -> None:
         """남은 우리 임시 폴더(_MEI…)를 after_sec 뒤 뒤에서 지운다(updater.cleanup_old_temp)."""

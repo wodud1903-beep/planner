@@ -482,7 +482,9 @@ if _had is None:
 else:
     _sys._MEIPASS = _had
 _asrc = _insp.getsource(_up2.apply_and_restart)
-ok("배치를 깨끗한 환경 · exe 폴더에서 돌린다", "env=clean_env()" in _asrc and "cwd=tdir" in _asrc)
+_rsrc = _insp.getsource(_up2._run_bat)          # v1.16 — 배치 돌리기를 한곳(_run_bat)으로
+ok("배치를 깨끗한 환경 · exe 폴더에서 돌린다", "_run_bat(" in _asrc and ", tdir)" in _asrc
+   and "env=clean_env()" in _rsrc and "cwd=cwd" in _rsrc)
 ok("배치 안에서도 새로 풀라고 알린다",
    'set "PYINSTALLER_RESET_ENVIRONMENT=1"' in _up2.update_script("S", "C:\\a\\b.exe", "C:\\a\\b.exe.old", "L", 1, 2, "ST"))
 
@@ -561,6 +563,34 @@ ok("두 번째 실행도 끝나기 전에", _msrc.index("updater.release_bootloa
 ok("두 번째 실행을 받은 쪽이 몇 분 뒤 정리", "w.schedule_temp_cleanup(180)" in _msrc)
 _kills = [ln for ln in _up3.update_script(*args2).splitlines() if "taskkill" in ln and not ln.lstrip().lower().startswith("rem")]
 ok("교체 배치 강제 종료에 /T 없음(배치 자신까지 끝내지 않게)", _kills and not any("/T" in ln for ln in _kills), _kills)
+
+print("\n[13] 업데이트 사본('_update_…' · '.old')이 남거나 사본으로 켜져 옛 판이 뜨던 것(v1.16)")
+ok("진짜 이름 — '_update_' · '.old' 를 뗀다",
+   updater.real_exe("/a/_update__update_업무자료검색.exe.old") == "/a/업무자료검색.exe")
+ok("사본인가", updater.is_stray("/a/_update_업무자료검색.exe") and not updater.is_stray("/a/업무자료검색.exe"))
+_dd = tempfile.mkdtemp()
+for _n in ("업무자료검색.exe", "_update_업무자료검색.exe", "_update__update_업무자료검색.exe",
+           "_update_업무자료검색.exe.old", "업무자료검색.exe.old", "일정관리기.exe", "_update_일정관리기.exe"):
+    open(os.path.join(_dd, _n), "w").close()
+_rl = os.path.join(_dd, "업무자료검색.exe")
+ok("남은 사본 넷만(일정관리기 것은 건드리지 않는다)",
+   sorted(os.path.basename(x) for x in updater.cleanup_leftovers(_rl, running=_rl)) == sorted(
+       ["_update_업무자료검색.exe", "_update__update_업무자료검색.exe", "_update_업무자료검색.exe.old",
+        "업무자료검색.exe.old"]) and sorted(os.listdir(_dd)) == sorted(
+       ["업무자료검색.exe", "일정관리기.exe", "_update_일정관리기.exe"]), os.listdir(_dd))
+_sc = updater.update_script(r"C:\a\_update_업무자료검색.exe", r"C:\a\업무자료검색.exe", r"C:\a\업무자료검색.exe.old",
+                            r"C:\log.txt", 1, 0, r"C:\s.txt", stray=r"C:\a\_update_업무자료검색.exe.x")
+ok("교체는 옮기기(받아 둔 파일이 남지 않게)", 'move /Y "%SRC%" "%DST%"' in _sc and 'copy /Y "%SRC%"' not in _sc)
+ok("사본으로 켜져 있던 판이면 끝난 뒤 그 사본을 지운다", 'set "STRAY=' in _sc and 'del "%STRAY%"' in _sc)
+ok("윈도 exe 가 아니면 되돌리기는 하지 않는다", updater.heal_stray_copy() is False)
+import inspect as _insp4  # noqa: E402
+from kbsearch import app as _kapp4, startup as _kst  # noqa: E402
+_m4 = _insp4.getsource(_kapp4.main)
+ok("켤 때 사본이면 진짜로 옮겨 다시 켠다(이미 켜진 것이 없을 때)",
+   _m4.index("reply = _activate_existing()") < _m4.index("updater.heal_stray_copy()"))
+ok("자동 실행은 진짜 파일 경로로", "real_exe()" in _insp4.getsource(_kst.command))
+_mw4 = (_pl.Path(__file__).resolve().parents[1] / "kbsearch" / "main_window.py").read_text(encoding="utf-8")
+ok("켜고 1분 뒤 남은 사본 정리", "self._tidy_update_files" in _mw4 and "updater.cleanup_leftovers" in _mw4)
 
 print()
 print("실패:", FAIL if FAIL else "없음")
