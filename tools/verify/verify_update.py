@@ -278,6 +278,13 @@ ok("'PC 시작 시 실행' 은 진짜 파일 · 사본을 가리키면 고친다
    "f'\"{updater.real_exe()}\"'" in _mw and "def _fix_startup_path" in _mw)
 ok("켜고 1분 뒤 남은 사본 정리", "QTimer.singleShot(60 * 1000, self._tidy_update_files)" in _mw
    and "updater.cleanup_leftovers()" in _mw)
+import inspect as _insp0  # noqa: E402
+from planner.main_window import MainWindow as _MW0  # noqa: E402
+_tsrc = _insp0.getsource(_MW0._tidy_update_files)
+ok("켜진 뒤에도 사본이면 진짜로 옮겨 다시 켠다(v1.46 — 지점장 PC: 사본이 켜진 채라 못 지움)",
+   "updater.is_stray()" in _tsrc and "updater.heal_stray_copy()" in _tsrc and '"__applied__"' in _tsrc)
+ok("남은 옛 판(사본 이름으로 도는 것)을 끝낸 뒤 지운다",
+   _tsrc.index("updater.kill_other_instances()") < _tsrc.index("updater.cleanup_leftovers()"))
 _rows = {"IMAGENAME eq 일정관리기.exe": [("일정관리기.exe", 11)],
          "IMAGENAME eq _update_*": [("_update_일정관리기.exe", 22), ("_update_업무자료검색.exe", 33)]}
 _tl, _er = updater._tasklist, updater.real_exe

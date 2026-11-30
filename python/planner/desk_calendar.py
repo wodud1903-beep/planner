@@ -36,7 +36,7 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import (
     QApplication, QButtonGroup, QCalendarWidget, QCheckBox, QComboBox, QDialog,
     QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMenu, QMessageBox, QPlainTextEdit,
-    QPushButton, QScrollArea, QSizeGrip, QSlider, QSpinBox, QTimeEdit, QToolButton,
+    QPushButton, QScrollArea, QSlider, QSpinBox, QTimeEdit, QToolButton,
     QVBoxLayout, QWidget, QWidgetAction,
 )
 
@@ -1925,8 +1925,10 @@ class DeskCalendar(QWidget):
         self.side.setFixedWidth(330)
         body.addWidget(self.side)
         root.addLayout(body, 1)
-        self.grip = QSizeGrip(self)
-        self.grip.setFixedSize(18, 18)
+        # 크기 바꾸기는 직접 한다(v1.45) — 테두리 없는 · 맨 아래 창에서는 QSizeGrip 이 윈도에서 듣지 않았다.
+        # 가장자리 · 모서리(EDGE px)를 끌면 바뀐다. 오른쪽 아래에는 손잡이 점을 그린다.
+        self._resize = None                  # (가장자리, 누른 곳, 처음 자리)
+        self.setMouseTracking(True)
 
         self.grid.dayClicked.connect(self._day_clicked)
         self.grid.dayDoubleClicked.connect(self.quick_add)
@@ -2051,7 +2053,6 @@ class DeskCalendar(QWidget):
         self.btn_add.setIconSize(QSize(22, 22))
         self.side.setVisible(bool(self.prefs["side"]))
         self.side.setFixedWidth(round(330 * sc))
-        self.grip.setVisible(not self.prefs["locked"])
         self._accent = acc
         self._rebuild_items()
         self.update()
@@ -2066,10 +2067,63 @@ class DeskCalendar(QWidget):
         p.setPen(QPen(_qc(th["grid"], min(255, bg.alpha() + 40)), 1))
         p.setBrush(bg)
         p.drawRoundedRect(QRectF(self.rect()).adjusted(.5, .5, -.5, -.5), 12, 12)
+        if not self.prefs["locked"]:
+            # 오른쪽 아래 손잡이 — 점 여섯 개
+            p.setPen(Qt.NoPen)
+            p.setBrush(_qc(th["sub"], 170))
+            w, h = self.width(), self.height()
+            for dx, dy in ((4, 4), (8, 4), (4, 8), (12, 4), (8, 8), (4, 12)):
+                p.drawEllipse(QPointF(w - dx - 2, h - dy - 2), 1.3, 1.3)
         p.end()
 
+    EDGE = 8                                   # 가장자리로 치는 폭(px)
+    MIN_W, MIN_H = 520, 380
+
+    def edge_at(self, pos) -> int:
+        """그 자리가 어느 가장자리인가 — 1 왼 · 2 오른 · 4 위 · 8 아래 를 더한 값(0 = 아님)."""
+        if self.prefs["locked"]:
+            return 0
+        x, y, w, h, e = pos.x(), pos.y(), self.width(), self.height(), self.EDGE
+        corner = 16                            # 모서리는 조금 넓게 — 잡기 쉽게
+        edges = 0
+        if x <= e:
+            edges |= 1
+        if x >= w - e or (x >= w - corner and y >= h - corner):
+            edges |= 2
+        if y <= e:
+            edges |= 4
+        if y >= h - e or (x >= w - corner and y >= h - corner):
+            edges |= 8
+        return edges
+
+    @staticmethod
+    def edge_cursor(edges: int):
+        if edges in (1 | 4, 2 | 8):
+            return Qt.SizeFDiagCursor
+        if edges in (2 | 4, 1 | 8):
+            return Qt.SizeBDiagCursor
+        if edges & (1 | 2):
+            return Qt.SizeHorCursor
+        if edges & (4 | 8):
+            return Qt.SizeVerCursor
+        return Qt.ArrowCursor
+
+    def resized_geometry(self, edges: int, start: QRect, dx: int, dy: int) -> QRect:
+        """가장자리를 (dx, dy) 만큼 끌었을 때의 자리 — 최소 크기는 지키고, 반대쪽 가장자리는 그대로."""
+        x, y, w, h = start.x(), start.y(), start.width(), start.height()
+        if edges & 2:
+            w = max(self.MIN_W, w + dx)
+        if edges & 8:
+            h = max(self.MIN_H, h + dy)
+        if edges & 1:
+            nw = max(self.MIN_W, w - dx)
+            x, w = x + (w - nw), nw
+        if edges & 4:
+            nh = max(self.MIN_H, h - dy)
+            y, h = y + (h - nh), nh
+        return QRect(x, y, w, h)
+
     def resizeEvent(self, e):                     # noqa: N802
-        self.grip.move(self.width() - self.grip.width() - 2, self.height() - self.grip.height() - 2)
         self._save_timer.start(600)
         super().resizeEvent(e)
 
@@ -2157,6 +2211,10 @@ class DeskCalendar(QWidget):
         save_prefs(self.prefs)
 
     def mousePressEvent(self, e):                 # noqa: N802
+        edges = self.edge_at(e.position().toPoint()) if e.button() == Qt.LeftButton else 0
+        if edges:
+            self._resize = (edges, e.globalPosition().toPoint(), QRect(self.geometry()))
+            return
         if (e.button() == Qt.LeftButton and not self.prefs["locked"]
                 and self.header.geometry().contains(e.position().toPoint())):
             wh = self.windowHandle()
@@ -2166,13 +2224,28 @@ class DeskCalendar(QWidget):
         super().mousePressEvent(e)
 
     def mouseMoveEvent(self, e):                  # noqa: N802
+        if self._resize is not None and e.buttons() & Qt.LeftButton:
+            edges, start_pt, start_geo = self._resize
+            d = e.globalPosition().toPoint() - start_pt
+            self.setGeometry(self.resized_geometry(edges, start_geo, d.x(), d.y()))
+            return
         if self._drag is not None and e.buttons() & Qt.LeftButton:
             self.move(e.globalPosition().toPoint() - self._drag)
+        else:
+            self.setCursor(self.edge_cursor(self.edge_at(e.position().toPoint())))
         super().mouseMoveEvent(e)
 
     def mouseReleaseEvent(self, e):               # noqa: N802
+        if self._resize is not None:
+            self._resize = None
+            self._save_timer.start(300)
         self._drag = None
         super().mouseReleaseEvent(e)
+
+    def leaveEvent(self, e):                      # noqa: N802
+        if self._resize is None:
+            self.unsetCursor()
+        super().leaveEvent(e)
 
     # ---- 맨 아래 지키기 ----
     def showEvent(self, e):                       # noqa: N802
@@ -2207,9 +2280,8 @@ class DeskCalendar(QWidget):
         while m > 12:
             y, m = y + 1, m - 12
         self.grid.year, self.grid.month = y, m
-        sel = self.grid.selected
-        if (sel.year, sel.month) != (y, m):
-            self.grid.selected = date(y, m, 1)
+        # 옆 목록은 달을 넘겨도 고른 날(처음엔 오늘)부터 그대로 둔다(v1.45 — 예전엔 그 달 1일로 바꿔,
+        # 휠로 넘겼다 돌아오면 늘 1일부터 보였다). 날짜를 눌러야 그 날부터, [오늘] 은 오늘부터.
         self._refresh_view()
         self.reload(force=True)
 

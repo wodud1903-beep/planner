@@ -1158,7 +1158,15 @@ class MainWindow(QMainWindow):
         self._begin_update(res, manual=True)
 
     def _tidy_update_files(self):
-        if not updater.is_frozen() or sys.platform != "win32" or updater.is_stray():
+        if not updater.is_frozen() or sys.platform != "win32":
+            return
+        if updater.is_stray():
+            # 아직 사본('_update_…')으로 돌고 있다(v1.46 — 켤 때 다른 판이 떠 있어 못 옮겼던 경우 등).
+            # 지점장 PC: 사본이 켜진 채라 그 파일과 옛 사본의 .old 가 '열려 있어' 지워지지 않았다.
+            # → 진짜 자리로 옮겨 다시 켠다(업데이트처럼 1~2초 꺼졌다 켜진다 · 트레이였으면 트레이로).
+            updater.mark_resume(tray=not self.isVisible())
+            if updater.heal_stray_copy():
+                self.sig_update.emit("__applied__", "", False)
             return
         try:
             _fix_startup_path()
@@ -1167,6 +1175,12 @@ class MainWindow(QMainWindow):
 
         def work():
             try:
+                # 사본 이름으로 남아 도는 옛 판(창 없이 남은 것 — 그 파일들을 붙잡아 못 지운다)을 먼저 끝낸다.
+                # 하나만 도는 프로그램이라, 진짜인 우리 말고 같은 프로그램은 모두 남은 것이다(kill_other_instances).
+                n = updater.kill_other_instances()
+                if n:
+                    crashlog.note(f"남은 옛 판 {n}개 끝냄")
+                    time.sleep(2)               # 끝난 프로세스가 파일을 놓을 때까지
                 gone = updater.cleanup_leftovers()
                 if gone:
                     crashlog.note("업데이트 사본 지움: " + ", ".join(os.path.basename(g) for g in gone))

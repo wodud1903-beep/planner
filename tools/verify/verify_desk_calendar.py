@@ -226,11 +226,33 @@ ok("옆 목록 — 고른 날부터", any(t.startswith("12월 2일 수") for t i
 ok("옆 목록 — 이벤트 없음", "이벤트 없음" in labels)
 ok("옆 목록 — 할일", any(t == "☐ 할일" for t in labels))
 w.step(1)
-ok("다음 달", w.lbl_month.text() == "2027년 1월" and w.grid.selected == date(2027, 1, 1))
+ok("다음 달 — 옆 목록은 고른 날 그대로(그 달 1일로 바꾸지 않는다, v1.45)",
+   w.lbl_month.text() == "2027년 1월" and w.grid.selected == date(2026, 12, 2))
+w.step(-1)
+ok("넘겼다 돌아와도 고른 날부터", w.grid.selected == date(2026, 12, 2)
+   and any(t.startswith("12월 2일") for t in [lb.text() for lb in w.side.findChildren(QLabel)]))
+w.step(1)
 w.step(-13)
 ok("열석 달 앞", w.lbl_month.text() == "2025년 12월")
 w.go_today()
 ok("오늘", (w.grid.year, w.grid.month) == (date.today().year, date.today().month))
+print("  -- 크기 바꾸기(v1.45 — 직접 처리)")
+w.resize(1000, 700)
+ok("오른쪽 아래 모서리", w.edge_at(QPoint(995, 695)) == (2 | 8))
+ok("왼쪽 · 위 · 아래 가장자리", w.edge_at(QPoint(2, 300)) == 1 and w.edge_at(QPoint(500, 2)) == 4
+   and w.edge_at(QPoint(500, 697)) == 8)
+ok("안쪽은 아니다", w.edge_at(QPoint(500, 300)) == 0)
+from PySide6.QtCore import QRect as _QR  # noqa: E402
+g0 = _QR(100, 100, 1000, 700)
+ok("오른쪽 아래를 끌면 커진다", w.resized_geometry(2 | 8, g0, 200, 100) == _QR(100, 100, 1200, 800))
+ok("왼쪽 위를 끌면 오른쪽 아래는 그대로", w.resized_geometry(1 | 4, g0, 50, 30) == _QR(150, 130, 950, 670))
+ok("최소 크기는 지킨다", w.resized_geometry(2 | 8, g0, -2000, -2000).size() == _QR(0, 0, 520, 380).size())
+ok("모서리 커서", w.edge_cursor(2 | 8) == Qt.SizeFDiagCursor and w.edge_cursor(1) == Qt.SizeHorCursor)
+w.prefs["locked"] = True
+ok("잠그면 크기를 못 바꾼다", w.edge_at(QPoint(995, 695)) == 0)
+w.prefs["locked"] = False
+_dsrc = (SRC / "desk_calendar.py").read_text(encoding="utf-8")
+ok("QSizeGrip 을 쓰지 않는다(윈도 테두리 없는 창에서 안 들었다)", "QSizeGrip(" not in _dsrc and "QSizeGrip," not in _dsrc)
 w.toggle_side()
 ok("옆 목록 접기", not w.side.isVisible() and not dc.load_prefs()["side"])
 w.toggle_side()
@@ -347,6 +369,8 @@ _cw = (SRC / "calendar_window.py").read_text(encoding="utf-8")
 ok("캘린더 창: [캘린더 위젯 사용] 이 [브라우저에서 열기] 왼쪽",
    _cw.index("top.addWidget(self.btn_desk)") < _cw.index("top.addWidget(self.btn_web)"))
 ok("캘린더 창 신호", hasattr(calendar_window.CalendarWindow, "desk_toggled"))
+ok("캘린더 창 안내 글은 한 줄로 남는 폭을 받는다(v1.45)", "self.lbl_hint.setWordWrap(False)" in _cw
+   and "top.addWidget(self.lbl_hint, 1)" in _cw)
 
 print("\n[9] 주간 요약 [오늘의 뉴스 보기]")
 from planner import theme, startup_dialog  # noqa: E402
