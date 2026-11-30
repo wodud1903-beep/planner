@@ -21,7 +21,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QObject, QPoint, Qt, Signal  # noqa: E402
 from PySide6.QtWidgets import QApplication, QLabel  # noqa: E402
 app = QApplication.instance() or QApplication([])
-from planner import config, desk_palette as pal, omok  # noqa: E402
+from planner import config, desk_palette as pal, omok, theme  # noqa: E402
 
 SRC = _ROOT / "python" / "planner"
 A, B, C = "a@example.com", "b@example.com", "c@example.com"
@@ -636,6 +636,75 @@ fn2 = (_ROOT / "supabase/functions/omok/index.ts").read_text(encoding="utf-8")
 ok("서버 — 로그인한 사람에게만 사진(비공개 통 omok/win.jpg)", 'act === "trophy"' in fn2
    and fn2.index('act === "trophy"') > fn2.index('if (!me) return json({ error: "auth" }, 401)')
    and 'storage.from("omok").download("win.jpg")' in fn2)
+
+print("\n[12] v1.54 — 전적 · 뗄 때 놓기 · 기권 단추")
+rr = dict(room, record={"wins": {A: 3, B: 2}, "draws": 1})
+ok("전적 글 — 내 쪽에서 본 승 · 패 · 무", omok.record_text(rr, A) == "전적 3승 2패 1무"
+   and omok.record_text(rr, B) == "전적 2승 3패 1무" and omok.record_of(rr, A) == (3, 2, 1))
+ok("처음 만난 상대 · 전적을 모르면", omok.record_text(dict(room, record={"wins": {A: 0, B: 0}, "draws": 0}), A)
+   == "첫 대결" and omok.record_text(dict(room, record=None), A) == "" and omok.record_text(
+   dict(room, record={"wins": {A: 1, B: 0}, "draws": 0}), A) == "전적 1승 0패")
+fc8, fl8 = FakeCaller(), FakeLink()
+hub8 = omok.Hub(Auth(), link=fl8, caller=fc8)
+hub8.member_fetch = lambda auth: []
+hub8.trophy_fetch = lambda auth: None
+g8 = dict(room, id="h1", topic="omok-room-h1", updated_at="2026-12-02T00:00:00Z", turn="w",
+          record={"wins": {A: 3, B: 2}, "draws": 0})
+fc8.done.emit("hello", {"email": A, "inbox": "omok-inbox-a8", "rooms": [g8]}, "")
+win8 = OmokWindow(hub8)
+win8.resize(900, 640)
+win8.show()
+win8.list.setCurrentRow(0)
+app.processEvents()
+ok("게임 중 화면에 전적(상대 · 승패)", win8.lbl_record.text() == f"vs {B}  ·  전적 3승 2패"
+   and win8.lbl_record.isVisibleTo(win8), win8.lbl_record.text())
+ok("…방 목록에도", "전적 3승 2패" in win8.list.item(0).text())
+fl8.message.emit("omok-room-h1", "room", dict(g8, status="done", winner=A, updated_at="2026-12-02T00:01:00Z",
+                                             record={"wins": {A: 4, B: 2}, "draws": 0}))
+app.processEvents()
+ok("판이 끝나면 전적이 바로 늘어난다(서버가 보낸 값)", win8.lbl_record.text().endswith("전적 4승 2패"))
+win8.fx.dismiss()
+fl8.message.emit("omok-room-h1", "room", dict(g8, status="playing", moves=[], turn="w", round=2,
+                                             updated_at="2026-12-02T00:02:00Z", record={"wins": {A: 4, B: 2}, "draws": 0}))
+app.processEvents()
+bd8 = win8.board
+fc8.calls.clear()
+QTest.mousePress(bd8, Qt.LeftButton, Qt.NoModifier, bd8.center(4, 4).toPoint())
+ok("누르기만 하면 두지 않는다(누른 자리를 진하게 보여 줄 뿐)", fc8.calls == [] and bd8.pressing and bd8.pending is None)
+QTest.mouseMove(bd8, bd8.center(6, 5).toPoint())
+QTest.mouseRelease(bd8, Qt.LeftButton, Qt.NoModifier, bd8.center(6, 5).toPoint())
+ok("뗄 때 — 뗀 자리에 둔다(누른 채 옮겨 고칠 수 있다)", fc8.calls == [("act:move", "move", {"room": "h1", "x": 6, "y": 5})]
+   and bd8.pending == (6, 5) and not bd8.pressing)
+fc8.done.emit("act:move", {"code": "conflict"}, omok.error_text("conflict"))
+fc8.calls.clear()
+QTest.mousePress(bd8, Qt.LeftButton, Qt.NoModifier, bd8.center(4, 4).toPoint())
+QTest.mouseRelease(bd8, Qt.LeftButton, Qt.NoModifier, QPoint(2, 2))
+ok("판 밖에서 떼면 두지 않는다", fc8.calls == [] and not bd8.pressing)
+QTest.mousePress(bd8, Qt.RightButton, Qt.NoModifier, bd8.center(4, 4).toPoint())
+QTest.mouseRelease(bd8, Qt.RightButton, Qt.NoModifier, bd8.center(4, 4).toPoint())
+ok("오른쪽 단추로는 두지 않는다", fc8.calls == [])
+ok("기권 단추 — 판 위쪽 오른쪽 · 두는 중에 보인다", win8.btn_resign.isVisibleTo(win8)
+   and "기권" in win8.btn_resign.text() and win8.btn_resign.y() < win8.board.y()
+   and win8.btn_resign.mapTo(win8, QPoint(0, 0)).x() > win8.board.mapTo(win8, QPoint(0, 0)).x())
+ok("…눈에 띄는 색(테마의 빨강)", theme.strong("red") in win8.btn_resign.styleSheet())
+from PySide6.QtWidgets import QMessageBox  # noqa: E402
+QMessageBox.question = staticmethod(lambda *a, **k: QMessageBox.No)
+win8.btn_resign.click()
+ok("…묻고 '아니오' 면 그대로", fc8.calls == [])
+QMessageBox.question = staticmethod(lambda *a, **k: QMessageBox.Yes)
+win8.btn_resign.click()
+ok("…'예' 면 기권", fc8.calls == [("act:resign", "resign", {"room": "h1"})])
+fl8.message.emit("omok-room-h1", "room", dict(g8, status="done", winner=B, round=2, updated_at="2026-12-02T00:03:00Z",
+                                             record={"wins": {A: 4, B: 3}, "draws": 0}))
+app.processEvents()
+ok("끝난 판에서는 기권 단추를 감춘다", not win8.btn_resign.isVisibleTo(win8) and win8.btn_rematch.isVisibleTo(win8))
+win8.fx.dismiss()
+win8.close()
+fn3 = (_ROOT / "supabase/functions/omok/index.ts").read_text(encoding="utf-8")
+ok("서버 — 판이 끝나면(이김 · 무승부 · 기권) 전적 표에 한 번", fn3.count("await finish(n);") == 2
+   and 'if (n.status === "done") await finish(n);' in fn3 and 'onConflict: "room,round"' in fn3)
+ok("서버 — 방을 보낼 때 두 사람 전적을 붙인다", "record: r.guest ?" in fn3 and "await viewOne(n)" in fn3
+   and "return await viewAll(" in fn3)
 
 print("\n[7] 서버 · 지킬 것")
 fn = (_ROOT / "supabase/functions/omok/index.ts").read_text(encoding="utf-8")

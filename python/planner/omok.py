@@ -106,6 +106,30 @@ def status_text(room: dict, me: str) -> str:
     return st or ""
 
 
+def record_of(room: dict, me: str):
+    """두 사람 사이 전적(v1.54) → (내 승, 내 패, 무) — 서버가 방에 붙여 보낸다. 모르면 None."""
+    rec = room.get("record") if isinstance(room, dict) else None
+    opp = opponent(room or {}, me)
+    if not isinstance(rec, dict) or not me or not opp:
+        return None
+    wins = rec.get("wins") or {}
+    try:
+        return int(wins.get(me, 0) or 0), int(wins.get(opp, 0) or 0), int(rec.get("draws", 0) or 0)
+    except Exception:
+        return None
+
+
+def record_text(room: dict, me: str) -> str:
+    """'전적 3승 2패' (무승부가 있으면 '· 1무'). 처음 만난 상대면 '첫 대결'."""
+    r = record_of(room, me)
+    if r is None:
+        return ""
+    w, l, d = r
+    if w == l == d == 0:
+        return "첫 대결"
+    return f"전적 {w}승 {l}패" + (f" {d}무" if d else "")
+
+
 def error_text(code: str) -> str:
     return NETWORK_ERRORS.get(code, f"서버 오류({code})" if code else "서버에 닿지 못했습니다")
 

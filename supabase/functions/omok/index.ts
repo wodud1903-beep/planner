@@ -14,6 +14,8 @@
 //     resign {room} · rematch {room} · leave {room} · state {room}
 //     trophy               → {type, image(base64)}       승리 화면 사진(v1.53, 로그인한 사람만)
 //     ping                 → {ok}                        (로그인 없이) 프로젝트가 잠들지 않게 — 하루 한 번
+//   전적(v1.54): 판이 끝날 때마다 omok_results 에 한 줄(두 사람 · 이긴 사람/무승부). 방을 보낼 때
+//     record = {wins: {이메일: 승 수, ...}, draws} 를 붙인다(두 사람 사이의 모든 판).
 //   실시간: 판이 바뀌면 방 채널(omok-room-<방 id>)과 상대 초대함으로 'room' 을 보낸다(Realtime 브로드캐스트).
 //   승리 사진: 비공개 저장소(Storage 'omok' 통 · win.jpg — 공개 저장소에는 넣지 않는다)를 이 함수만 읽어 준다.
 //   방 id(무작위 uuid)와 초대함 이름은 이 함수가 확인한 사람에게만 알려 준다. 표는 RLS 로 막아 이 함수만 읽고 쓴다.
@@ -92,6 +94,41 @@ function five(moves: { x: number; y: number; c: string }[], x: number, y: number
   return false;
 }
 
+const pairKey = (a: string, b: string) => [a, b].sort().join("|");
+
+/** 두 사람 사이 전적 — 여러 방이면 한 번에 묻는다. pair → {wins, draws} */
+async function records(pairs: string[]) {
+  const out = new Map<string, { wins: Record<string, number>; draws: number }>();
+  const uniq = [...new Set(pairs)];
+  if (!uniq.length) return out;
+  const { data } = await db.from("omok_results").select("pair, winner").in("pair", uniq);
+  for (const k of uniq) {
+    const [a, b] = k.split("|");
+    out.set(k, { wins: { [a]: 0, [b]: 0 }, draws: 0 });
+  }
+  for (const x of data || []) {
+    const rec = out.get(x.pair);
+    if (!rec) continue;
+    if (x.winner === "draw") rec.draws++;
+    else if (x.winner in rec.wins) rec.wins[x.winner]++;
+  }
+  return out;
+}
+
+async function viewAll(rows: Row[]) {
+  const recs = await records(rows.filter((r) => r.guest).map((r) => pairKey(r.host, r.guest)));
+  return rows.map((r) => ({ ...view(r), record: r.guest ? recs.get(pairKey(r.host, r.guest)) || null : null }));
+}
+const viewOne = async (r: Row) => (await viewAll([r]))[0];
+
+/** 판이 끝났다 — 전적에 한 줄(같은 방 · 같은 판은 한 번만). */
+async function finish(r: Row) {
+  if (!r.guest || !r.winner) return;
+  await db.from("omok_results").upsert(
+    { pair: pairKey(r.host, r.guest), winner: r.winner, room: r.id, round: r.round || 1 },
+    { onConflict: "room,round", ignoreDuplicates: true });
+}
+
 let _trophy: { type: string; image: string } | null = null;
 /** 승리 화면 사진 — 비공개 통에서 한 번 읽어 base64 로 들고 있는다. */
 async function trophy() {
@@ -118,7 +155,7 @@ async function myRooms(me: string) {
   const [a, b, c] = await Promise.all([q().eq("host", me), q().eq("guest", me), q().contains("invited", [me])]);
   const seen = new Map<string, Row>();
   for (const r of [...(a.data || []), ...(b.data || []), ...(c.data || [])]) seen.set(r.id, r);
-  return [...seen.values()].sort((x, y) => String(y.updated_at).localeCompare(String(x.updated_at))).map(view);
+  return await viewAll([...seen.values()].sort((x, y) => String(y.updated_at).localeCompare(String(x.updated_at))));
 }
 
 /** 판을 저장한다 — 그사이 다른 쪽이 먼저 바꿨으면(같은 updated_at 이 아니면) null. */
@@ -129,7 +166,7 @@ async function save(r: Row, patch: Row): Promise<Row | null> {
 }
 
 async function announce(r: Row, also: string[] = []) {
-  const v = view(r);
+  const v = await viewOne(r);
   const people = [...new Set([r.host, r.guest, ...also].filter(Boolean))];
   const msgs = [{ topic: roomTopic(r.id), event: "room", payload: v }];
   for (const p of people) msgs.push({ topic: await inbox(p), event: "room", payload: v });
@@ -164,7 +201,7 @@ Deno.serve(async (req) => {
       .select("*").single();
     if (error || !data) return json({ error: "create" }, 500);
     await announce(data, inv);
-    return json({ room: view(data) });
+    return json({ room: await viewOne(data) });
   }
 
   const r = await getRoom(String(b.room || ""));
@@ -173,7 +210,7 @@ Deno.serve(async (req) => {
   const isInvited = (r.invited || []).includes(me);
   if (!isPlayer && !isInvited) return json({ error: "not_yours" }, 403);
 
-  if (act === "state") return json({ room: view(r) });
+  if (act === "state") return json({ room: await viewOne(r) });
 
   if (act === "invite") {
     const e = String(b.email || "").trim().toLowerCase();
@@ -184,7 +221,7 @@ Deno.serve(async (req) => {
     const n = await save(r, { invited: inv });
     if (!n) return json({ error: "conflict" }, 409);
     await announce(n, inv);
-    return json({ room: view(n) });
+    return json({ room: await viewOne(n) });
   }
 
   if (act === "accept") {
@@ -198,7 +235,7 @@ Deno.serve(async (req) => {
     });
     if (!n) return json({ error: "conflict" }, 409);
     await announce(n, others);                // 다른 초대받은 사람들 목록에서도 사라지게
-    return json({ room: view(n) });
+    return json({ room: await viewOne(n) });
   }
 
   if (act === "decline") {
@@ -235,16 +272,18 @@ Deno.serve(async (req) => {
       status: win || full ? "done" : "playing", winner: win ? me : full ? "draw" : null,
     });
     if (!n) return json({ error: "conflict" }, 409);
+    if (n.status === "done") await finish(n);
     await announce(n);
-    return json({ room: view(n) });
+    return json({ room: await viewOne(n) });
   }
 
   if (act === "resign") {
     if (r.status !== "playing") return json({ error: "not_playing" }, 409);
     const n = await save(r, { status: "done", winner: me === r.host ? r.guest : r.host });
     if (!n) return json({ error: "conflict" }, 409);
+    await finish(n);
     await announce(n);
-    return json({ room: view(n) });
+    return json({ room: await viewOne(n) });
   }
 
   if (act === "rematch") {
@@ -255,7 +294,7 @@ Deno.serve(async (req) => {
     });
     if (!n) return json({ error: "conflict" }, 409);
     await announce(n);
-    return json({ room: view(n) });
+    return json({ room: await viewOne(n) });
   }
 
   return json({ error: "action" }, 400);

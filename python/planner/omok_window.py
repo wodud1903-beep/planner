@@ -38,6 +38,7 @@ class Board(QWidget):
         self.win: list = []
         self.hover = None
         self.pending = None                  # 서버 답을 기다리는 내 수(x, y)
+        self.pressing = False                # 왼쪽 단추를 누르고 있다(떼면 놓는다)
 
     def sizeHint(self):
         return QSize(560, 560)
@@ -83,10 +84,22 @@ class Board(QWidget):
         self.update()
 
     def mousePressEvent(self, ev):
-        if ev.button() != Qt.LeftButton or not self.can_play or self.pending:
+        """누를 때는 놓지 않는다(v1.54) — 누른 채 옮겨 자리를 고르고, 뗄 때 그 자리에 놓는다."""
+        if ev.button() == Qt.LeftButton and self.can_play and not self.pending:
+            self.pressing = True
+            self.hover = self.cell_at(ev.position().x(), ev.position().y())
+            self.update()
+
+    def mouseReleaseEvent(self, ev):
+        if ev.button() != Qt.LeftButton or not self.pressing:
+            return
+        self.pressing = False
+        if not self.can_play or self.pending:
+            self.update()
             return
         c = self.cell_at(ev.position().x(), ev.position().y())
         if c is None or c in omok.grid(self.moves):
+            self.update()                    # 판 밖이나 돌 위에서 떼면 두지 않는다
             return
         self.pending = c
         self.update()
@@ -129,7 +142,7 @@ class Board(QWidget):
             for x, y in self.win:
                 p.drawEllipse(self.center(x, y), r * 1.05, r * 1.05)
         if self.can_play and not self.pending and self.hover and self.hover not in g:
-            p.setOpacity(0.45)
+            p.setOpacity(0.75 if self.pressing else 0.45)          # 누르고 있으면 더 진하게 — 떼면 여기
             self._stone(p, self.center(*self.hover), r, self.color)
             p.setOpacity(1.0)
         p.end()
@@ -524,9 +537,31 @@ class OmokWindow(QWidget):
         f2.setBold(True)
         f2.setPointSize(f2.pointSize() + 3)
         self.lbl_status.setFont(f2)
-        rv.addWidget(self.lbl_status)
+        srow = QHBoxLayout()
+        srow.addWidget(self.lbl_status)
+        srow.addStretch(1)
+        # 기권(v1.54) — 판 위쪽 오른쪽, 눈에 띄게(전에는 판 아래 작은 단추라 잘 안 보였다)
+        self.btn_resign = QPushButton("🏳 기권")
+        self.btn_resign.setObjectName("omokresign")
+        self.btn_resign.setCursor(Qt.PointingHandCursor)
+        self.btn_resign.setToolTip("이 판을 지는 것으로 끝냅니다(전적에 1패)")
+        self.btn_resign.clicked.connect(self.on_resign)
+        srow.addWidget(self.btn_resign)
+        rv.addLayout(srow)
+        prow = QHBoxLayout()
         self.lbl_players = QLabel("")
-        rv.addWidget(self.lbl_players)
+        prow.addWidget(self.lbl_players)
+        prow.addStretch(1)
+        # 전적(v1.54) — 지금 상대와 나 사이 모든 판
+        self.lbl_record = QLabel("")
+        self.lbl_record.setObjectName("omokrecord")
+        f3 = QFont(self.lbl_record.font())
+        f3.setBold(True)
+        f3.setPointSize(f3.pointSize() + 1)
+        self.lbl_record.setFont(f3)
+        prow.addWidget(self.lbl_record)
+        rv.addLayout(prow)
+        self._paint_resign_style()
         self.board = Board()
         self.board.clicked.connect(self.on_move)
         rv.addWidget(self.board, 1)
@@ -537,11 +572,8 @@ class OmokWindow(QWidget):
         bottom.addWidget(self.lbl_online)
         bottom.addWidget(self.lbl_conn)
         bottom.addStretch(1)
-        self.btn_resign = QPushButton("기권")
         self.btn_rematch = QPushButton("한 판 더")
-        self.btn_resign.clicked.connect(self.on_resign)
         self.btn_rematch.clicked.connect(lambda: self._room_act("rematch"))
-        bottom.addWidget(self.btn_resign)
         bottom.addWidget(self.btn_rematch)
         rv.addLayout(bottom)
         self.lbl_err = QLabel("")
@@ -551,6 +583,14 @@ class OmokWindow(QWidget):
         split.setStretchFactor(0, 0)
         split.setStretchFactor(1, 1)
         split.setSizes([290, 610])
+
+    def _paint_resign_style(self):
+        red = theme.strong("red")
+        self.btn_resign.setStyleSheet(
+            f"QPushButton#omokresign {{ color: {red}; background: {theme.strong_bg('red')};"
+            f" border: 1px solid {red}; border-radius: 8px; padding: 5px 14px; font-weight: bold; }}"
+            f" QPushButton#omokresign:hover {{ background: {theme.row_tint('red')}; }}")
+        self.lbl_record.setStyleSheet(f"color: {theme.c('accent')};")
 
     # ---- 투명도
     def _on_opacity(self, v: int):
@@ -576,7 +616,8 @@ class OmokWindow(QWidget):
             who = (inv[0] + (f" 외 {len(inv) - 1}명" if len(inv) > 1 else "")) if inv else "초대 전"
         else:
             who = omok.opponent(r, me)
-        return f"{who}\n{omok.status_text(r, me)}"
+        rt = omok.record_text(r, me)
+        return f"{who}\n{omok.status_text(r, me)}" + (f"  ·  {rt}" if rt else "")
 
     def _fill_list(self):
         keep = self.current
@@ -629,6 +670,7 @@ class OmokWindow(QWidget):
         if not r:
             self.lbl_status.setText("방을 고르거나 [새 방 만들기] 를 눌러 주세요" if me else "서버에 연결하는 중…")
             self.lbl_players.setText("")
+            self.lbl_record.setText("")
             self.lbl_online.setText("")
             self.board.set_state([], False, "b")
             self._paint_conn()
@@ -650,6 +692,8 @@ class OmokWindow(QWidget):
                                      + (f"    ·  {len(r.get('moves') or [])}수" if r.get("moves") else ""))
         else:
             self.lbl_players.setText("")
+        rt = omok.record_text(r, me)
+        self.lbl_record.setText(f"vs {omok.opponent(r, me)}  ·  {rt}" if rt else "")
         win = omok.win_line(r.get("moves") or []) if st == "done" and r.get("winner") not in (None, "draw") else []
         can = st == "playing" and bool(mine) and r.get("turn") == mine
         self.board.set_state(r.get("moves") or [], can, mine or "b", win)
