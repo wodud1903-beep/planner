@@ -45,7 +45,7 @@ from .commission_tab import CommissionTab
 from .customer_files_tab import CustomerFilesTab
 from .customer_history import CustomerHistoryDialog
 from .greeting_tab import GreetingTab
-from . import bizcard, members
+from . import bizcard, members, omok
 from .members_dialog import MembersDialog
 from .member_lock import LockDialog
 from .kakao_macro_view import KakaoMacroView
@@ -753,6 +753,7 @@ class MainWindow(QMainWindow):
         members.report_async(self.gauth, email, "planner", config.APP_VERSION)
         self.sidebar.btn_members.setVisible(config.is_owner(email))
         self._check_member(email)            # 사용 제한 · 관리자 지정(v1.40)
+        self._omok_account(email)            # 숨은 오목 — 한 번 열어 본 PC 면 초대함을 듣는다
         self.tab_macro._paint_where()
         config.set_account(email)
         config.remember_account(email)
@@ -1317,6 +1318,8 @@ class MainWindow(QMainWindow):
         self.lbl_today = QLabel("")
         self.lbl_today.setObjectName("pagedate")
         head.addWidget(self.lbl_today)
+        # 숨은 오목(v1.49) — 날짜 글자를 빠르게 세 번 누르면 열린다(단추 · 메뉴에는 없다)
+        self._omok_click = omok.TripleClick(self.lbl_today, self.open_omok)
         rv.addLayout(head)
 
         # 화면 보관함 — QTabWidget 그대로 두고 **탭 막대만 숨긴다**. 고르는 일은 왼쪽
@@ -4266,6 +4269,7 @@ class MainWindow(QMainWindow):
         # 로그아웃 — 이 사람 폴더를 그만 쓰고 공용 폴더로(다음에 켤 때 앞사람 폴더를 열지 않게)
         self._account_verified = False
         self.account_email = ""
+        self._omok_account("")
         self._provisional_account = ""
         config.forget_account()
         config.set_account("")
@@ -6108,6 +6112,69 @@ class MainWindow(QMainWindow):
         """변경 이력 창을 연다."""
         changelog.show_for(self)
 
+    # ------------------------------------------------------------ 숨은 오목(v1.49)
+    def _omok_new_hub(self):
+        hub = omok.Hub(self.gauth, self)
+        hub.invited.connect(lambda r: self._omok_toast(
+            "오목 초대", f"{r.get('host')} 님이 오목에 초대했습니다 — 날짜를 세 번 눌러 여세요."))
+        hub.my_turn.connect(lambda r: self._omok_toast("오목", f"{omok.opponent(r, hub.me)} 님이 두었습니다 — 내 차례"))
+        hub.ready.connect(self._omok_load_members)
+        return hub
+
+    def _omok_toast(self, title: str, text: str):
+        w = getattr(self, "_omok_win", None)
+        if w is not None and w.isVisible() and w.isActiveWindow():
+            return                               # 보고 있다
+        self._toast(title, text)
+
+    def _omok_account(self, email: str):
+        """계정이 정해졌다 / 로그아웃했다 — 다른 사람이면 오목 연결을 새로."""
+        hub = getattr(self, "_omok_hub", None)
+        if hub is not None and (not email or (hub.me and hub.me != (email or "").lower())):
+            hub.stop()
+            w = getattr(self, "_omok_win", None)
+            if w is not None:
+                w.close()
+                w.deleteLater()
+            self._omok_win = None
+            hub.deleteLater()
+            self._omok_hub = None
+            hub = None
+        if email and hub is None and omok.load_prefs().get("seen"):
+            self._omok_hub = self._omok_new_hub()
+            QTimer.singleShot(3000, self._omok_hub.start)
+
+    def _omok_load_members(self):
+        """관리자면 회원 이메일을 초대 자동 완성에 넣는다(조용히 — 못 받아도 그만)."""
+        hub = getattr(self, "_omok_hub", None)
+        if hub is None or hub.members or not config.is_owner(getattr(self, "account_email", "")):
+            return
+
+        def work():
+            try:
+                hub.members = [str(m.get("email") or "").lower() for m in members.fetch(self.gauth)
+                               if m.get("email")]
+            except Exception:
+                pass
+        threading.Thread(target=work, daemon=True).start()
+
+    def open_omok(self):
+        if not self.gauth.is_connected():
+            QMessageBox.information(self, "오목", "구글 로그인을 한 뒤에 열 수 있습니다.")
+            return
+        if getattr(self, "_omok_hub", None) is None:
+            self._omok_hub = self._omok_new_hub()
+        hub = self._omok_hub
+        hub.mark_seen()
+        hub.start()
+        if getattr(self, "_omok_win", None) is None:
+            from .omok_window import OmokWindow
+            self._omok_win = OmokWindow(hub, self)
+        w = self._omok_win
+        w.show()
+        w.raise_()
+        w.activateWindow()
+
     # ------------------------------------------------------------ 트레이/종료
     def _toast(self, title: str, text: str):
         self.tray.showMessage(title, text, self._app_icon, 4000)
@@ -6386,4 +6453,6 @@ class MainWindow(QMainWindow):
         alarm_window.close_all()
         if getattr(self, "_desk", None) is not None:
             self._desk.shutdown()
+        if getattr(self, "_omok_hub", None) is not None:
+            self._omok_hub.stop()
         self.tray.hide()

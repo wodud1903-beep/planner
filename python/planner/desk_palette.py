@@ -116,3 +116,17 @@ def event_color(ev: dict, cal_colors: dict) -> str:
     if cid in EVENT_COLORS:
         return EVENT_COLORS[cid][1]
     return cal_colors.get(ev.get("cal_id", "")) or FALLBACK_EVENT
+
+
+# 숨은 오목(v1.49) 판 — 나무 판 · 검은 줄 · 흑백 돌(앱 테마와 따로, 어느 테마에서도 같은 바둑판).
+# 줄 · 별점은 판 위에서 대비 7:1 이상(verify_omok 이 잰다).
+OMOK_BOARD = "#DDB36B"
+OMOK_LINE = "#2E200C"
+OMOK_BLACK = "#1A1A1A"
+OMOK_BLACK_EDGE = "#000000"
+OMOK_WHITE = "#FAFAF7"
+OMOK_WHITE_EDGE = "#6E6A60"
+OMOK_LAST = "#E5482F"          # 마지막 수 점
+OMOK_WIN = "#E5482F"           # 이긴 줄 테두리
+OMOK_ONLINE = "#2E9E4F"        # 상대 접속 중 점
+OMOK_OFFLINE = "#9A9A9A"

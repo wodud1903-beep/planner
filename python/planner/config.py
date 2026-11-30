@@ -12,7 +12,7 @@ from pathlib import Path
 
 APP_NAME = "일정관리기"
 APP_ID = "Planner"
-APP_VERSION = "1.48.0"
+APP_VERSION = "1.49.0"
 
 # 자동 업데이트: 이 저장소의 최신 릴리스를 확인
 UPDATE_REPO = "wodud1903-beep/planner"
@@ -136,6 +136,12 @@ DEF_SHEET_NAME = "미출고차량"
 # 빈 고객관리리스트(지점장이 정한 틀, v1.47) — [고객관리 시트 만들기] 가 이것을 내 드라이브에 새로 만든다(sheet_maker).
 # 읽기만 한다(탭을 새 시트로 복사) — 이 틀에는 쓰지 않는다.
 CUSTOMER_TEMPLATE_ID = "1GjtujnaQyeQebO3ppNG-snNR_rmTXHNY-BjGuj7IeTE"
+# 숨은 오목(v1.49, omok.py) — Supabase 'jaeyoung2' 프로젝트의 Edge Function 과 실시간(Realtime) 주소.
+# 아래 열쇠는 '공개용(publishable)' 이다 — 앱에 넣어 배포하라고 만든 것(표는 RLS 로 막혀 이 열쇠로는 못 읽는다).
+OMOK_URL = "https://tviswxsnhmsgwbujrlbk.supabase.co/functions/v1/omok"
+OMOK_KEY = "sb_publishable_RYwAEsQlsiGhAgy_rAnOOA_4e6K24un"
+OMOK_RT_URL = ("wss://tviswxsnhmsgwbujrlbk.supabase.co/realtime/v1/websocket?apikey=" + OMOK_KEY
+               + "&vsn=1.0.0")
 # 휴대폰 인증번호 받기(v1.31.1, otp.py) — 지점 공용 '인증문자' 시트(지점장 폰의 MacroDroid 가 쌓는다).
 # 지점장 결정: 모든 직원 PC 의 기본값으로 고정하고, 다른 시트는 각자 설정에서 바꾼다.
 # ⚠️ 저장소·exe 가 공개라 이 ID 도 공개다. 시트가 '링크가 있는 모든 사용자' 공유이면 누구나 열 수 있다는 것을

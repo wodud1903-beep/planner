@@ -1,0 +1,507 @@
+"""숨은 오목(v1.49) 창 — 방 목록 · 초대 · 판.
+
+열기: 오른쪽 위 날짜 글자를 빠르게 세 번 누른다(main_window → omok.TripleClick).
+  · [새 방 만들기] → 초대할 가입자 이메일(여러 명은 쉼표) → 초대받은 사람 목록에 바로 뜬다(실시간).
+  · 초대받은 사람이 [들어가기] 하면 흑백을 무작위로 정해 시작 — 흑이 먼저, 다섯(이상) 먼저 놓으면 이긴다.
+  · 돌을 놓으면 서버가 확인해 두 사람에게 바로 보낸다. 실시간 연결이 끊긴 동안에는 3초마다 판을 다시 받는다.
+판 색은 desk_palette(앱 테마와 따로 — 어느 테마에서도 같은 나무 판).
+"""
+
+from __future__ import annotations
+
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFont, QPainter, QPen
+from PySide6.QtWidgets import (
+    QCompleter, QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QLineEdit, QListWidget,
+    QListWidgetItem, QMessageBox, QPushButton, QSizePolicy, QSplitter, QVBoxLayout, QWidget,
+)
+
+from . import desk_palette as pal
+from . import omok
+
+STARS = ((3, 3), (3, 11), (11, 3), (11, 11), (7, 7))
+
+
+class Board(QWidget):
+    """15×15 판 — 놓을 수 있을 때만 마우스 자리에 흐린 돌, 마지막 수에 점, 이긴 줄에 테두리."""
+
+    clicked = Signal(int, int)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setMouseTracking(True)
+        self.setMinimumSize(360, 360)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        self.moves: list = []
+        self.can_play = False
+        self.color = "b"
+        self.win: list = []
+        self.hover = None
+        self.pending = None                  # 서버 답을 기다리는 내 수(x, y)
+
+    def sizeHint(self):
+        return QSize(560, 560)
+
+    def set_state(self, moves, can_play: bool, color: str, win=None):
+        self.moves = list(moves or [])
+        self.can_play = bool(can_play)
+        self.color = color or "b"
+        self.win = list(win or [])
+        if self.pending and any((m["x"], m["y"]) == self.pending for m in self.moves):
+            self.pending = None
+        self.update()
+
+    # ---- 자리 셈
+    def _geom(self):
+        side = min(self.width(), self.height())
+        cell = side / (omok.SIZE + 1)
+        ox = (self.width() - cell * (omok.SIZE - 1)) / 2
+        oy = (self.height() - cell * (omok.SIZE - 1)) / 2
+        return cell, ox, oy
+
+    def cell_at(self, px: float, py: float):
+        cell, ox, oy = self._geom()
+        x = round((px - ox) / cell)
+        y = round((py - oy) / cell)
+        if 0 <= x < omok.SIZE and 0 <= y < omok.SIZE:
+            return x, y
+        return None
+
+    def center(self, x: int, y: int) -> QPointF:
+        cell, ox, oy = self._geom()
+        return QPointF(ox + x * cell, oy + y * cell)
+
+    # ---- 마우스
+    def mouseMoveEvent(self, ev):
+        c = self.cell_at(ev.position().x(), ev.position().y())
+        if c != self.hover:
+            self.hover = c
+            self.update()
+
+    def leaveEvent(self, ev):
+        self.hover = None
+        self.update()
+
+    def mousePressEvent(self, ev):
+        if ev.button() != Qt.LeftButton or not self.can_play or self.pending:
+            return
+        c = self.cell_at(ev.position().x(), ev.position().y())
+        if c is None or c in omok.grid(self.moves):
+            return
+        self.pending = c
+        self.update()
+        self.clicked.emit(*c)
+
+    # ---- 그리기
+    def paintEvent(self, ev):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        cell, ox, oy = self._geom()
+        side = cell * (omok.SIZE + 1)
+        bx = (self.width() - side) / 2
+        by = (self.height() - side) / 2
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(pal.OMOK_BOARD))
+        p.drawRoundedRect(QRectF(bx, by, side, side), 8, 8)
+        p.setPen(QPen(QColor(pal.OMOK_LINE), 1.2))
+        last = ox + cell * (omok.SIZE - 1)
+        for i in range(omok.SIZE):
+            p.drawLine(QPointF(ox + i * cell, oy), QPointF(ox + i * cell, oy + cell * (omok.SIZE - 1)))
+            p.drawLine(QPointF(ox, oy + i * cell), QPointF(last, oy + i * cell))
+        p.setBrush(QColor(pal.OMOK_LINE))
+        p.setPen(Qt.NoPen)
+        for x, y in STARS:
+            p.drawEllipse(self.center(x, y), cell * 0.11, cell * 0.11)
+        r = cell * 0.44
+        g = omok.grid(self.moves)
+        for (x, y), c in g.items():
+            self._stone(p, self.center(x, y), r, c)
+        if self.pending and self.pending not in g:
+            self._stone(p, self.center(*self.pending), r, self.color)
+        if self.moves:
+            m = self.moves[-1]
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(pal.OMOK_LAST))
+            p.drawEllipse(self.center(int(m["x"]), int(m["y"])), r * 0.28, r * 0.28)
+        if self.win:
+            p.setBrush(Qt.NoBrush)
+            p.setPen(QPen(QColor(pal.OMOK_WIN), max(2.0, cell * 0.08)))
+            for x, y in self.win:
+                p.drawEllipse(self.center(x, y), r * 1.05, r * 1.05)
+        if self.can_play and not self.pending and self.hover and self.hover not in g:
+            p.setOpacity(0.45)
+            self._stone(p, self.center(*self.hover), r, self.color)
+            p.setOpacity(1.0)
+        p.end()
+
+    @staticmethod
+    def _stone(p, c, r, color):
+        if color == "b":
+            p.setPen(QPen(QColor(pal.OMOK_BLACK_EDGE), 1))
+            p.setBrush(QColor(pal.OMOK_BLACK))
+        else:
+            p.setPen(QPen(QColor(pal.OMOK_WHITE_EDGE), 1))
+            p.setBrush(QColor(pal.OMOK_WHITE))
+        p.drawEllipse(c, r, r)
+
+
+class InviteDialog(QDialog):
+    """초대할 이메일 — 여러 명은 쉼표. 최근 상대 · (관리자면) 회원 목록에서 자동 완성."""
+
+    def __init__(self, candidates, title="오목 — 새 방 만들기", parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        v = QVBoxLayout(self)
+        v.addWidget(QLabel("초대할 가입자의 구글 이메일 (여러 명은 쉼표로)"))
+        self.ed = QLineEdit()
+        self.ed.setPlaceholderText("예: name@gmail.com")
+        self.ed.setMinimumWidth(360)
+        if candidates:
+            comp = QCompleter(list(candidates), self)
+            comp.setCaseSensitivity(Qt.CaseInsensitive)
+            comp.setFilterMode(Qt.MatchContains)
+            self.ed.setCompleter(comp)
+        v.addWidget(self.ed)
+        hint = QLabel("초대받은 사람도 날짜를 세 번 눌러 오목을 열면 초대가 보입니다.")
+        hint.setObjectName("hint")
+        hint.setWordWrap(True)
+        v.addWidget(hint)
+        self.lbl_err = QLabel("")
+        v.addWidget(self.lbl_err)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.button(QDialogButtonBox.Ok).setText("초대")
+        bb.button(QDialogButtonBox.Cancel).setText("취소")
+        bb.accepted.connect(self._ok)
+        bb.rejected.connect(self.reject)
+        v.addWidget(bb)
+        self.emails: list = []
+
+    def _ok(self):
+        es = omok.split_emails(self.ed.text())
+        bad = [e for e in es if not omok.looks_email(e)]
+        if bad:
+            self.lbl_err.setText("이메일을 확인해 주세요: " + ", ".join(bad))
+            return
+        self.emails = es[:10]
+        self.accept()
+
+
+class OmokWindow(QWidget):
+    POLL_MS = 3000          # 실시간이 끊긴 동안 판 다시 받기
+    HERE_MS = 10000         # '보고 있음' 신호
+
+    def __init__(self, hub: omok.Hub, parent=None, ask_invite=None):
+        super().__init__(parent)
+        self.hub = hub
+        self.setWindowFlag(Qt.Window, True)
+        self.setWindowTitle("오목")
+        self.setObjectName("omokwin")
+        self.resize(900, 640)
+        self.current = ""
+        self._ask_invite = ask_invite          # 검사용 — 초대 창 대신
+        self._build()
+        hub.rooms_changed.connect(self._fill_list)
+        hub.room_changed.connect(self._on_room)
+        hub.failed.connect(self._on_failed)
+        hub.ready.connect(self._on_ready)
+        hub.created.connect(self._on_created)
+        hub.presence.connect(lambda rid: rid == self.current and self._paint_online())
+        hub.link_state.connect(lambda up: self._paint_conn())
+        self._poll = QTimer(self)
+        self._poll.timeout.connect(self._poll_tick)
+        self._here = QTimer(self)
+        self._here.timeout.connect(self._here_tick)
+        self._fill_list()
+        self._show_room()
+
+    # ---- 화면
+    def _build(self):
+        root = QHBoxLayout(self)
+        root.setContentsMargins(12, 12, 12, 12)
+        split = QSplitter(Qt.Horizontal)
+        root.addWidget(split)
+
+        left = QWidget()
+        lv = QVBoxLayout(left)
+        lv.setContentsMargins(0, 0, 8, 0)
+        top = QHBoxLayout()
+        t = QLabel("내 오목 방")
+        f = QFont(t.font())
+        f.setBold(True)
+        f.setPointSize(f.pointSize() + 2)
+        t.setFont(f)
+        top.addWidget(t)
+        top.addStretch(1)
+        self.btn_refresh = QPushButton("새로고침")
+        self.btn_refresh.clicked.connect(self.hub.refresh)
+        top.addWidget(self.btn_refresh)
+        lv.addLayout(top)
+        self.btn_new = QPushButton("＋ 새 방 만들기")
+        self.btn_new.setObjectName("dashprimary")
+        self.btn_new.clicked.connect(self.on_new)
+        lv.addWidget(self.btn_new)
+        self.list = QListWidget()
+        self.list.currentItemChanged.connect(lambda cur, _old: self._pick(cur))
+        lv.addWidget(self.list, 1)
+        row = QHBoxLayout()
+        self.btn_accept = QPushButton("들어가기")
+        self.btn_decline = QPushButton("거절")
+        self.btn_invite = QPushButton("초대 더 하기")
+        self.btn_leave = QPushButton("방 나가기")
+        self.btn_accept.clicked.connect(lambda: self._room_act("accept"))
+        self.btn_decline.clicked.connect(self.on_decline)
+        self.btn_invite.clicked.connect(self.on_invite)
+        self.btn_leave.clicked.connect(self.on_leave)
+        for b in (self.btn_accept, self.btn_decline, self.btn_invite, self.btn_leave):
+            row.addWidget(b)
+        lv.addLayout(row)
+        self.lbl_me = QLabel("")
+        self.lbl_me.setObjectName("hint")
+        lv.addWidget(self.lbl_me)
+        split.addWidget(left)
+
+        right = QWidget()
+        rv = QVBoxLayout(right)
+        rv.setContentsMargins(8, 0, 0, 0)
+        self.lbl_status = QLabel("")
+        f2 = QFont(self.lbl_status.font())
+        f2.setBold(True)
+        f2.setPointSize(f2.pointSize() + 3)
+        self.lbl_status.setFont(f2)
+        rv.addWidget(self.lbl_status)
+        self.lbl_players = QLabel("")
+        rv.addWidget(self.lbl_players)
+        self.board = Board()
+        self.board.clicked.connect(self.on_move)
+        rv.addWidget(self.board, 1)
+        bottom = QHBoxLayout()
+        self.lbl_online = QLabel("")
+        self.lbl_conn = QLabel("")
+        self.lbl_conn.setObjectName("hint")
+        bottom.addWidget(self.lbl_online)
+        bottom.addWidget(self.lbl_conn)
+        bottom.addStretch(1)
+        self.btn_resign = QPushButton("기권")
+        self.btn_rematch = QPushButton("한 판 더")
+        self.btn_resign.clicked.connect(self.on_resign)
+        self.btn_rematch.clicked.connect(lambda: self._room_act("rematch"))
+        bottom.addWidget(self.btn_resign)
+        bottom.addWidget(self.btn_rematch)
+        rv.addLayout(bottom)
+        self.lbl_err = QLabel("")
+        self.lbl_err.setWordWrap(True)
+        rv.addWidget(self.lbl_err)
+        split.addWidget(right)
+        split.setStretchFactor(0, 0)
+        split.setStretchFactor(1, 1)
+        split.setSizes([290, 610])
+
+    # ---- 목록
+    def _label(self, r: dict) -> str:
+        me = self.hub.me
+        if r.get("status") == "waiting" and me in (r.get("invited") or []):
+            who = r.get("host") or ""
+        elif r.get("status") == "waiting":
+            inv = r.get("invited") or []
+            who = (inv[0] + (f" 외 {len(inv) - 1}명" if len(inv) > 1 else "")) if inv else "초대 전"
+        else:
+            who = omok.opponent(r, me)
+        return f"{who}\n{omok.status_text(r, me)}"
+
+    def _fill_list(self):
+        keep = self.current
+        self.list.blockSignals(True)
+        self.list.clear()
+        pick = None
+        for r in self.hub.sorted_rooms():
+            it = QListWidgetItem(self._label(r))
+            it.setData(Qt.UserRole, r["id"])
+            st = omok.status_text(r, self.hub.me)
+            if st == "내 차례" or (r.get("status") == "waiting" and self.hub.me in (r.get("invited") or [])):
+                f = QFont(it.font())
+                f.setBold(True)
+                it.setFont(f)
+            self.list.addItem(it)
+            if r["id"] == keep:
+                pick = it
+        if pick is None and self.list.count() and not keep:
+            pick = self.list.item(0)
+        if pick is not None:
+            self.list.setCurrentItem(pick)
+        self.list.blockSignals(False)
+        if pick is not None:
+            self.current = pick.data(Qt.UserRole)
+        elif keep and keep not in self.hub.rooms:
+            self.current = ""
+        self.lbl_me.setText(f"나: {self.hub.me}" if self.hub.me else "서버에 연결하는 중…")
+        self._show_room()
+
+    def _pick(self, item):
+        rid = item.data(Qt.UserRole) if item is not None else ""
+        if rid != self.current:
+            self.current = rid
+            self.lbl_err.setText("")
+            self._show_room()
+            r = self.room()
+            if r and self.hub._plays(r):
+                self.hub.say_here(r, ask=True)
+
+    def room(self):
+        return self.hub.rooms.get(self.current) if self.current else None
+
+    # ---- 판
+    def _show_room(self):
+        r = self.room()
+        me = self.hub.me
+        for b in (self.btn_accept, self.btn_decline, self.btn_invite, self.btn_leave,
+                  self.btn_resign, self.btn_rematch):
+            b.setVisible(False)
+        if not r:
+            self.lbl_status.setText("방을 고르거나 [새 방 만들기] 를 눌러 주세요" if me else "서버에 연결하는 중…")
+            self.lbl_players.setText("")
+            self.lbl_online.setText("")
+            self.board.set_state([], False, "b")
+            self._paint_conn()
+            return
+        st = r.get("status")
+        invited_me = st == "waiting" and me in (r.get("invited") or [])
+        self.btn_accept.setVisible(invited_me)
+        self.btn_decline.setVisible(invited_me)
+        self.btn_invite.setVisible(st == "waiting" and me == r.get("host"))
+        self.btn_leave.setVisible(self.hub._plays(r))
+        self.btn_resign.setVisible(st == "playing" and bool(omok.my_color(r, me)))
+        self.btn_rematch.setVisible(st == "done" and bool(r.get("guest")))
+        mine = omok.my_color(r, me)
+        rnd = int(r.get("round") or 0)
+        self.lbl_status.setText(omok.status_text(r, me) + (f"  ·  {rnd}판째" if rnd > 1 else ""))
+        if r.get("black"):
+            who = lambda e: "나" if e == me else e  # noqa: E731
+            self.lbl_players.setText(f"● 흑 {who(r.get('black'))}    ○ 백 {who(r.get('white'))}"
+                                     + (f"    ·  {len(r.get('moves') or [])}수" if r.get("moves") else ""))
+        else:
+            self.lbl_players.setText("")
+        win = omok.win_line(r.get("moves") or []) if st == "done" and r.get("winner") not in (None, "draw") else []
+        can = st == "playing" and bool(mine) and r.get("turn") == mine
+        self.board.set_state(r.get("moves") or [], can, mine or "b", win)
+        self._paint_online()
+        self._paint_conn()
+
+    def _paint_online(self):
+        r = self.room()
+        if not r or not r.get("guest"):
+            self.lbl_online.setText("")
+            return
+        on = self.hub.online(r["id"])
+        col = pal.OMOK_ONLINE if on else pal.OMOK_OFFLINE
+        self.lbl_online.setText(f"<span style='color:{col}'>●</span> 상대 " + ("접속 중" if on else "자리 비움"))
+
+    def _paint_conn(self):
+        if not self.hub.me:
+            self.lbl_conn.setText("")
+            return
+        self.lbl_conn.setText("  실시간 연결됨" if self.hub.link.connected else "  다시 연결하는 중… (판은 3초마다 새로 받습니다)")
+
+    def _on_room(self, r):
+        if r.get("id") == self.current:
+            if r.get("status") == "closed":
+                self.current = ""
+                self.lbl_err.setText("방이 닫혔습니다(상대가 나갔거나 다른 사람이 먼저 들어왔습니다).")
+            self._show_room()
+
+    def _on_created(self, r):
+        self.current = r.get("id") or ""
+        self._fill_list()
+
+    def _on_ready(self):
+        self.lbl_me.setText(f"나: {self.hub.me}")
+        self._fill_list()
+
+    def _on_failed(self, tag, err, code):
+        if tag == "act:move":
+            self.board.pending = None
+            self.board.update()
+        if code in ("conflict", "turn", "taken_cell", "not_playing") and self.current:
+            self.hub.act("state", room=self.current)
+        if code in ("no_room", "not_yours") and self.current:
+            self.hub.drop(self.current)
+        if tag == "act:state" and not code:
+            return                          # 끊긴 동안 다시 받기 실패 — 조용히 다음 번에
+        self.lbl_err.setText("⚠ " + err)
+
+    # ---- 단추
+    def _room_act(self, action: str, **kw):
+        if self.current:
+            self.lbl_err.setText("")
+            self.hub.act(action, room=self.current, **kw)
+
+    def _ask(self, title: str):
+        if self._ask_invite is not None:
+            return self._ask_invite(title)
+        d = InviteDialog(self.hub.candidates(), title, self)
+        return d.emails if d.exec() == QDialog.Accepted else None
+
+    def on_new(self):
+        if not self.hub.me:
+            self.lbl_err.setText("⚠ 아직 서버에 연결 중입니다 — 잠시 뒤 다시 눌러 주세요.")
+            return
+        es = self._ask("오목 — 새 방 만들기")
+        if es is None:
+            return
+        self.lbl_err.setText("")
+        self.hub.act("create", invite=[e for e in es if e != self.hub.me])
+
+    def on_invite(self):
+        es = self._ask("오목 — 초대 더 하기")
+        for e in es or []:
+            self._room_act("invite", email=e)
+
+    def on_decline(self):
+        rid = self.current
+        if rid:
+            self.hub.act("decline", room=rid)
+            self.hub.drop(rid)
+
+    def on_leave(self):
+        r = self.room()
+        if not r:
+            return
+        if r.get("status") == "playing" and not self._confirm("두는 중인 판입니다. 방을 나가면 판이 끝납니다. 나갈까요?"):
+            return
+        self.hub.act("leave", room=r["id"])
+        self.hub.drop(r["id"])
+
+    def on_resign(self):
+        if self._confirm("기권할까요? 상대가 이긴 것으로 끝납니다."):
+            self._room_act("resign")
+
+    def _confirm(self, text: str) -> bool:
+        return QMessageBox.question(self, "오목", text) == QMessageBox.Yes
+
+    def on_move(self, x: int, y: int):
+        self._room_act("move", x=x, y=y)
+
+    # ---- 시계
+    def _poll_tick(self):
+        r = self.room()
+        if r and r.get("status") in ("playing", "waiting") and not self.hub.link.connected and self.hub.me:
+            self.hub.act("state", room=r["id"])
+        self._paint_online()
+
+    def _here_tick(self):
+        r = self.room()
+        if r and self.hub._plays(r):
+            self.hub.say_here(r)
+        self._paint_online()
+
+    def showEvent(self, ev):
+        super().showEvent(ev)
+        self._poll.start(self.POLL_MS)
+        self._here.start(self.HERE_MS)
+        r = self.room()
+        if r and self.hub._plays(r):
+            self.hub.say_here(r, ask=True)
+
+    def hideEvent(self, ev):
+        super().hideEvent(ev)
+        self._poll.stop()
+        self._here.stop()

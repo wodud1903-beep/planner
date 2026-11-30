@@ -1,0 +1,410 @@
+"""v1.49 — 숨은 오목: 규칙 · 서버 부르기 · 실시간 연결 · 살림(Hub) · 창 · 날짜 세 번 누르기(가짜 서버로)."""
+import pathlib as _pl
+_ROOT = _pl.Path(__file__).resolve().parents[2]
+import sys as _sys
+_sys.path.insert(0, str(_ROOT / "python"))
+import json
+import os
+import tempfile
+
+FAIL = []
+
+
+def ok(name, cond, extra=""):
+    print(("  OK  " if cond else "  ** FAIL ** ") + name + (("  " + str(extra)) if extra else ""))
+    if not cond:
+        FAIL.append(name)
+
+
+os.environ["APPDATA"] = tempfile.mkdtemp()
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+from PySide6.QtCore import QObject, QPoint, Qt, Signal  # noqa: E402
+from PySide6.QtWidgets import QApplication, QLabel  # noqa: E402
+app = QApplication.instance() or QApplication([])
+from planner import config, desk_palette as pal, omok  # noqa: E402
+
+SRC = _ROOT / "python" / "planner"
+A, B, C = "a@example.com", "b@example.com", "c@example.com"
+
+
+def mv(*pts):
+    return [{"x": x, "y": y, "c": c} for x, y, c in pts]
+
+
+print("[1] 규칙")
+ok("가로 다섯 — 이긴 줄", omok.win_line(mv((1, 1, "b"), (2, 1, "b"), (3, 1, "b"), (4, 1, "b"), (5, 1, "b")))
+   == [(1, 1), (2, 1), (3, 1), (4, 1), (5, 1)])
+ok("가운데에 놓아 다섯(양쪽으로 센다)", len(omok.win_line(mv((1, 1, "b"), (2, 2, "b"), (4, 4, "b"), (5, 5, "b"),
+                                                     (3, 3, "b")))) == 5)
+ok("여섯도 이긴다(자유룰)", len(omok.win_line(mv(*[(i, 7, "w") for i in (0, 1, 2, 4, 5)], (3, 7, "w")))) == 6)
+ok("넷은 아니다 · 다른 색이 끼면 아니다",
+   omok.win_line(mv((1, 1, "b"), (2, 1, "b"), (3, 1, "b"), (4, 1, "b"))) == []
+   and omok.win_line(mv((1, 1, "b"), (2, 1, "b"), (3, 1, "w"), (4, 1, "b"), (5, 1, "b"), (6, 1, "b"))) == [])
+ok("역대각선", len(omok.win_line(mv(*[(i, 10 - i, "b") for i in range(5)]))) == 5)
+room = {"id": "r1", "host": A, "guest": B, "black": B, "white": A, "status": "playing", "turn": "b",
+        "moves": [], "invited": [], "updated_at": "2026-11-30T01:00:00Z", "topic": "omok-room-r1"}
+ok("내 색 · 상대", omok.my_color(room, A) == "w" and omok.my_color(room, B) == "b"
+   and omok.opponent(room, A) == B and omok.opponent(room, B) == A)
+ok("상태 글", omok.status_text(room, B) == "내 차례" and omok.status_text(room, A) == "상대 차례"
+   and omok.status_text(dict(room, status="done", winner=A), A).startswith("내가 이겼")
+   and omok.status_text(dict(room, status="done", winner=A), B) == "졌습니다"
+   and omok.status_text(dict(room, status="done", winner="draw"), B) == "무승부"
+   and omok.status_text({"status": "waiting", "host": A, "invited": [B]}, B) == f"{A} 님이 초대했습니다"
+   and "초대함" in omok.status_text({"status": "waiting", "host": A, "invited": [B]}, A))
+ok("이메일 나누기 · 확인", omok.split_emails("B@Example.com, c@example.com;b@example.com\nd@x.kr")
+   == [B, C, "d@x.kr"] and omok.looks_email(B) and not omok.looks_email("b@x") and not omok.looks_email("a@@b.c"))
+ok("서버 판단과 같은 규칙(서버도 다섯 이상 · 15칸)", "n >= 5" in (_ROOT / "supabase/functions/omok/index.ts")
+   .read_text(encoding="utf-8") and omok.SIZE == 15)
+
+print("\n[2] 서버 부르기")
+
+
+class Auth:
+    def valid_token(self):
+        return "tok-123"
+
+
+class Resp:
+    def __init__(self, code, j):
+        self.status_code, self._j = code, j
+
+    def json(self):
+        return self._j
+
+
+sent = []
+
+
+def post_ok(url, json=None, timeout=0, headers=None):
+    sent.append((url, json, headers))
+    return Resp(200, {"room": {"id": "x"}})
+
+
+res = omok.call(Auth(), "move", post=post_ok, room="x", x=3, y=4)
+ok("주소 · 몸 · 머리(구글 토큰 · 공개 열쇠)", sent[0][0] == config.OMOK_URL
+   and sent[0][1] == {"room": "x", "x": 3, "y": 4, "action": "move"}
+   and sent[0][2]["x-google-token"] == "tok-123" and sent[0][2]["apikey"] == config.OMOK_KEY and res["room"]["id"] == "x")
+try:
+    omok.call(Auth(), "move", post=lambda *a, **k: Resp(409, {"error": "turn"}))
+    ok("오류 코드 → OmokError", False)
+except omok.OmokError as e:
+    ok("오류 코드 → OmokError(한국말)", e.code == "turn" and str(e) == "상대 차례입니다.")
+
+
+def boom(*a, **k):
+    raise OSError("down")
+
+
+try:
+    omok.call(Auth(), "hello", post=boom)
+    ok("인터넷이 안 되면", False)
+except omok.OmokError as e:
+    ok("인터넷이 안 되면 '닿지 못했습니다'", e.code == "" and "닿지 못했" in str(e))
+ok("주소 · 열쇠는 공개용(서비스 열쇠 아님)", config.OMOK_KEY.startswith("sb_publishable_")
+   and config.OMOK_RT_URL.startswith("wss://tviswxsnhmsgwbujrlbk.supabase.co/realtime/v1/websocket?apikey=")
+   and config.OMOK_URL.endswith("/functions/v1/omok"))
+
+print("\n[3] 실시간 연결(가짜 웹소켓)")
+
+
+class FakeWS(QObject):
+    connected = Signal()
+    disconnected = Signal()
+    textMessageReceived = Signal(str)
+
+    def __init__(self):
+        super().__init__()
+        self.opened, self.out, self.closed = [], [], 0
+
+    def open(self, url):
+        self.opened.append(url.toString())
+
+    def sendTextMessage(self, t):
+        self.out.append(json.loads(t))
+
+    def close(self):
+        self.closed += 1
+
+
+socks = []
+link = omok.RealtimeLink(socket_factory=lambda: socks.append(FakeWS()) or socks[-1])
+link.join("omok-inbox-abc")
+link.connect_now()
+ws = socks[0]
+ok("열 주소", ws.opened == [config.OMOK_RT_URL])
+ok("열리기 전엔 보내지 않는다", ws.out == [])
+states = []
+link.state.connect(states.append)
+ws.connected.emit()
+ok("열리면 들어간다(phx_join · 공개 채널)", ws.out and ws.out[0]["topic"] == "realtime:omok-inbox-abc"
+   and ws.out[0]["event"] == "phx_join" and ws.out[0]["payload"]["config"]["private"] is False
+   and states == [True] and link.connected)
+link.join("omok-room-r1")
+ok("열린 뒤 들어가는 방도 바로", ws.out[-1]["topic"] == "realtime:omok-room-r1")
+got = []
+link.message.connect(lambda t, e, p: got.append((t, e, p)))
+ws.textMessageReceived.emit(json.dumps({"topic": "realtime:omok-room-r1", "event": "broadcast", "ref": None,
+                                        "payload": {"type": "broadcast", "event": "room", "payload": {"id": "r1"}}}))
+ws.textMessageReceived.emit(json.dumps({"topic": "phoenix", "event": "phx_reply", "payload": {}}))
+ws.textMessageReceived.emit("not json")
+ok("방송을 받아 넘긴다(다른 것은 버린다)", got == [("omok-room-r1", "room", {"id": "r1"})])
+link.broadcast("omok-room-r1", "here", {"who": A})
+ok("상대에게 '보고 있음'", ws.out[-1]["event"] == "broadcast" and ws.out[-1]["payload"]["event"] == "here")
+link._heartbeat()
+ok("25초마다 심장박동", ws.out[-1]["topic"] == "phoenix" and ws.out[-1]["event"] == "heartbeat"
+   and link._beat.interval() == 25000)
+n = len(ws.out)
+ws.disconnected.emit()
+ok("끊기면 알리고 다시 붙을 준비(1초 남짓)", states[-1] is False and not link.connected
+   and link._retry.isActive() and 1000 <= link._retry.remainingTime() <= 2000)
+link.connect_now()
+ws.connected.emit()
+joined = [m["topic"] for m in ws.out[n:] if m["event"] == "phx_join"]
+ok("다시 붙으면 방 · 초대함에 다시 들어간다", sorted(joined) == ["realtime:omok-inbox-abc", "realtime:omok-room-r1"])
+link.leave("omok-room-r1")
+ok("방을 나가면 phx_leave", ws.out[-1]["event"] == "phx_leave")
+link.close()
+ws.disconnected.emit()
+ok("닫으면 다시 붙지 않는다", not link._retry.isActive() and ws.closed == 1)
+for _ in range(10):
+    link._on_close()
+ok("다시 붙는 간격은 30초 남짓에서 멈춘다", link.BACKOFF[-1] == 30)
+
+print("\n[4] 살림(Hub)")
+
+
+class FakeCaller(QObject):
+    done = Signal(str, object, str)
+
+    def __init__(self):
+        super().__init__()
+        self.calls = []
+
+    def run(self, tag, action, **kw):
+        self.calls.append((tag, action, kw))
+
+
+class FakeLink(QObject):
+    message = Signal(str, str, object)
+    state = Signal(bool)
+
+    def __init__(self):
+        super().__init__()
+        self.topics, self.sent, self.connected, self.opened = set(), [], False, 0
+
+    def connect_now(self):
+        self.opened += 1
+
+    def close(self):
+        self.connected = False
+
+    def join(self, t):
+        if t:
+            self.topics.add(t)
+
+    def leave(self, t):
+        self.topics.discard(t)
+
+    def broadcast(self, t, e, p):
+        self.sent.append((t, e, p))
+
+
+clock = [100.0]
+fc, fl = FakeCaller(), FakeLink()
+hub = omok.Hub(Auth(), link=fl, caller=fc, clock=lambda: clock[0])
+ev = {"ready": 0, "invited": [], "turn": [], "created": []}
+hub.ready.connect(lambda: ev.__setitem__("ready", ev["ready"] + 1))
+hub.invited.connect(lambda r: ev["invited"].append(r["id"]))
+hub.my_turn.connect(lambda r: ev["turn"].append(r["id"]))
+hub.created.connect(lambda r: ev["created"].append(r["id"]))
+hub.start()
+hub.start()
+ok("시작 — 인사 한 번 · 연결 한 번", fc.calls == [("hello", "hello", {})] and fl.opened == 1)
+waiting = {"id": "w1", "host": C, "guest": None, "invited": [A], "status": "waiting", "moves": [],
+           "updated_at": "2026-11-30T00:00:00Z", "topic": "omok-room-w1"}
+fc.done.emit("hello", {"email": A, "inbox": "omok-inbox-aaa", "rooms": [room, waiting]}, "")
+ok("인사 — 나 · 초대함 · 방(내가 두는 방에만 들어간다)", hub.me == A and "omok-inbox-aaa" in fl.topics
+   and "omok-room-r1" in fl.topics and "omok-room-w1" not in fl.topics and ev["ready"] == 1)
+ok("처음 받은 목록으로는 알리지 않는다", ev["invited"] == [] and ev["turn"] == [])
+ok("목록 순서 — 나를 초대한 방이 먼저", [r["id"] for r in hub.sorted_rooms()] == ["w1", "r1"])
+new_inv = dict(waiting, id="w2", host=B, topic="omok-room-w2", updated_at="2026-11-30T02:00:00Z")
+fl.message.emit("omok-inbox-aaa", "room", new_inv)
+ok("초대함으로 새 초대 → 알림", ev["invited"] == ["w2"] and "w2" in hub.rooms)
+fl.message.emit("omok-inbox-aaa", "room", dict(new_inv, updated_at="2026-11-30T02:00:01Z"))
+ok("같은 초대를 또 알리지 않는다", ev["invited"] == ["w2"])
+moved = dict(room, moves=mv((7, 7, "b")), turn="w", updated_at="2026-11-30T01:00:05Z")
+fl.message.emit("omok-room-r1", "room", moved)
+ok("상대가 두면 '내 차례' 알림", ev["turn"] == ["r1"] and hub.rooms["r1"]["turn"] == "w")
+fl.message.emit("omok-room-r1", "room", dict(room, updated_at="2026-11-30T00:59:00Z"))
+ok("늦게 온 옛 소식은 버린다", len(hub.rooms["r1"]["moves"]) == 1)
+fl.message.emit("omok-room-r1", "room", dict(moved, moves=mv((7, 7, "b"), (8, 8, "w")), turn="b",
+                                             updated_at="2026-11-30T01:00:06Z"))
+ok("내가 둔 수로는 알리지 않는다", ev["turn"] == ["r1"])
+taken = dict(new_inv, guest=C, invited=[], status="playing", updated_at="2026-11-30T03:00:00Z")
+fl.message.emit("omok-inbox-aaa", "room", taken)
+ok("다른 사람이 먼저 들어간 방은 목록에서 빠진다", "w2" not in hub.rooms)
+fl.message.emit("omok-room-r1", "room", dict(moved, status="closed", updated_at="2026-11-30T04:00:00Z"))
+ok("닫힌 방은 빠지고 채널도 나간다", "r1" not in hub.rooms and "omok-room-r1" not in fl.topics)
+fc.done.emit("act:create", {"room": dict(waiting, id="n1", host=A, invited=[B], topic="omok-room-n1",
+                                         updated_at="2026-11-30T05:00:00Z")}, "")
+ok("내가 만든 방 — 목록 · 채널 · created", "n1" in hub.rooms and "omok-room-n1" in fl.topics
+   and ev["created"] == ["n1"])
+fails = []
+hub.failed.connect(lambda t, e, c: fails.append((t, e, c)))
+fc.done.emit("act:move", {"code": "turn"}, "상대 차례입니다.")
+ok("실패는 failed 로", fails == [("act:move", "상대 차례입니다.", "turn")])
+r1 = dict(moved, updated_at="2026-11-30T06:00:00Z")
+hub.apply(r1, quiet=True)
+ok("방금 둔 상대는 최근 상대로(초대 자동 완성)", hub.prefs["recent"][0] == B and B in hub.candidates()
+   and A not in hub.candidates() and json.loads(omok.prefs_path().read_text(encoding="utf-8"))["recent"][0] == B)
+ok("상대 신호가 없으면 '자리 비움'", not hub.online("r1"))
+fl.message.emit("omok-room-r1", "broadcast-ignored", {})
+fl.message.emit("omok-room-r1", "here", {"who": B, "ask": True})
+ok("상대 신호 → 접속 중 · 물으면 답한다", hub.online("r1") and fl.sent[-1][1] == "here"
+   and fl.sent[-1][2]["who"] == A)
+fl.message.emit("omok-room-r1", "here", {"who": C})
+clock[0] += 30
+ok("25초 넘게 신호가 없으면 자리 비움(남의 신호는 안 센다)", not hub.online("r1"))
+fc.calls.clear()
+hub.me = A
+fl.state.emit(True)
+ok("다시 붙으면 목록을 새로 받는다(놓친 수)", fc.calls == [("hello", "hello", {})])
+fc.done.emit("hello", {"email": A, "inbox": "omok-inbox-aaa", "rooms": [r1]}, "")
+ok("새 목록에 없는 방은 지운다", set(hub.rooms) == {"r1"})
+ok("한 번 열면 '봤음' 을 적어 둔다", not omok.load_prefs()["seen"] and (hub.mark_seen() or True)
+   and omok.load_prefs()["seen"])
+
+print("\n[5] 창")
+from planner.omok_window import Board, OmokWindow  # noqa: E402
+
+asked = []
+win = OmokWindow(hub, ask_invite=lambda title: asked.append(title) or [B, "A@EXAMPLE.COM".lower()])
+win.resize(900, 640)
+win.show()
+app.processEvents()
+ok("목록에 방", win.list.count() == 1 and B in win.list.item(0).text())
+win.list.setCurrentRow(0)
+app.processEvents()
+ok("고른 방 — 상태 · 흑백 · 단추", win.current == "r1" and win.lbl_status.text().startswith("내 차례")
+   and "● 흑 " + B in win.lbl_players.text() and "○ 백 나" in win.lbl_players.text()
+   and win.btn_resign.isVisibleTo(win) and not win.btn_rematch.isVisibleTo(win)
+   and not win.btn_accept.isVisibleTo(win))
+ok("내 차례면 판을 누를 수 있다(백)", win.board.can_play and win.board.color == "w")
+fc.calls.clear()
+bd = win.board
+pt = bd.center(3, 4).toPoint()
+from PySide6.QtTest import QTest  # noqa: E402
+QTest.mouseClick(bd, Qt.LeftButton, Qt.NoModifier, pt)
+ok("누르면 서버에 그 자리(놓는 동안 흐린 돌)", fc.calls == [("act:move", "move", {"room": "r1", "x": 3, "y": 4})]
+   and bd.pending == (3, 4))
+QTest.mouseClick(bd, Qt.LeftButton, Qt.NoModifier, bd.center(5, 5).toPoint())
+ok("답을 기다리는 동안 또 두지 않는다", len(fc.calls) == 1)
+fc.calls.clear()
+fc.done.emit("act:move", {"code": "conflict"}, omok.error_text("conflict"))
+ok("실패하면 흐린 돌을 치우고 판을 다시 받는다", bd.pending is None
+   and fc.calls == [("act:state", "state", {"room": "r1"})] and "다시 불러" in win.lbl_err.text())
+QTest.mouseClick(bd, Qt.LeftButton, Qt.NoModifier, bd.center(7, 7).toPoint())
+ok("돌이 있는 자리는 누르지 않는다", len(fc.calls) == 1)
+fl.message.emit("omok-room-r1", "room", dict(r1, moves=mv((7, 7, "b"), (3, 4, "w")), turn="b",
+                                             updated_at="2026-11-30T07:00:00Z"))
+ok("두고 나면 상대 차례 · 판을 못 누른다", win.lbl_status.text().startswith("상대 차례") and not bd.can_play)
+five = mv((0, 0, "b"), (0, 1, "w"), (1, 0, "b"), (1, 1, "w"), (2, 0, "b"), (2, 1, "w"), (3, 0, "b"), (3, 1, "w"),
+          (5, 5, "b"), (4, 1, "w"))
+fl.message.emit("omok-room-r1", "room", dict(r1, moves=five, status="done", winner=A, turn="b",
+                                             updated_at="2026-11-30T08:00:00Z"))
+ok("이기면 — 이긴 줄 · 한 판 더", win.lbl_status.text().startswith("내가 이겼") and len(bd.win) == 5
+   and win.btn_rematch.isVisibleTo(win) and not win.btn_resign.isVisibleTo(win))
+fc.calls.clear()
+win.btn_rematch.click()
+ok("한 판 더 → 서버", fc.calls == [("act:rematch", "rematch", {"room": "r1"})])
+fc.calls.clear()
+win.btn_new.click()
+ok("새 방 — 초대 이메일(나는 뺀다)", asked and fc.calls == [("act:create", "create", {"invite": [B]})])
+inv = dict(waiting, id="w9", host=B, topic="omok-room-w9", updated_at="2026-11-30T09:00:00Z")
+fl.message.emit("omok-inbox-aaa", "room", inv)
+win.list.setCurrentRow([win.list.item(i).data(Qt.UserRole) for i in range(win.list.count())].index("w9"))
+app.processEvents()
+ok("초대받은 방 — [들어가기] · [거절]", win.btn_accept.isVisibleTo(win) and win.btn_decline.isVisibleTo(win)
+   and not bd.can_play)
+fc.calls.clear()
+win.btn_accept.click()
+ok("들어가기 → accept", fc.calls == [("act:accept", "accept", {"room": "w9"})])
+fl.connected = False
+fc.calls.clear()
+fl.message.emit("omok-room-w9", "room", dict(inv, guest=A, invited=[], status="playing", black=A, white=B,
+                                             turn="b", updated_at="2026-11-30T09:01:00Z"))
+win._poll_tick()
+ok("실시간이 끊긴 동안엔 판을 다시 받는다", fc.calls == [("act:state", "state", {"room": "w9"})]
+   and "다시 연결" in win.lbl_conn.text())
+fl.connected = True
+fc.calls.clear()
+win._poll_tick()
+ok("연결돼 있으면 묻지 않는다", fc.calls == [])
+win.grab().save(os.path.join(os.environ["APPDATA"], "omok.png"))
+
+print("\n[6] 날짜 세 번 누르기")
+t = [0.0]
+hits = []
+lbl = QLabel("11월 30일 (월)")
+tc = omok.TripleClick(lbl, lambda: hits.append(1), clock=lambda: t[0])
+for dt in (0, 0.2, 0.2):
+    t[0] += dt
+    tc.hit()
+ok("빠르게 세 번 → 열린다", hits == [1])
+for dt in (1.0, 1.0, 1.0):
+    t[0] += dt
+    tc.hit()
+ok("천천히 누르면 안 열린다", hits == [1])
+lbl.show()
+t[0] += 5
+for _ in range(3):
+    QTest.mouseClick(lbl, Qt.LeftButton, Qt.NoModifier, QPoint(5, 5))
+ok("실제 마우스 세 번(두 번째는 Qt 의 더블클릭)", hits == [1, 1])
+QTest.mouseClick(lbl, Qt.RightButton, Qt.NoModifier, QPoint(5, 5))
+ok("오른쪽 단추는 세지 않는다", tc._hits == [])
+mw = (SRC / "main_window.py").read_text(encoding="utf-8")
+ok("앱 — 오른쪽 위 날짜에 연결", "omok.TripleClick(self.lbl_today, self.open_omok)" in mw)
+ok("앱 — 로그인해야 연다 · 처음 열면 '봤음'", "구글 로그인을 한 뒤에 열 수 있습니다." in mw and "hub.mark_seen()" in mw)
+ok("앱 — 계정이 정해지면(한 번 열어 본 PC) 초대함을 듣는다 · 로그아웃이면 끊는다",
+   "self._omok_account(email)" in mw and 'self._omok_account("")' in mw and 'load_prefs().get("seen")' in mw)
+ok("앱 — 초대 · 내 차례를 트레이로", "hub.invited.connect" in mw and "hub.my_turn.connect" in mw)
+ok("앱 — 끌 때 연결을 닫는다", "self._omok_hub.stop()" in mw)
+spec = (_ROOT / "python" / "planner.spec").read_text(encoding="utf-8")
+ok("exe 에 웹소켓 · 네트워크(TLS) 부품", "'PySide6.QtWebSockets'" in spec and "'PySide6.QtNetwork'" in spec)
+
+print("\n[7] 서버 · 지킬 것")
+fn = (_ROOT / "supabase/functions/omok/index.ts").read_text(encoding="utf-8")
+ok("서버 — 구글에 직접 물어 사람을 정한다", "oauth2/v3/userinfo" in fn and 'json({ error: "auth" }, 401)' in fn)
+ok("서버 — 차례 · 빈칸 · 판 크기를 확인", '"turn"' in fn and '"taken_cell"' in fn and "x >= SIZE" in fn)
+ok("서버 — 겹쳐 둔 수는 막는다(updated_at 이 같을 때만 저장)", '.eq("updated_at", r.updated_at)' in fn)
+leak = [str(f) for f in list((_ROOT / "python").rglob("*.py")) + list((_ROOT / "supabase").rglob("*"))
+        + list((_ROOT / "api").rglob("*.js"))
+        if f.is_file() and "service_role" in f.read_text(encoding="utf-8", errors="ignore").replace(
+            "SUPABASE_SERVICE_ROLE_KEY", "")]
+ok("서비스 열쇠는 저장소에 없다(서버 환경 변수로만)", not leak, leak)
+cron = (_ROOT / "api/push/cron.js").read_text(encoding="utf-8")
+ok("서버가 잠들지 않게 — 아침 예약 작업이 하루 한 번 깨운다", 'action: "ping"' in cron and "pingOmok()" in cron)
+
+
+def lum(h):
+    h = h.lstrip("#")
+    out = []
+    for i in (0, 2, 4):
+        c = int(h[i:i + 2], 16) / 255
+        out.append(c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4)
+    return 0.2126 * out[0] + 0.7152 * out[1] + 0.0722 * out[2]
+
+
+def contrast(a, b):
+    la, lb = sorted((lum(a), lum(b)), reverse=True)
+    return (la + 0.05) / (lb + 0.05)
+
+
+ok("판 줄은 판 위에서 7:1 이상", contrast(pal.OMOK_LINE, pal.OMOK_BOARD) >= 7, round(contrast(pal.OMOK_LINE, pal.OMOK_BOARD), 1))
+ok("흑돌 · 백돌이 판과 갈린다(3:1 이상)", contrast(pal.OMOK_BLACK, pal.OMOK_BOARD) >= 3
+   and contrast(pal.OMOK_WHITE_EDGE, pal.OMOK_BOARD) >= 2 and contrast(pal.OMOK_WHITE, pal.OMOK_BLACK) >= 7)
+ok("마지막 수 점이 흑돌 · 백돌 위에서 보인다", contrast(pal.OMOK_LAST, pal.OMOK_BLACK) >= 3
+   and contrast(pal.OMOK_LAST, pal.OMOK_WHITE) >= 3)
+
+print("\n" + ("모두 통과" if not FAIL else f"실패 {len(FAIL)}건: {FAIL}"))
+_sys.exit(1 if FAIL else 0)

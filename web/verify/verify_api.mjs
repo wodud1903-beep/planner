@@ -351,6 +351,7 @@ const J = (o) => ({ ok: true, status: 200, headers: new Map([["content-type", "a
                     json: async () => o, text: async () => JSON.stringify(o) });
 const T = (t) => ({ ok: true, status: 200, headers: new Map([["content-type", "text/plain"]]),
                     json: async () => ({}), text: async () => t });
+const omokPings = [];
 globalThis.fetch = async (url, init = {}) => {
   const u = decodeURIComponent(String(url));
   if (u.startsWith("https://oauth2.googleapis.com/token")) {
@@ -377,6 +378,7 @@ globalThis.fetch = async (url, init = {}) => {
   if (u.includes("/values/'미출고차량'!U1:U")) return J({ values: UIDS });
   if (u.includes("fields=modifiedTime")) return J({ modifiedTime: "2026-11-01T23:40:00Z" });   // 한국 08:40
   if (u.includes("/export?mimeType=text/plain")) return T(NEWS);
+  if (u.includes("/functions/v1/omok")) { omokPings.push(String(init.body || "")); return J({ ok: true }); }
   return { ok: false, status: 404, headers: new Map(), json: async () => ({}), text: async () => "" };
 };
 
@@ -389,6 +391,8 @@ ok("?check=1 — 저장소에 닿는지만 본다(보내지 않음)", r.statusCo
 r = res();
 await cron({ ...req({ method: "GET" }), headers: { "user-agent": "curl" } }, r);
 ok("예약 작업이 아니면 거절(403)", r.statusCode === 403);
+ok("예약 작업이 돌면 오목 서버를 깨운다(ping · 남이 부르면 안 함)", omokPings.length === 1
+   && JSON.parse(omokPings[0]).action === "ping", JSON.stringify(omokPings));
 PU._setClock(() => new Date("2026-11-01T23:30:00Z"));      // 한국 08:30 — 아직
 r = res();
 await cron(cronReq(), r);

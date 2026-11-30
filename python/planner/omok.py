@@ -1,0 +1,557 @@
+"""숨은 오목(v1.49) — 규칙 · 서버 부르기 · 실시간 연결.
+
+지점장: "여기 로그인되어 있는 사용자들 간에 히든게임으로 오목 — 게임방을 만들고 원하는 가입자 이메일을 초대,
+대시보드 오른쪽 위 날짜를 3번 연속 누르면 열리게, 실시간으로 끊김 없이."
+
+서버는 Supabase 'jaeyoung2' 프로젝트의 Edge Function 'omok'(저장소 supabase/functions/omok/index.ts).
+  · 부를 때마다 구글 접근 토큰(x-google-token)을 함께 보내고, 서버가 구글에 직접 물어 누구인지 정한다.
+  · 차례 · 빈칸 · 이기고 짐은 서버가 정한다(이 PC 는 보여 주기만) — 두 PC 가 다른 판을 보지 않게.
+  · 판이 바뀌면 서버가 실시간 채널(방 · 내 초대함)로 바로 보낸다 → 여기서는 웹소켓으로 받는다(RealtimeLink).
+    연결이 끊기면 저절로 다시 붙고, 다시 붙으면 판을 새로 받아 놓친 수가 없게 한다.
+"""
+
+from __future__ import annotations
+
+import json
+import random
+import threading
+import time
+
+from PySide6.QtCore import QEvent, QObject, QTimer, QUrl, Signal
+
+from . import config
+
+SIZE = 15
+NETWORK_ERRORS = {
+    "auth": "구글 로그인을 확인하지 못했습니다 — 일정관리기에서 다시 로그인해 주세요.",
+    "turn": "상대 차례입니다.",
+    "taken_cell": "이미 돌이 있는 자리입니다.",
+    "not_playing": "지금은 둘 수 없는 판입니다.",
+    "conflict": "그사이 판이 바뀌었습니다 — 다시 불러옵니다.",
+    "full": "이미 상대가 들어온 방입니다.",
+    "taken": "다른 사람이 먼저 들어왔습니다.",
+    "not_invited": "초대가 끝난 방입니다.",
+    "host_only": "방장만 초대할 수 있습니다.",
+    "email": "이메일 주소를 확인해 주세요.",
+    "no_room": "없어진 방입니다.",
+    "not_yours": "내 방이 아닙니다.",
+    "not_done": "판이 끝나야 한 판 더 할 수 있습니다.",
+}
+
+
+# ---------------------------------------------------------------------------
+# 규칙(서버와 같은 셈 — 화면이 이긴 줄을 그릴 때 쓴다)
+# ---------------------------------------------------------------------------
+def grid(moves: list) -> dict:
+    """{(x, y): 'b'|'w'}"""
+    return {(int(m["x"]), int(m["y"])): m["c"] for m in moves or []}
+
+
+def win_line(moves: list):
+    """마지막 수로 다섯(이상)이 되었으면 그 줄의 칸들, 아니면 []. 자유룰(여섯 이상도 이김)."""
+    if not moves:
+        return []
+    last = moves[-1]
+    x, y, c = int(last["x"]), int(last["y"]), last["c"]
+    g = grid(moves)
+    for dx, dy in ((1, 0), (0, 1), (1, 1), (1, -1)):
+        line = [(x, y)]
+        for s in (1, -1):
+            i = 1
+            while g.get((x + dx * i * s, y + dy * i * s)) == c:
+                line.append((x + dx * i * s, y + dy * i * s))
+                i += 1
+        if len(line) >= 5:
+            return sorted(line)
+    return []
+
+
+def my_color(room: dict, me: str) -> str:
+    if me and me == room.get("black"):
+        return "b"
+    if me and me == room.get("white"):
+        return "w"
+    return ""
+
+
+def opponent(room: dict, me: str) -> str:
+    if me == room.get("host"):
+        return room.get("guest") or ""
+    return room.get("host") or ""
+
+
+def status_text(room: dict, me: str) -> str:
+    """방 목록 · 판 위에 쓰는 한 줄."""
+    st = room.get("status")
+    if st == "waiting":
+        if me == room.get("host"):
+            inv = room.get("invited") or []
+            return "상대를 기다리는 중" + (f" — {', '.join(inv)} 초대함" if inv else " — 아직 초대 안 함")
+        return f"{room.get('host')} 님이 초대했습니다"
+    if st == "playing":
+        mine = my_color(room, me)
+        if not mine:
+            return "두는 중"
+        return "내 차례" if room.get("turn") == mine else "상대 차례"
+    if st == "done":
+        w = room.get("winner")
+        if w == "draw":
+            return "무승부"
+        return "내가 이겼습니다 🎉" if w == me else "졌습니다"
+    if st == "closed":
+        return "닫힌 방"
+    return st or ""
+
+
+def error_text(code: str) -> str:
+    return NETWORK_ERRORS.get(code, f"서버 오류({code})" if code else "서버에 닿지 못했습니다")
+
+
+# ---------------------------------------------------------------------------
+# 서버 부르기
+# ---------------------------------------------------------------------------
+class OmokError(Exception):
+    def __init__(self, code: str):
+        super().__init__(error_text(code))
+        self.code = code
+
+
+def call(auth, action: str, post=None, **kw) -> dict:
+    """오목 서버에 한 번 묻는다(일꾼 스레드에서). 실패하면 OmokError."""
+    if post is None:
+        from . import net
+        post = net.http().post
+    token = auth.valid_token()
+    body = dict(kw, action=action)
+    try:
+        r = post(config.OMOK_URL, json=body, timeout=15,
+                 headers={"x-google-token": token, "apikey": config.OMOK_KEY,
+                          "Content-Type": "application/json"})
+    except Exception:
+        raise OmokError("")
+    try:
+        j = r.json() or {}
+    except Exception:
+        j = {}
+    if r.status_code != 200 or j.get("error"):
+        raise OmokError(str(j.get("error") or r.status_code))
+    return j
+
+
+class Caller(QObject):
+    """서버 부르기를 뒤에서 하고 결과를 화면 스레드로 — done(이름표, 결과 dict, 오류 글)."""
+
+    done = Signal(str, object, str)
+
+    def __init__(self, auth, parent=None):
+        super().__init__(parent)
+        self.auth = auth
+
+    def run(self, tag: str, action: str, **kw):
+        def work():
+            try:
+                self.done.emit(tag, call(self.auth, action, **kw), "")
+            except OmokError as e:
+                self.done.emit(tag, {"code": e.code}, str(e))
+            except Exception as e:                 # 토큰 갱신 실패 등
+                self.done.emit(tag, {"code": ""}, str(e) or "서버에 닿지 못했습니다")
+        threading.Thread(target=work, daemon=True).start()
+
+
+# ---------------------------------------------------------------------------
+# 실시간 연결(Supabase Realtime — 피닉스 채널 웹소켓)
+# ---------------------------------------------------------------------------
+class RealtimeLink(QObject):
+    """채널에 들어가 서버가 보내는 'room' 을 받는다. 끊기면 저절로 다시 붙는다.
+
+    message(채널, 이벤트, 내용) · state('연결됨' / '다시 연결하는 중…')
+    """
+
+    message = Signal(str, str, object)
+    state = Signal(bool)
+    BACKOFF = (1, 2, 4, 8, 15, 30)
+
+    def __init__(self, parent=None, socket_factory=None):
+        super().__init__(parent)
+        self._factory = socket_factory
+        self._ws = None
+        self._topics: set = set()
+        self._ref = 0
+        self._tries = 0
+        self._open = False
+        self._closing = False
+        self._beat = QTimer(self)
+        self._beat.timeout.connect(self._heartbeat)
+        self._retry = QTimer(self)
+        self._retry.setSingleShot(True)
+        self._retry.timeout.connect(self.connect_now)
+
+    @property
+    def connected(self) -> bool:
+        return self._open
+
+    def _new_socket(self):
+        if self._factory is not None:
+            return self._factory()
+        from PySide6.QtNetwork import QNetworkProxyFactory
+        from PySide6.QtWebSockets import QWebSocket
+        QNetworkProxyFactory.setUseSystemConfiguration(True)     # 회사 PC 의 프록시 설정을 따른다
+        return QWebSocket()
+
+    def connect_now(self):
+        if self._ws is not None and self._open:
+            return
+        self._closing = False
+        if self._ws is None:
+            ws = self._new_socket()
+            ws.connected.connect(self._on_open)
+            ws.disconnected.connect(self._on_close)
+            ws.textMessageReceived.connect(self._on_text)
+            self._ws = ws
+        self._ws.open(QUrl(config.OMOK_RT_URL))
+
+    def close(self):
+        self._closing = True
+        self._beat.stop()
+        self._retry.stop()
+        if self._ws is not None:
+            try:
+                self._ws.close()
+            except Exception:
+                pass
+
+    def join(self, topic: str):
+        if not topic or topic in self._topics:
+            return
+        self._topics.add(topic)
+        if self._open:
+            self._send_join(topic)
+
+    def leave(self, topic: str):
+        if topic in self._topics:
+            self._topics.discard(topic)
+            if self._open:
+                self._send("realtime:" + topic, "phx_leave", {})
+
+    def _next_ref(self) -> str:
+        self._ref += 1
+        return str(self._ref)
+
+    def _send(self, topic: str, event: str, payload) -> None:
+        if self._ws is None:
+            return
+        self._ws.sendTextMessage(json.dumps({"topic": topic, "event": event, "payload": payload,
+                                             "ref": self._next_ref()}, ensure_ascii=False))
+
+    def _send_join(self, topic: str):
+        self._send("realtime:" + topic, "phx_join", {"config": {
+            "broadcast": {"self": False, "ack": False}, "presence": {"key": ""}, "private": False}})
+
+    def broadcast(self, topic: str, event: str, payload) -> None:
+        """같은 채널의 상대에게 바로(서버를 거치지 않는다 — '접속 중' 신호처럼 저장할 필요 없는 것만)."""
+        if self._open and topic in self._topics:
+            self._send("realtime:" + topic, "broadcast", {"type": "broadcast", "event": event, "payload": payload})
+
+    def _on_open(self):
+        self._open = True
+        self._tries = 0
+        for t in sorted(self._topics):
+            self._send_join(t)
+        self._beat.start(25 * 1000)
+        self.state.emit(True)
+
+    def _on_close(self):
+        was = self._open
+        self._open = False
+        self._beat.stop()
+        if was:
+            self.state.emit(False)
+        if self._closing:
+            return
+        wait = self.BACKOFF[min(self._tries, len(self.BACKOFF) - 1)] + random.random()
+        self._tries += 1
+        self._retry.start(int(wait * 1000))
+
+    def _heartbeat(self):
+        self._send("phoenix", "heartbeat", {})
+
+    def _on_text(self, text: str):
+        try:
+            m = json.loads(text)
+        except Exception:
+            return
+        topic = str(m.get("topic") or "")
+        if not topic.startswith("realtime:"):
+            return
+        topic = topic[len("realtime:"):]
+        if m.get("event") == "broadcast":
+            p = m.get("payload") or {}
+            self.message.emit(topic, str(p.get("event") or ""), p.get("payload"))
+
+
+# ---------------------------------------------------------------------------
+# 이 PC 에 적어 두는 것 — 한 번이라도 열어 봤나(그 뒤로는 켤 때 초대함을 듣는다) · 최근 상대
+# ---------------------------------------------------------------------------
+def prefs_path():
+    return config.base_dir() / "omok.json"
+
+
+def load_prefs() -> dict:
+    try:
+        o = json.loads(prefs_path().read_text(encoding="utf-8")) or {}
+    except Exception:
+        o = {}
+    recent = [str(e).strip().lower() for e in (o.get("recent") or []) if str(e).strip()]
+    return {"seen": bool(o.get("seen")), "recent": recent[:20]}
+
+
+def save_prefs(p: dict) -> None:
+    try:
+        prefs_path().write_text(json.dumps({"seen": bool(p.get("seen")), "recent": list(p.get("recent") or [])[:20]},
+                                           ensure_ascii=False), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def split_emails(text: str) -> list:
+    """'a@x.com, b@y.com; c@z.com' → 소문자 · 겹침 없이."""
+    out = []
+    for part in (text or "").replace(";", ",").replace("\n", ",").replace(" ", ",").split(","):
+        e = part.strip().lower()
+        if e and e not in out:
+            out.append(e)
+    return out
+
+
+def looks_email(e: str) -> bool:
+    if not e or len(e) > 200 or e.count("@") != 1:
+        return False
+    user, dom = e.split("@")
+    return bool(user) and "." in dom and not dom.startswith(".") and not dom.endswith(".")
+
+
+# ---------------------------------------------------------------------------
+# 날짜 글자 세 번 누르기(숨은 메뉴)
+# ---------------------------------------------------------------------------
+class TripleClick(QObject):
+    """위젯을 짧은 사이(WINDOW 초)에 세 번 누르면 callback().
+
+    Qt 는 두 번째 누름을 '더블클릭' 으로 보낸다 — 누름 · 더블클릭을 모두 센다.
+    """
+
+    WINDOW = 0.7
+
+    def __init__(self, widget, callback, clock=None):
+        super().__init__(widget)
+        self._cb = callback
+        self._clock = clock or time.monotonic
+        self._hits: list = []
+        widget.installEventFilter(self)
+
+    def hit(self) -> bool:
+        now = self._clock()
+        self._hits = [t for t in self._hits if now - t <= self.WINDOW] + [now]
+        if len(self._hits) >= 3:
+            self._hits = []
+            self._cb()
+            return True
+        return False
+
+    def eventFilter(self, obj, ev):
+        if ev.type() in (QEvent.MouseButtonPress, QEvent.MouseButtonDblClick):
+            try:
+                from PySide6.QtCore import Qt
+                if ev.button() != Qt.LeftButton:
+                    return False
+            except Exception:
+                pass
+            self.hit()
+        return False
+
+
+# ---------------------------------------------------------------------------
+# 오목 살림(창을 닫아도 남는다 — 초대 · 내 차례를 트레이로 알린다)
+# ---------------------------------------------------------------------------
+class Hub(QObject):
+    """내 방 목록 · 실시간 연결 · 서버 부르기를 한곳에서.
+
+    ready()                  — 처음 인사(hello)가 끝났다(me · 방 목록이 찼다)
+    rooms_changed()          — 목록이 바뀌었다
+    room_changed(방)         — 한 방이 바뀌었다(판 · 상태)
+    invited(방)              — 새로 초대받았다
+    my_turn(방)              — 상대가 두어 내 차례가 됐다
+    failed(이름표, 오류 글, 코드)
+    presence(방 id)          — 상대가 '접속 중' 신호를 보냈다
+    created(방)              — 내가 만든 방(창이 그 방을 고른다)
+    """
+
+    ready = Signal()
+    rooms_changed = Signal()
+    room_changed = Signal(object)
+    invited = Signal(object)
+    my_turn = Signal(object)
+    failed = Signal(str, str, str)
+    presence = Signal(str)
+    link_state = Signal(bool)
+    created = Signal(object)
+    ONLINE_SEC = 25
+
+    def __init__(self, auth, parent=None, link=None, caller=None, clock=None):
+        super().__init__(parent)
+        self.auth = auth
+        self.me = ""
+        self.inbox = ""
+        self.rooms: dict = {}
+        self.members: list = []                # 관리자일 때 회원 이메일(초대 고르기)
+        self.prefs = load_prefs()
+        self._seen: dict = {}                  # 방 id → 상대 신호를 받은 때
+        self._clock = clock or time.monotonic
+        self.started = False
+        self.link = link if link is not None else RealtimeLink(self)
+        self.caller = caller if caller is not None else Caller(auth, self)
+        self.caller.done.connect(self._on_done)
+        self.link.message.connect(self._on_message)
+        self.link.state.connect(self._on_link)
+
+    # ---- 시작 · 멈춤
+    def start(self):
+        if self.started:
+            return
+        self.started = True
+        self.caller.run("hello", "hello")
+        self.link.connect_now()
+
+    def stop(self):
+        self.started = False
+        self.link.close()
+
+    def mark_seen(self):
+        if not self.prefs.get("seen"):
+            self.prefs["seen"] = True
+            save_prefs(self.prefs)
+
+    # ---- 서버에 시키기
+    def act(self, action: str, **kw):
+        self.caller.run("act:" + action, action, **kw)
+
+    def refresh(self):
+        self.caller.run("hello", "hello")
+
+    # ---- 목록
+    def sorted_rooms(self) -> list:
+        def rank(r):
+            st = r.get("status")
+            mine = my_color(r, self.me)
+            if st == "waiting" and self.me in (r.get("invited") or []):
+                return 0                        # 나를 초대한 방
+            if st == "playing" and mine and r.get("turn") == mine:
+                return 1                        # 내 차례
+            return {"playing": 2, "waiting": 3, "done": 4}.get(st, 5)
+        rows = sorted(self.rooms.values(), key=lambda r: str(r.get("updated_at") or ""), reverse=True)
+        return sorted(rows, key=rank)
+
+    def candidates(self) -> list:
+        out = []
+        for e in list(self.prefs.get("recent") or []) + list(self.members or []):
+            e = (e or "").strip().lower()
+            if e and e != self.me and e not in out:
+                out.append(e)
+        return out
+
+    def online(self, room_id: str) -> bool:
+        t = self._seen.get(room_id)
+        return t is not None and self._clock() - t <= self.ONLINE_SEC
+
+    def say_here(self, room: dict, ask: bool = False):
+        """이 방을 보고 있다고 상대에게(저장하지 않는 신호)."""
+        if room and room.get("topic"):
+            self.link.broadcast(room["topic"], "here", {"who": self.me, "ask": bool(ask)})
+
+    # ---- 방 하나 반영
+    def _plays(self, room: dict) -> bool:
+        return self.me in (room.get("host"), room.get("guest"))
+
+    def apply(self, room: dict, quiet: bool = False):
+        if not isinstance(room, dict) or not room.get("id"):
+            return
+        rid = room["id"]
+        old = self.rooms.get(rid)
+        if old and str(old.get("updated_at") or "") > str(room.get("updated_at") or ""):
+            return                               # 늦게 온 옛 소식
+        mine_now = self._plays(room) or self.me in (room.get("invited") or [])
+        if room.get("status") == "closed" or not mine_now:
+            if old is not None:
+                self.rooms.pop(rid, None)
+                self.link.leave(room.get("topic") or "")
+                self.room_changed.emit(room)
+                self.rooms_changed.emit()
+            return
+        self.rooms[rid] = room
+        if self._plays(room):
+            self.link.join(room.get("topic") or "")
+            opp = opponent(room, self.me)
+            if opp and opp not in (self.prefs.get("recent") or [])[:1]:
+                rec = [opp] + [e for e in (self.prefs.get("recent") or []) if e != opp]
+                self.prefs["recent"] = rec[:20]
+                save_prefs(self.prefs)
+        if not quiet:
+            was_inv = bool(old) and self.me in (old.get("invited") or [])
+            if room.get("status") == "waiting" and self.me in (room.get("invited") or []) and not was_inv:
+                self.invited.emit(room)
+            mine = my_color(room, self.me)
+            if (room.get("status") == "playing" and mine and room.get("turn") == mine and room.get("moves")
+                    and (old is None or len(old.get("moves") or []) != len(room.get("moves") or []))):
+                self.my_turn.emit(room)
+        self.room_changed.emit(room)
+        self.rooms_changed.emit()
+
+    def drop(self, rid: str):
+        r = self.rooms.pop(rid, None)
+        if r is not None:
+            if self._plays(r):
+                self.link.leave(r.get("topic") or "")
+            r = dict(r, status="closed")
+            self.room_changed.emit(r)
+            self.rooms_changed.emit()
+
+    # ---- 서버 답
+    def _on_done(self, tag: str, res, err: str):
+        res = res or {}
+        if err:
+            self.failed.emit(tag, err, str(res.get("code") or ""))
+            return
+        if tag == "hello":
+            self.me = str(res.get("email") or "").lower()
+            self.inbox = str(res.get("inbox") or "")
+            fresh = {r["id"]: r for r in (res.get("rooms") or []) if isinstance(r, dict) and r.get("id")}
+            for rid in [k for k in self.rooms if k not in fresh]:
+                self.drop(rid)
+            for r in fresh.values():
+                self.apply(r, quiet=True)
+            if self.inbox:
+                self.link.join(self.inbox)
+            self.rooms_changed.emit()
+            self.ready.emit()
+            return
+        if isinstance(res.get("room"), dict):
+            self.apply(res["room"], quiet=True)
+            if tag == "act:create":
+                self.created.emit(res["room"])
+
+    def _on_message(self, topic: str, event: str, payload):
+        if event == "room" and isinstance(payload, dict):
+            self.apply(payload)
+        elif event == "here" and isinstance(payload, dict):
+            who = str(payload.get("who") or "").lower()
+            for r in self.rooms.values():
+                if r.get("topic") == topic and who and who != self.me and who == opponent(r, self.me):
+                    self._seen[r["id"]] = self._clock()
+                    self.presence.emit(r["id"])
+                    if payload.get("ask"):
+                        self.say_here(r)
+                    break
+
+    def _on_link(self, up: bool):
+        self.link_state.emit(up)
+        if up and self.me:
+            self.refresh()                       # 끊긴 사이 놓친 수를 다시 받는다
