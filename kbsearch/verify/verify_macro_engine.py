@@ -335,6 +335,8 @@ def make(friends, mode=0, count="3", img="", store=None, prefs=None, msg=MSG):
         store._now = env.now
     if prefs is None:
         prefs = km.Prefs(TMP / f"prefs{_N[0]}.json")
+        # 시각 검사는 A1Auto 값(700 · 700 · 1200)으로 본다 — 기본값은 v1.15 에 950 · 800 · 1400 으로 바뀌었다
+        prefs.set_intervals(700, 700, 1200, dupdays=1)
     eng = km.MacroEngine(ui, env, store, prefs)
     return env, win, sim, ui, eng
 
@@ -785,10 +787,10 @@ ok("닫을 때도 클립보드 되돌림", env.clip == "원래 클립보드")
 # ===========================================================================
 print("[15] 발송 간격 · 자주 쓰는 문구 — 내 구글 계정(앱 전용 공간) + 이 PC 사본")
 pr = km.Prefs(TMP / "pr_default.json")
-ok("처음 값 700 / 700 / 1200 · 중복 1일(jy.ini 못 읽을 때 그대로)",
-   (pr.interval1, pr.interval2, pr.interval3, pr.dupdays) == (700, 700, 1200, 1))
-ok("[기본값] 단추 800 / 800 / 1200(A1Auto 그대로 — 처음 값과 다르다)", km.DEFAULT_BUTTON == {"textsleep": 800,
-                                                                                    "nextsleep": 800, "imagesleep": 1200})
+ok("처음 값 950 / 800 / 1400 · 중복 1일(지점장이 정한 값)",
+   (pr.interval1, pr.interval2, pr.interval3, pr.dupdays) == (950, 800, 1400, 1))
+ok("[기본값] 단추도 950 / 800 / 1400", km.DEFAULT_BUTTON == {"textsleep": 950,
+                                                            "nextsleep": 800, "imagesleep": 1400})
 ini = TMP / "jy.ini"
 ini.write_bytes(b"[jy]\r\ntextsleep=900\r\nnextsleep=850\r\nimagesleep=1500\r\n")
 ok("C:\\jy.ini 가 있으면 처음 한 번 그 값으로", pr.seed_from_ini(str(ini))
@@ -798,7 +800,7 @@ ini2 = TMP / "jy2.ini"
 ini2.write_bytes("[JY]\r\nTextSleep = 650\r\ndupdays=3\r\nimagesleep=abc\r\n".encode("utf-16"))
 pr2 = km.Prefs(TMP / "pr_ini2.json")
 ok("대소문자 · UTF-16 · 잘못된 값은 기본값", pr2.seed_from_ini(str(ini2))
-   and (pr2.interval1, pr2.interval2, pr2.interval3, pr2.dupdays) == (650, 700, 1200, 3))
+   and (pr2.interval1, pr2.interval2, pr2.interval3, pr2.dupdays) == (650, 800, 1400, 3))
 ok("jy.ini 가 없으면 그대로", not km.Prefs(TMP / "pr_none.json").seed_from_ini(str(TMP / "없음.ini")))
 pr.set_intervals(1000, 900, 2000, dupdays=2)
 again = km.Prefs(TMP / "pr_default.json")
