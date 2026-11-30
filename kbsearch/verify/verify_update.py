@@ -591,6 +591,10 @@ ok("켤 때 사본이면 진짜로 옮겨 다시 켠다(이미 켜진 것이 없
 ok("자동 실행은 진짜 파일 경로로", "real_exe()" in _insp4.getsource(_kst.command))
 _mw4 = (_pl.Path(__file__).resolve().parents[1] / "kbsearch" / "main_window.py").read_text(encoding="utf-8")
 ok("켜고 1분 뒤 남은 사본 정리", "self._tidy_update_files" in _mw4 and "updater.cleanup_leftovers" in _mw4)
+from kbsearch.main_window import MainWindow as _KMW  # noqa: E402
+_t4 = _insp4.getsource(_KMW._tidy_update_files)
+ok("켜진 뒤에도 사본이면 진짜로 옮겨 다시 켠다(v1.17)", "updater.heal_stray_copy()" in _t4 and "os._exit(0)" in _t4)
+ok("남은 옛 판을 끝낸 뒤 지운다", _t4.index("updater.kill_other_instances()") < _t4.index("updater.cleanup_leftovers()"))
 
 print()
 print("실패:", FAIL if FAIL else "없음")

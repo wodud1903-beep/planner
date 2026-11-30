@@ -1026,9 +1026,29 @@ class MainWindow(QMainWindow):
             self.quit_app()                 # 바꾸는 배치가 기다린다
 
     def _tidy_update_files(self):
-        if not updater.is_frozen() or sys.platform != "win32" or updater.is_stray():
+        if not updater.is_frozen() or sys.platform != "win32":
             return
-        threading.Thread(target=updater.cleanup_leftovers, daemon=True).start()
+        if updater.is_stray():
+            # 아직 사본('_update_…')으로 돌고 있다(v1.17) — 진짜 자리로 옮겨 다시 켠다(1~2초 꺼졌다 켜진다).
+            updater.mark_resume(not self.isVisible())
+            if updater.heal_stray_copy():
+                import os
+                from . import crashlog
+                crashlog.clean_exit()
+                crashlog.shutdown()
+                updater.release_bootloader()
+                os._exit(0)
+            return
+
+        def work():
+            # 사본 이름으로 남아 도는 옛 판(그 파일들을 붙잡아 못 지운다)을 먼저 끝내고 지운다(v1.17)
+            try:
+                if updater.kill_other_instances():
+                    time.sleep(2)
+                updater.cleanup_leftovers()
+            except Exception:
+                pass
+        threading.Thread(target=work, daemon=True).start()
 
     def schedule_temp_cleanup(self, after_sec: int = 60) -> None:
         """남은 우리 임시 폴더(_MEI…)를 after_sec 뒤 뒤에서 지운다(updater.cleanup_old_temp)."""
