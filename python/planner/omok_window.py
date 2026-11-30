@@ -13,7 +13,7 @@ from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import (
     QComboBox, QDialog, QDialogButtonBox, QFrame, QHBoxLayout, QLabel, QListWidget,
-    QListWidgetItem, QMessageBox, QPushButton, QSizePolicy, QSplitter, QVBoxLayout, QWidget,
+    QListWidgetItem, QMessageBox, QPushButton, QSizePolicy, QSlider, QSplitter, QVBoxLayout, QWidget,
 )
 
 from . import desk_palette as pal
@@ -363,6 +363,23 @@ class OmokWindow(QWidget):
         self.lbl_me = QLabel("")
         self.lbl_me.setObjectName("hint")
         lv.addWidget(self.lbl_me)
+        # 투명도(v1.51) — 이 오목 창만 옅게(앱 창 · 초대 알림 창은 그대로). 이 PC 에 기억한다.
+        orow = QHBoxLayout()
+        orow.addWidget(QLabel("투명도"))
+        self.sld_opacity = QSlider(Qt.Horizontal)
+        self.sld_opacity.setRange(omok.OPACITY_MIN, 100)
+        self.sld_opacity.setSingleStep(5)
+        self.sld_opacity.setPageStep(10)
+        self.sld_opacity.setToolTip("오목 창만 투명하게 합니다 — 오른쪽 끝이 불투명")
+        orow.addWidget(self.sld_opacity, 1)
+        self.lbl_opacity = QLabel("")
+        self.lbl_opacity.setMinimumWidth(40)
+        orow.addWidget(self.lbl_opacity)
+        lv.addLayout(orow)
+        self.sld_opacity.valueChanged.connect(self._on_opacity)
+        self.sld_opacity.sliderReleased.connect(self._save_opacity)
+        self.sld_opacity.setValue(omok.clamp_opacity(self.hub.prefs.get("opacity", 100)))
+        self._on_opacity(self.sld_opacity.value())
         split.addWidget(left)
 
         right = QWidget()
@@ -400,6 +417,20 @@ class OmokWindow(QWidget):
         split.setStretchFactor(0, 0)
         split.setStretchFactor(1, 1)
         split.setSizes([290, 610])
+
+    # ---- 투명도
+    def _on_opacity(self, v: int):
+        v = omok.clamp_opacity(v)
+        self.setWindowOpacity(v / 100.0)
+        self.lbl_opacity.setText(f"{v}%")
+        if not self.sld_opacity.isSliderDown():
+            self._save_opacity()                 # 키보드 · 바 클릭으로 바꿨을 때
+
+    def _save_opacity(self):
+        v = omok.clamp_opacity(self.sld_opacity.value())
+        if self.hub.prefs.get("opacity") != v:
+            self.hub.prefs["opacity"] = v
+            omok.save_prefs(self.hub.prefs)
 
     # ---- 목록
     def _label(self, r: dict) -> str:

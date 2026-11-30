@@ -22,6 +22,7 @@ from PySide6.QtCore import QEvent, QObject, QTimer, QUrl, Signal
 from . import config
 
 SIZE = 15
+OPACITY_MIN = 30          # 오목 창 투명도 — 가장 옅게(%)
 NETWORK_ERRORS = {
     "auth": "구글 로그인을 확인하지 못했습니다 — 일정관리기에서 다시 로그인해 주세요.",
     "turn": "상대 차례입니다.",
@@ -303,12 +304,22 @@ def load_prefs() -> dict:
     except Exception:
         o = {}
     recent = [str(e).strip().lower() for e in (o.get("recent") or []) if str(e).strip()]
-    return {"seen": bool(o.get("seen")), "recent": recent[:20]}
+    return {"seen": bool(o.get("seen")), "recent": recent[:20], "opacity": clamp_opacity(o.get("opacity", 100))}
+
+
+def clamp_opacity(v) -> int:
+    """오목 창 투명도(v1.51) — 불투명도 % (OPACITY_MIN~100). 너무 옅으면 창을 잃어버린다."""
+    try:
+        v = int(v)
+    except Exception:
+        v = 100
+    return max(OPACITY_MIN, min(100, v))
 
 
 def save_prefs(p: dict) -> None:
     try:
-        prefs_path().write_text(json.dumps({"seen": bool(p.get("seen")), "recent": list(p.get("recent") or [])[:20]},
+        prefs_path().write_text(json.dumps({"seen": bool(p.get("seen")), "recent": list(p.get("recent") or [])[:20],
+                                            "opacity": clamp_opacity(p.get("opacity", 100))},
                                            ensure_ascii=False), encoding="utf-8")
     except Exception:
         pass
