@@ -300,8 +300,8 @@ class OmokWindow(QWidget):
     def _label(self, r: dict) -> str:
         me = self.hub.me
         if r.get("status") == "waiting" and me in (r.get("invited") or []):
-            who = r.get("host") or ""
-        elif r.get("status") == "waiting":
+            return f"{r.get('host') or ''}\n오목 초대가 왔습니다 — [들어가기]"
+        if r.get("status") == "waiting":
             inv = r.get("invited") or []
             who = (inv[0] + (f" 외 {len(inv) - 1}명" if len(inv) > 1 else "")) if inv else "초대 전"
         else:
