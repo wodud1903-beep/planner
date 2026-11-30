@@ -1160,6 +1160,12 @@ class MainWindow(QMainWindow):
     def _tidy_update_files(self):
         if not updater.is_frozen() or sys.platform != "win32":
             return
+        # 'PC 시작 시 실행' 이 사본을 가리키면 먼저 진짜로 고친다(v1.48) — 예전엔 진짜로 돌 때만 고쳐, PC 를 켤 때마다
+        # 사본이 떠서 그 파일이 잠긴 채였다(지점장 PC: 껐다 켜도 지워지지 않음).
+        try:
+            _fix_startup_path()
+        except Exception:
+            pass
         if updater.is_stray():
             # 아직 사본('_update_…')으로 돌고 있다(v1.46 — 켤 때 다른 판이 떠 있어 못 옮겼던 경우 등).
             # 지점장 PC: 사본이 켜진 채라 그 파일과 옛 사본의 .old 가 '열려 있어' 지워지지 않았다.

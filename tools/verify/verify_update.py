@@ -137,9 +137,15 @@ def run(script: str, box: Box, max_steps=20000):
             a, b = q(cmd)[:2]
             errorlevel = box.copy(a, b)
             return
-        if low.startswith("move "):            # 옮기기 = 복사 + 원본 없앰(같은 볼륨이면 이름 바꾸기)
+        if low.startswith("move "):            # 옮기기 = 같은 드라이브면 이름 바꾸기
             a, b = q(cmd)[:2]
-            errorlevel = box.copy(a, b)
+            if a == env.get("SRC") or a == env.get("STRAY"):
+                errorlevel = box.copy(a, b)     # 새 파일 — 백신이 붙잡는 실패(copy_fails)가 걸린다
+            elif a in box.files and not (box.locked_dst and b == DST and DST in box.files):
+                box.files[b] = box.files[a]     # 비켜 두기 · 되돌리기(옛 판) — 이름 바꾸기라 늘 된다
+                errorlevel = 0
+            else:
+                errorlevel = 1
             if errorlevel == 0 and a != b:
                 box.files.pop(a, None)
             return
@@ -244,6 +250,32 @@ ok("…'replaced ok' 를 남긴다(남은 옛 판을 새 판이 넘겨받게)", 
 D = updater.drop_script(STRAY, DST, r"C:\log.txt", 4242, 0)
 b = run(D, Box({DST: "v3", STRAY: "v1"}, alive={4242: 2}))
 ok("옛 사본은 지우고 진짜를 켠다", STRAY not in b.files and b.launched == ["v3"], (b.files, b.launched))
+
+print("\n[9-3] 받는 곳은 앱 폴더 · 직전 판도 앱 폴더로(v1.48 — 바탕화면에 '_update_' · '.old' 를 만들지 않는다)")
+import inspect as _i3  # noqa: E402
+import os as _os0  # noqa: E402
+import tempfile as _tf3  # noqa: E402
+_os0.environ["APPDATA"] = _tf3.mkdtemp()       # 앱 폴더를 검사용 임시 폴더로
+_dl = _i3.getsource(updater.download)
+_ap = _i3.getsource(updater.apply_and_restart)
+ok("앱 폴더로 바로 받는다", "dir=stage_dir()" in _dl)
+ok("받은 파일을 진짜 파일 옆으로 옮기지 않는다", "STAGE_PREFIX + base" not in _ap and "staged = new_exe" in _ap)
+ok("직전 판은 old_path(같은 드라이브면 앱 폴더)", "old_full = old_path(target)" in _ap
+   and updater.old_path(r"C:\x\일정관리기.exe" if False else "/tmp/x/일정관리기.exe").startswith(updater.stage_dir()))
+ok("교체 전에 남아 도는 옛 판을 끝낸다", "kill_other_instances()" in _ap)
+ok("비켜 두기 · 되돌리기는 옮기기(move)", 'move /Y "%DST%" "%OLD%"' in SCRIPT and 'move /Y "%OLD%" "%DST%"' in SCRIPT
+   and "ren " not in SCRIPT)
+OLD2 = r"C:\Users\me\AppData\Roaming\Planner\update\일정관리기.exe.old"
+S4 = updater.update_script(SRC, DST, OLD2, r"C:\log.txt", 4242, 0, STATUS)
+b = run(S4, Box({DST: "v1", SRC: "v2"}, locked_dst=True))
+ok("잠겨 있으면 직전 판을 앱 폴더로 비키고 교체", b.files.get(DST) == "v2" and b.files.get(OLD2) == "v1"
+   and not any(k.endswith(".old") and "일정관리기\\" in k and "update" not in k for k in b.files), b.files)
+b = run(S4, Box({DST: "v1", SRC: "v2"}, copy_fails=10**6, locked_dst=True))
+ok("끝내 안 되면 앱 폴더의 직전 판을 제자리로", b.files.get(DST) == "v1" and OLD2 not in b.files, b.files)
+_sd = updater.stage_dir()
+open(_os0.path.join(_sd, "planner_upd_x.exe"), "w").close()
+open(_os0.path.join(_sd, "일정관리기.exe.old"), "w").close()
+ok("앱 폴더의 지난 파일은 정리한다", updater.clear_stage() == 2 and _os0.listdir(_sd) == [])
 
 print("\n[9-2] 진짜 파일 이름 · 남은 사본 찾기")
 ok("'_update_' 를 뗀다", updater.real_exe(r"C:\a\_update_일정관리기.exe").endswith("\\일정관리기.exe".replace("\\\\", "\\"))
