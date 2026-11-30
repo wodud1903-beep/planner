@@ -10,9 +10,9 @@ from __future__ import annotations
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QGuiApplication, QImage, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
-    QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget,
-    QMessageBox, QPushButton, QScrollArea, QSizePolicy, QTextEdit, QVBoxLayout,
-    QWidget,
+    QAbstractItemView, QButtonGroup, QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
+    QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPushButton, QRadioButton, QScrollArea, QSizePolicy,
+    QTextEdit, QVBoxLayout, QWidget,
 )
 
 from . import config, greetings, theme
@@ -28,7 +28,7 @@ TONE_OK = "green"
 TONE_CARD = "amber"       # 명함복사(v1.36)
 CARD_OFF_TIP = "이 채널의 명함 사진을 먼저 올려 주세요 — 카드 오른쪽 위 [명함 올리기]"
 
-COLS = 2                  # 한 줄에 카드 몇 개
+COLS = 2                  # 한 줄에 카드 몇 개(기본) — 화면 위 [1개씩 · 2개씩] 으로 바꾼다(v1.52)
 _FLASH_MS = 1200
 
 
@@ -152,8 +152,10 @@ class GreetingEditDialog(QDialog):
         self.setWindowTitle("멘트 문구 편집")
         self.resize(720, 560)
         # _orig = 열 때의 이름 — 이름을 바꾸면 그 채널의 명함도 새 이름으로 옮긴다(v1.36.1)
-        self.items = [dict(it, _orig=it.get("name", "")) for it in items]
-        self._cur = -1
+        # _key = 끌어서 순서를 바꿔도(v1.52) 편집 중인 채널을 놓치지 않게 붙이는 번호
+        self._next_key = 0
+        self.items = [self._keyed(dict(it, _orig=it.get("name", ""))) for it in items]
+        self._cur = -1                   # 편집 칸에 띄운 채널의 _key
 
         root = QVBoxLayout(self)
         body = QHBoxLayout()
@@ -161,8 +163,16 @@ class GreetingEditDialog(QDialog):
 
         left = QVBoxLayout()
         self.lst = QListWidget()
+        # 끌어서 순서 바꾸기(v1.52) — 놓으면 그 순서대로 멘트 복사 화면에 놓인다
+        self.lst.setDragDropMode(QAbstractItemView.InternalMove)
+        self.lst.setDefaultDropAction(Qt.MoveAction)
+        self.lst.setToolTip("끌어서 순서를 바꿀 수 있습니다")
         self.lst.currentRowChanged.connect(self._on_row)
+        self.lst.model().rowsMoved.connect(self._on_moved)
         left.addWidget(self.lst, 1)
+        drag_hint = QLabel("↕ 끌어서 순서 바꾸기")
+        drag_hint.setStyleSheet(f"color:{theme.c('subtext')};")
+        left.addWidget(drag_hint)
         lrow = QHBoxLayout()
         b_add = QPushButton("추가")
         b_add.clicked.connect(self._add)
@@ -212,28 +222,52 @@ class GreetingEditDialog(QDialog):
             self.lst.setCurrentRow(0)
 
     # ---- 목록 ----
+    def _keyed(self, it: dict) -> dict:
+        it["_key"] = self._next_key
+        self._next_key += 1
+        return it
+
+    def _index_of(self, key) -> int:
+        for i, it in enumerate(self.items):
+            if it.get("_key") == key:
+                return i
+        return -1
+
     def _fill(self) -> None:
         self.lst.blockSignals(True)
         self.lst.clear()
         for it in self.items:
-            self.lst.addItem(it.get("name") or "(이름 없음)")
+            li = QListWidgetItem(it.get("name") or "(이름 없음)")
+            li.setData(Qt.UserRole, it.get("_key"))
+            self.lst.addItem(li)
         self.lst.blockSignals(False)
 
     def _stash(self) -> None:
         """지금 보고 있던 채널의 편집 내용을 목록에 반영."""
-        if 0 <= self._cur < len(self.items):
-            self.items[self._cur] = {
+        i = self._index_of(self._cur)
+        if i >= 0:
+            self.items[i] = {
                 "name": self.ed_name.text().strip(),
                 "after": self.ed_after.toPlainText(),
                 "miss": self.ed_miss.toPlainText(),
-                "_orig": self.items[self._cur].get("_orig", ""),
+                "_orig": self.items[i].get("_orig", ""),
+                "_key": self._cur,
             }
+
+    def _on_moved(self, *_a) -> None:
+        """끌어 놓았다 — 목록에 보이는 순서대로 채널을 다시 줄 세운다."""
+        self._stash()
+        by = {it.get("_key"): it for it in self.items}
+        order = [self.lst.item(r).data(Qt.UserRole) for r in range(self.lst.count())]
+        self.items = [by[k] for k in order if k in by] + [it for it in self.items if it.get("_key") not in order]
 
     def _on_row(self, row: int) -> None:
         self._stash()
-        self._cur = row
-        if 0 <= row < len(self.items):
-            it = self.items[row]
+        li = self.lst.item(row) if row >= 0 else None
+        self._cur = li.data(Qt.UserRole) if li is not None else -1
+        i = self._index_of(self._cur)
+        if i >= 0:
+            it = self.items[i]
             self.ed_name.setText(it.get("name", ""))
             self.ed_after.setPlainText(it.get("after", ""))
             self.ed_miss.setPlainText(it.get("miss", ""))
@@ -243,12 +277,13 @@ class GreetingEditDialog(QDialog):
             self.ed_miss.clear()
 
     def _name_edited(self, txt: str) -> None:
-        if 0 <= self._cur < self.lst.count():
-            self.lst.item(self._cur).setText(txt.strip() or "(이름 없음)")
+        li = self.lst.currentItem()
+        if li is not None and li.data(Qt.UserRole) == self._cur:
+            li.setText(txt.strip() or "(이름 없음)")
 
     def _add(self) -> None:
         self._stash()
-        self.items.append({"name": "새 채널", "after": "", "miss": ""})
+        self.items.append(self._keyed({"name": "새 채널", "after": "", "miss": ""}))
         self._fill()
         self.lst.setCurrentRow(len(self.items) - 1)
 
@@ -260,7 +295,8 @@ class GreetingEditDialog(QDialog):
                                 f"'{self.items[row].get('name')}' 채널을 지울까요?"
                                 ) != QMessageBox.Yes:
             return
-        self.items.pop(row)
+        self._stash()
+        self.items = [it for it in self.items if it.get("_key") != self.lst.item(row).data(Qt.UserRole)]
         self._cur = -1
         self._fill()
         self.lst.setCurrentRow(min(row, len(self.items) - 1))
@@ -270,7 +306,7 @@ class GreetingEditDialog(QDialog):
                                 "고친 문구를 버리고 기본 문구로 되돌릴까요?"
                                 ) != QMessageBox.Yes:
             return
-        self.items = greetings.defaults()
+        self.items = [self._keyed(it) for it in greetings.defaults()]
         self._cur = -1
         self._fill()
         self.lst.setCurrentRow(0)
@@ -287,7 +323,7 @@ class GreetingEditDialog(QDialog):
         d = cls(items, parent)
         if d.exec() == QDialog.Accepted:
             d._stash()
-            return [it for it in d.items if (it.get("name") or "").strip()]
+            return [{k: v for k, v in it.items() if k != "_key"} for it in d.items if (it.get("name") or "").strip()]
         return None
 
 
@@ -408,6 +444,21 @@ class GreetingTab(QWidget):
         self.lbl_hint = QLabel("버튼을 누르면 문구가 클립보드에 바로 복사됩니다.")
         top.addWidget(self.lbl_hint)
         top.addStretch()
+        # 배치(v1.52) — 한 줄에 카드 1개 / 2개. 이 PC 에 기억한다.
+        self.cols = greetings.load_cols()
+        self.lbl_cols = QLabel("배치:")
+        top.addWidget(self.lbl_cols)
+        self.rb_cols = {}
+        self.cols_group = QButtonGroup(self)
+        for n, label in ((1, "1개씩"), (2, "2개씩")):
+            rb = QRadioButton(label)
+            rb.setToolTip(f"한 줄에 멘트 상자 {n}개씩")
+            self.cols_group.addButton(rb, n)
+            self.rb_cols[n] = rb
+            top.addWidget(rb)
+        self.rb_cols[self.cols].setChecked(True)
+        self.cols_group.idClicked.connect(self._set_cols)
+        top.addSpacing(12)
         self.btn_edit = QPushButton("문구 편집")
         self.btn_edit.clicked.connect(self._edit)
         top.addWidget(self.btn_edit)
@@ -477,11 +528,27 @@ class GreetingTab(QWidget):
             card = _ChannelCard(self._copy, self._copy_card, self._edit_bizcard)
             card.set_channel(ch)
             card.set_card(bool(self.bizcard and self.bizcard.has(card.name)))
-            self.grid.addWidget(card, i // COLS, i % COLS)
+            # 카드가 눌려 납작해지지 않게(1개씩이면 줄이 많아진다) — 모자라면 화면이 스크롤된다
+            card.setMinimumHeight(card.sizeHint().height())
+            self.grid.addWidget(card, i // self.cols, i % self.cols)
             self.cards.append(card)
-        for col in range(COLS):
-            self.grid.setColumnStretch(col, 1)
+        for col in range(max(greetings.COL_CHOICES)):
+            self.grid.setColumnStretch(col, 1 if col < self.cols else 0)
+        # 줄 수가 바뀌면(1개씩 ↔ 2개씩) 스크롤 영역이 안쪽 높이를 다시 재게 한다 — 그냥 두면 창 크기를
+        # 바꾸기 전까지 옛 높이에 카드를 욱여넣어 카드끼리 겹쳤다
+        inner = self.scroll.widget()
+        if inner is not None and inner.layout() is not None:
+            inner.layout().activate()
+            self.scroll.setWidgetResizable(True)
         self.apply_theme()
+
+    def _set_cols(self, n: int) -> None:
+        """[1개씩 · 2개씩] — 카드를 다시 늘어놓고 이 PC 에 기억한다."""
+        if n not in greetings.COL_CHOICES or n == self.cols:
+            return
+        self.cols = n
+        greetings.save_cols(n)
+        self._rebuild()
 
     def _edit(self) -> None:
         got = GreetingEditDialog.run(self.items, self)
