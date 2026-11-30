@@ -240,8 +240,18 @@ opened = []
 w.gauth.is_connected = lambda: True
 
 
+class _Sig:
+    def connect(self, *_a):
+        pass
+
+
 class _Cal:
+    desk_toggled = _Sig()               # [캘린더 위젯 사용](v1.43)
+
     def __init__(self, *a, **k):
+        pass
+
+    def set_desk_on(self, _on):
         pass
 
     def show(self):

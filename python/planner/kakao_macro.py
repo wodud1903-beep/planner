@@ -49,6 +49,7 @@ A1Auto 와 다른 것(앱 안에 들어오며 · 오발송을 막으려고)
   · 발송 기록(customers.tsv) · 발송 로그는 내 구글 계정에도 올려 PC 사이에서 맞춘다(kakao_history — v1.38).
     로그 줄 · customers.tsv 모양은 그대로이고, customers.tsv 는 다 쓴 뒤 바꿔 끼운다.
   · 수정로그는 '도움말 내용 생략' 대신 실제 이력(CHANGE_LOG — 고칠 때마다 맨 위에 더한다).
+  · 발송 간격 기본값은 950 · 800 · 1400(중복 1일) — 지점장이 정한 값(v1.43). 처음 한 번은 jy.ini 보다 이 값이 먼저다.
 """
 
 from __future__ import annotations
@@ -69,9 +70,14 @@ MSG_FOCUS_LOST = "카카오톡 창 이탈 — 오발송 방지"
 MODES = ("텍스트", "이미지", "이미지+텍스트")
 MODE_TEXT, MODE_IMAGE, MODE_IMAGE_TEXT = 0, 1, 2
 
-# 지연(ms) — FormCreate 가 jy.ini 를 못 읽었을 때 쓰던 값 · 환경설정 [기본값] 단추가 넣는 값(서로 다르다 — 그대로)
-DEFAULTS = {"textsleep": 700, "nextsleep": 700, "imagesleep": 1200, "dupdays": 1}
-DEFAULT_BUTTON = {"textsleep": 800, "nextsleep": 800, "imagesleep": 1200}
+# 지연(ms) — 잘못 적은 칸 · 처음 쓰는 PC 의 값 · 환경설정 [기본값] 단추가 넣는 값.
+# v1.43(지점장 2026-11-30: "모든 PC 에 기본 설정을 950 · 800 · 1400 · 1 로") — A1Auto 의 700/700/1200 ·
+# 800/800/1200 에서 바꿨고, 둘을 같은 값으로 맞췄다. 이미 쓰던 PC 도 PRESET 으로 한 번 맞춘다(apply_preset).
+DEFAULTS = {"textsleep": 950, "nextsleep": 800, "imagesleep": 1400, "dupdays": 1}
+DEFAULT_BUTTON = {"textsleep": 950, "nextsleep": 800, "imagesleep": 1400}
+# 모든 PC 를 한 번 이 값으로 — 시각은 이 판을 낸 때(고정). 이보다 나중에 고친 값(이 PC · 계정 어디서든)은 그대로 둔다.
+PRESET = dict(DEFAULTS, notify=1)
+PRESET_AT = "2026-11-30T01:20:00.000000Z"
 # 켜고 끄는 것(v1.41) — 발송 간격과 같은 settings 에 두고 같이 맞춘다(A1Auto 에는 없던 것 · jy.ini 와 상관없다)
 #   skipsame: 같은 문구를 이미 받은 사람은 건너뛰기(지점장이 고른 K4 — 처음엔 꺼 둔다)
 #   notify:   끝나거나 저절로 멈추면 폰으로 알림(K5 — 처음부터 켠다 · 폰 웹에서 알림을 켠 사람만 받는다)
@@ -92,6 +98,9 @@ TITLE_MAX = 100                     # 문구 제목 길이(예전 문구 서버�
 # v1.41 지점장: "업데이트 이력 로그는 현재 너무 긴데, 최대한 간결하게 — OO기능 추가/제거/변경 정도로만."
 # ---------------------------------------------------------------------------
 CHANGE_LOG = (
+    ("2026-11-30", "일정관리기 v1.43.0 · 업무자료검색 v1.15.0", (
+        "발송 간격 기본값을 950 · 800 · 1400 으로 변경",
+    )),
     ("2026-11-29", "일정관리기 v1.41.0 · 업무자료검색 v1.14.0", (
         "같은 문구 한 번만 보내기 추가",
         "끝나거나 멈추면 폰 알림 추가",
@@ -571,6 +580,20 @@ class Prefs:
                 st["dupdays"] = int(dupdays)
             st["at"] = _utc_now()
         self.save_local()
+
+    def apply_preset(self) -> bool:
+        """지점장이 정한 값(PRESET)으로 한 번 맞춘다(v1.43). 바꿨으면 True.
+
+        이 PC 값이 PRESET_AT 보다 옛것일 때만 — 그 뒤에 고친 값은 그대로 둔다. 시각을 PRESET_AT 으로 두어
+        계정과 맞출 때(merge) 더 옛 계정 값은 이 값으로 바뀌고, 그 뒤 다른 PC 에서 고친 값은 계정 것이 이긴다."""
+        with self.lock:
+            st = self.data["settings"]
+            if st.get("at") and st["at"] >= PRESET_AT:
+                return False
+            st.update(PRESET)
+            st["at"] = PRESET_AT
+        self.save_local()
+        return True
 
     def seed_from_ini(self, path: str = OLD_INI) -> bool:
         """한 번도 정한 적 없으면 C:\\jy.ini 값으로 시작한다(있을 때만). 바꿨으면 True.

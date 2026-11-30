@@ -355,6 +355,8 @@ class AppSettings:
     cust_view: str = "list"
     # 만기 재계약 목록 — 몇 달 앞까지 볼지
     renew_months: int = 4
+    # 고객관리 목록 글자 크기(pt) — [재계약] 오른쪽 [가−] [가+] (v1.43)
+    cust_font: int = 10
     # 월 마감 리포트(v1.26) — 매달 지난달 것을 시트 '월마감' 탭에 저절로 · 마지막으로 적은 달
     monthly_on: bool = True
     monthly_last: str = ""
@@ -420,6 +422,7 @@ class AppSettings:
             # 동기화로 받으면 자동 규칙을 '끔' 으로 보고 더 만들지 않게 한 칸만 남긴다.
             "autoOn": False,
             "renewMonths": int(self.renew_months or 4),
+            "custFont": int(self.cust_font or 10),
             "monthlyOn": bool(self.monthly_on),
             "monthlyLast": self.monthly_last or "",
             "kbFavs": [str(x) for x in (self.kb_favs or []) if str(x).strip()],
@@ -507,8 +510,12 @@ class AppSettings:
         s.cust_view = cv if cv in ("board", "renew") else "list"
         try:
             s.renew_months = max(1, min(24, int(o.get("renewMonths", 4) or 4)))
-        except (TypeError, ValueError):
+        except Exception:
             s.renew_months = 4
+        try:
+            s.cust_font = max(8, min(16, int(o.get("custFont", 10) or 10)))
+        except (TypeError, ValueError):
+            s.cust_font = 10
         s.monthly_on = bool(o.get("monthlyOn", True))
         s.monthly_last = str(o.get("monthlyLast") or "")
         favs = o.get("kbFavs")

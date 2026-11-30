@@ -784,6 +784,153 @@ def delete_event(auth: GoogleAuth, calendar_id: str, event_id: str) -> None:
 
 
 # ---------------------------------------------------------------------------
+# 바탕화면 캘린더(v1.42) — 내 모든 캘린더 · 색 · 기간 · 반복 · 위치 · 참석자 · 알림
+# ---------------------------------------------------------------------------
+def fetch_calendars_full(auth: GoogleAuth) -> list[dict]:
+    """내 캘린더 목록 전부 — [{id, name, primary, selected, color, access}] (기본 캘린더 먼저).
+
+    access: owner · writer · reader · freeBusyReader — 일정을 넣을 수 있는 것은 앞의 둘.
+    fetch_calendar_list 는 기존 창들이 쓰는 모양 그대로 두고 따로 만든다.
+    """
+    r = _http().get(config.CALENDAR_LIST_URL, headers=auth._headers(), timeout=20,
+                     params={"fields": "items(id,summary,summaryOverride,primary,selected,"
+                                       "backgroundColor,accessRole)"})
+    if r.status_code != 200:
+        raise GoogleError(f"캘린더 목록 조회 실패 (HTTP {r.status_code})")
+    out = []
+    for c in r.json().get("items", []):
+        if not c.get("id"):
+            continue
+        out.append({
+            "id": c["id"],
+            "name": c.get("summaryOverride") or c.get("summary") or c["id"],
+            "primary": bool(c.get("primary")),
+            "selected": bool(c.get("selected", False)) or bool(c.get("primary")),
+            "color": c.get("backgroundColor") or "",
+            "access": c.get("accessRole", "reader"),
+        })
+    out.sort(key=lambda x: (not x["primary"], x["name"]))
+    return out
+
+
+def event_from_json(cal_id: str, it: dict) -> Optional[dict]:
+    """일정 하나(API 모양) → 바탕화면 캘린더가 쓰는 dict. 읽을 수 없으면 None."""
+    st, en = it.get("start", {}) or {}, it.get("end", {}) or {}
+    sdt, has_time = _parse_rfc3339(st.get("dateTime") or st.get("date") or "")
+    if sdt is None:
+        return None
+    edt, _t = _parse_rfc3339(en.get("dateTime") or en.get("date") or "")
+    if edt is None or edt < sdt:
+        edt = sdt + (timedelta(hours=1) if has_time else timedelta(days=1))
+    rem = it.get("reminders") or {}
+    return {
+        "cal_id": cal_id,
+        "id": it.get("id", ""),
+        "recurring_id": it.get("recurringEventId", ""),
+        "summary": it.get("summary") or "(제목 없음)",
+        "start": sdt,
+        "end": edt,                       # 종일이면 다음 날 0시(끝 날짜 + 1) — API 모양 그대로
+        "all_day": not has_time,
+        "color_id": str(it.get("colorId") or ""),
+        "location": it.get("location", "") or "",
+        "description": it.get("description", "") or "",
+        "transparent": it.get("transparency") == "transparent",
+        "visibility": it.get("visibility", "default") or "default",
+        "attendees": [a.get("email", "") for a in (it.get("attendees") or [])
+                      if a.get("email") and not a.get("self")],
+        "rem_default": bool(rem.get("useDefault", True)),
+        "reminders": [int(o.get("minutes", 0)) for o in (rem.get("overrides") or [])
+                      if o.get("method", "popup") == "popup"],
+        "recurrence": list(it.get("recurrence") or []),
+        "link": it.get("htmlLink", "") or "",
+    }
+
+
+_EVENT_FIELDS = ("items(id,recurringEventId,summary,start,end,colorId,location,description,"
+                 "transparency,visibility,attendees(email,self),reminders,htmlLink),nextPageToken")
+
+
+def fetch_range_events(auth: GoogleAuth, cal_ids: list, start: date, end: date,
+                       query: str = "") -> list[dict]:
+    """[start, end) 사이 일정 — 여러 캘린더를 함께(반복 일정은 하나하나 펼쳐서).
+
+    query 를 주면 그 글자가 든 일정만(구글 검색 — 제목 · 설명 · 위치 · 참석자).
+    한 캘린더라도 못 읽으면 PartialResult(받은 만큼, 안내).
+    """
+    token = auth.valid_token()
+    headers = {"Authorization": "Bearer " + token}
+    tmin = datetime(start.year, start.month, start.day).astimezone().isoformat()
+    tmax = datetime(end.year, end.month, end.day).astimezone().isoformat()
+    failed: list[str] = []
+
+    def fetch_one(cal_id: str) -> list[dict]:
+        url = config.CALENDAR_EVENTS_URL.format(cal_id=urllib.parse.quote(cal_id))
+        params = {"timeMin": tmin, "timeMax": tmax, "singleEvents": "true",
+                  "orderBy": "startTime", "maxResults": 250, "fields": _EVENT_FIELDS}
+        if query:
+            params["q"] = query
+        out: list[dict] = []
+        for _page in range(8):                 # 한 캘린더 2000건까지
+            try:
+                er = _http().get(url, headers=headers, params=params, timeout=20)
+            except Exception:
+                failed.append(cal_id)
+                return out
+            if er.status_code != 200:
+                failed.append(cal_id)
+                return out
+            j = er.json() or {}
+            for it in j.get("items", []):
+                ev = event_from_json(cal_id, it)
+                if ev is not None:
+                    out.append(ev)
+            tok = j.get("nextPageToken")
+            if not tok:
+                break
+            params["pageToken"] = tok
+        return out
+
+    events: list[dict] = []
+    ids = [c for c in cal_ids if c]
+    if ids:
+        with ThreadPoolExecutor(max_workers=min(8, len(ids))) as ex:
+            for res in ex.map(fetch_one, ids):
+                events.extend(res)
+    events.sort(key=lambda e: (e["start"], not e["all_day"]))
+    if failed:
+        raise PartialResult(events, f"캘린더 {len(failed)}개를 불러오지 못했습니다.")
+    return events
+
+
+def save_event(auth: GoogleAuth, calendar_id: str, body: dict,
+               event_id: str = "", notify: bool = False) -> dict:
+    """일정 넣기(event_id 없음) · 고치기(있음 — 보낸 칸만 바뀐다). 저장된 일정(API 모양)을 돌려준다.
+
+    notify — 참석자에게 초대·변경 메일을 보낸다(참석자를 넣었을 때만 True 로 부른다).
+    """
+    headers = auth._headers()
+    headers["Content-Type"] = "application/json"
+    cid = urllib.parse.quote(calendar_id or "primary")
+    url = config.CALENDAR_EVENTS_URL.format(cal_id=cid)
+    params = {"sendUpdates": "all" if notify else "none"}
+    if event_id:
+        r = _http().patch(url + "/" + urllib.parse.quote(event_id), headers=headers,
+                          params=params, json=body, timeout=20)
+    else:
+        r = _http().post(url, headers=headers, params=params, json=body, timeout=20)
+    if r.status_code not in (200, 201):
+        if r.status_code == 403:
+            raise GoogleError("이 캘린더에는 일정을 쓸 권한이 없습니다 (HTTP 403).")
+        if r.status_code == 404:
+            raise GoogleError("일정을 찾을 수 없습니다. 새로고침 뒤 다시 해 주세요.")
+        raise GoogleError(f"일정 저장 실패 (HTTP {r.status_code})")
+    try:
+        return r.json() or {}
+    except Exception:
+        return {}
+
+
+# ---------------------------------------------------------------------------
 # Drive appDataFolder (다중 PC 동기화용 앱 전용 저장공간)
 # ---------------------------------------------------------------------------
 def drive_can_edit(auth: GoogleAuth, file_id: str):

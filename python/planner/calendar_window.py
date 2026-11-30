@@ -283,6 +283,8 @@ class CalendarWindow(QWidget):
     sig_added = Signal(object, object, str)  # (임시기록, 실제 CalEvent|None, error)
     sig_changed = Signal(str, str)           # (error, 성공 메시지) — 수정/삭제 결과
 
+    desk_toggled = Signal(bool)          # [캘린더 위젯 사용] (v1.43)
+
     def __init__(self, auth: google_client.GoogleAuth, parent=None):
         super().__init__(parent)
         self.auth = auth
@@ -324,10 +326,20 @@ class CalendarWindow(QWidget):
         self.lbl_hint = QLabel("날짜를 더블클릭하면 일정 추가 · "
                                "오른쪽 목록에서 마우스 오른쪽 버튼으로 수정·삭제")
         self.lbl_hint.setStyleSheet(self._hint_css())
+        # [캘린더 위젯 사용] 이 더해져(v1.43) 줄이 길어졌다 — 좁은 화면에선 안내 글이 줄을 바꿔 창이 화면을 넘지 않게
+        self.lbl_hint.setWordWrap(True)
+        self.lbl_hint.setMinimumWidth(80)
         self.btn_refresh = QPushButton("새로고침")
         # '불러오는 중…' 으로 글자가 길어져도 잘리지 않게 폭을 미리 잡아 둔다
         self.btn_refresh.setMinimumWidth(110)
         self.btn_refresh.clicked.connect(self.reload)
+        # 바탕화면 캘린더(v1.43 — 지점장: "브라우저에서 열기 왼쪽에 캘린더 위젯 사용 버튼") — 켜면 PC 를 켤 때
+        # 일정관리기와 함께 바탕화면에 뜬다. 모니터 · 테마는 위젯의 ⚙ 설정에서.
+        self.btn_desk = QPushButton("캘린더 위젯 사용")
+        self.btn_desk.setCheckable(True)
+        self.btn_desk.setToolTip("바탕화면에 달력 위젯을 띄웁니다 — 켜 두면 PC 를 켤 때 함께 뜹니다.\n"
+                                 "모니터 · 테마 · 보일 캘린더는 위젯의 ⚙ 설정에서 고릅니다.")
+        self.btn_desk.toggled.connect(self._desk_btn)
         self.btn_web = QPushButton("브라우저에서 열기")
         self.btn_web.clicked.connect(lambda: webbrowser.open("https://calendar.google.com/"))
         self.btn_close = QPushButton("닫기")
@@ -336,6 +348,7 @@ class CalendarWindow(QWidget):
         top.addSpacing(10)
         top.addWidget(self.lbl_hint)
         top.addStretch()
+        top.addWidget(self.btn_desk)
         top.addWidget(self.btn_web)
         top.addWidget(self.btn_close)
         v.addLayout(top)
@@ -392,6 +405,17 @@ class CalendarWindow(QWidget):
 
     # ---- 제 크기로 열기 ----
     DEFAULT_W, DEFAULT_H = 1440, 920   # 달력 1100 + 오른쪽 일정 열 340
+
+    def _desk_btn(self, on: bool):
+        self.btn_desk.setText("캘린더 위젯 사용 중 ✓" if on else "캘린더 위젯 사용")
+        self.desk_toggled.emit(on)
+
+    def set_desk_on(self, on: bool):
+        """앱이 위젯 상태를 알려 줄 때(트레이에서 껐을 때 등) — 신호는 다시 보내지 않는다."""
+        self.btn_desk.blockSignals(True)
+        self.btn_desk.setChecked(on)
+        self.btn_desk.setText("캘린더 위젯 사용 중 ✓" if on else "캘린더 위젯 사용")
+        self.btn_desk.blockSignals(False)
 
     def _open_own_size(self):
         """메인 창 크기와 상관없이 제 크기로, 화면 가운데에 뜬다.

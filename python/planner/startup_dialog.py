@@ -29,7 +29,7 @@ class StartupDialog(QDialog):
     """오늘 브리핑(왼쪽) + 주간 요약(오른쪽)."""
 
     def __init__(self, brief_html: str, brief_text: str,
-                 rows: list | None, today: date, parent=None):
+                 rows: list | None, today: date, parent=None, on_news=None):
         super().__init__(parent)
         self.setWindowTitle(f"{config.APP_NAME} · 오늘 시작")
         self._brief_text = brief_text or ""
@@ -82,6 +82,14 @@ class StartupDialog(QDialog):
         self.lbl_status = QLabel("")
         self.lbl_status.setStyleSheet(f"color:{theme.c('subtext')};")
         row.addWidget(self.lbl_status, 1)
+        # [확인] 바로 왼쪽 — 하루를 열 때 뉴스까지 한 번에(v1.42 지점장 요청).
+        # 뉴스 문서를 못 여는 PC(직원)에서는 대시보드 단추처럼 감춘다(on_news=None).
+        self.btn_news = QPushButton("오늘의 뉴스 보기")
+        self.btn_news.setToolTip("오늘의 뉴스 창을 이 화면 위에 엽니다")
+        self._on_news = on_news
+        self.btn_news.clicked.connect(self._open_news)
+        self.btn_news.setVisible(on_news is not None)
+        row.addWidget(self.btn_news)
         btn_ok = QPushButton("확인")
         btn_ok.setDefault(True)
         btn_ok.clicked.connect(self.accept)
@@ -109,6 +117,10 @@ class StartupDialog(QDialog):
         v.addWidget(txt, 1)
         self.split.addWidget(box)
         return txt
+
+    def _open_news(self):
+        if self._on_news is not None:
+            self._on_news(self)
 
     # ---- 주 이동 ----
     def _base(self) -> date:
@@ -169,7 +181,7 @@ class StartupDialog(QDialog):
 
     @classmethod
     def show_for(cls, brief_html: str, brief_text: str, rows, today: date,
-                 parent=None):
-        d = cls(brief_html, brief_text, rows, today, parent)
+                 parent=None, on_news=None):
+        d = cls(brief_html, brief_text, rows, today, parent, on_news)
         d.exec()
         return d
