@@ -36,6 +36,7 @@ NETWORK_ERRORS = {
     "no_room": "없어진 방입니다.",
     "not_yours": "내 방이 아닙니다.",
     "not_done": "판이 끝나야 한 판 더 할 수 있습니다.",
+    "members": "회원 목록을 받지 못했습니다 — [새로고침] 을 눌러 다시 받아 주세요.",
 }
 
 
@@ -330,6 +331,26 @@ def looks_email(e: str) -> bool:
     return bool(user) and "." in dom and not dom.startswith(".") and not dom.endswith(".")
 
 
+def member_emails(auth, get=None) -> list:
+    """초대 고르기 — 일정관리기를 쓰는 회원 이메일(나 · 제한된 계정 빼고, v1.50). 못 받으면 OmokError("members")."""
+    from . import members
+    try:
+        if get is None:
+            from . import net
+            get = net.http().get
+        r = get(members.URL, params={"emails": "1"}, headers=dict(auth._headers()), timeout=20)
+        if getattr(r, "status_code", 0) != 200:
+            raise ValueError(r.status_code)
+        out = []
+        for e in (r.json() or {}).get("emails") or []:
+            e = str(e or "").strip().lower()
+            if e and e not in out:
+                out.append(e)
+        return out
+    except Exception:
+        raise OmokError("members")
+
+
 # ---------------------------------------------------------------------------
 # 날짜 글자 세 번 누르기(숨은 메뉴)
 # ---------------------------------------------------------------------------
@@ -383,6 +404,7 @@ class Hub(QObject):
     failed(이름표, 오류 글, 코드)
     presence(방 id)          — 상대가 '접속 중' 신호를 보냈다
     created(방)              — 내가 만든 방(창이 그 방을 고른다)
+    members_ready(오류 글)   — 초대 고르기용 회원 목록을 받았다(빈 글이면 성공)
     """
 
     ready = Signal()
@@ -394,6 +416,7 @@ class Hub(QObject):
     presence = Signal(str)
     link_state = Signal(bool)
     created = Signal(object)
+    members_ready = Signal(str)              # 회원 목록을 받았다(오류면 그 글)
     ONLINE_SEC = 25
 
     def __init__(self, auth, parent=None, link=None, caller=None, clock=None):
@@ -402,7 +425,9 @@ class Hub(QObject):
         self.me = ""
         self.inbox = ""
         self.rooms: dict = {}
-        self.members: list = []                # 관리자일 때 회원 이메일(초대 고르기)
+        self.members: list = []                # 일정관리기 회원 이메일(초대 고르기, v1.50 — 누구나)
+        self._members_busy = False
+        self.member_fetch = member_emails      # 검사가 바꿔 끼운다
         self.prefs = load_prefs()
         self._seen: dict = {}                  # 방 id → 상대 신호를 받은 때
         self._clock = clock or time.monotonic
@@ -449,6 +474,29 @@ class Hub(QObject):
             return {"playing": 2, "waiting": 3, "done": 4}.get(st, 5)
         rows = sorted(self.rooms.values(), key=lambda r: str(r.get("updated_at") or ""), reverse=True)
         return sorted(rows, key=rank)
+
+    def load_members(self, force: bool = False):
+        """회원 이메일을 뒤에서 받는다 → members_ready."""
+        if self._members_busy or (self.members and not force):
+            return
+        self._members_busy = True
+
+        def work():
+            err = ""
+            try:
+                self.members = list(self.member_fetch(self.auth))
+            except OmokError as e:
+                err = str(e)
+            except Exception:
+                err = error_text("members")
+            self._members_busy = False
+            self.members_ready.emit(err)
+        threading.Thread(target=work, daemon=True).start()
+
+    def invites(self) -> list:
+        """나를 초대해 둔(아직 아무도 안 들어온) 방."""
+        return [r for r in self.sorted_rooms()
+                if r.get("status") == "waiting" and self.me in (r.get("invited") or [])]
 
     def candidates(self) -> list:
         out = []
@@ -532,6 +580,7 @@ class Hub(QObject):
                 self.link.join(self.inbox)
             self.rooms_changed.emit()
             self.ready.emit()
+            self.load_members()
             return
         if isinstance(res.get("room"), dict):
             self.apply(res["room"], quiet=True)

@@ -365,12 +365,158 @@ ok("오른쪽 단추는 세지 않는다", tc._hits == [])
 mw = (SRC / "main_window.py").read_text(encoding="utf-8")
 ok("앱 — 오른쪽 위 날짜에 연결", "omok.TripleClick(self.lbl_today, self.open_omok)" in mw)
 ok("앱 — 로그인해야 연다 · 처음 열면 '봤음'", "구글 로그인을 한 뒤에 열 수 있습니다." in mw and "hub.mark_seen()" in mw)
-ok("앱 — 계정이 정해지면(한 번 열어 본 PC) 초대함을 듣는다 · 로그아웃이면 끊는다",
-   "self._omok_account(email)" in mw and 'self._omok_account("")' in mw and 'load_prefs().get("seen")' in mw)
-ok("앱 — 초대 · 내 차례를 트레이로", "hub.invited.connect" in mw and "hub.my_turn.connect" in mw)
+ok("앱 — 계정이 정해지면(로그인한 PC 모두) 초대함을 듣는다 · 로그아웃이면 끊는다",
+   "self._omok_account(email)" in mw and 'self._omok_account("")' in mw and 'load_prefs().get("seen")' not in mw)
+ok("앱 — 초대는 맨 위 알림 창 · 내 차례는 트레이로", "hub.invited.connect(self._omok_popup)" in mw
+   and "hub.ready.connect(self._omok_pending_popups)" in mw and "hub.my_turn.connect" in mw)
 ok("앱 — 끌 때 연결을 닫는다", "self._omok_hub.stop()" in mw)
 spec = (_ROOT / "python" / "planner.spec").read_text(encoding="utf-8")
 ok("exe 에 웹소켓 · 네트워크(TLS) 부품", "'PySide6.QtWebSockets'" in spec and "'PySide6.QtNetwork'" in spec)
+
+print("\n[8] v1.50 — 회원 드롭다운으로 초대")
+gets = []
+
+
+class GA:
+    def _headers(self):
+        return {"Authorization": "Bearer t"}
+
+
+def get_ok(url, params=None, headers=None, timeout=0):
+    gets.append((url, params, headers))
+    return Resp(200, {"emails": ["Kim@Example.com", "lee@example.com", "kim@example.com"]})
+
+
+ok("회원 이메일 받기 — ?emails=1 · 소문자 · 겹침 없이", omok.member_emails(GA(), get=get_ok)
+   == ["kim@example.com", "lee@example.com"] and gets[0][1] == {"emails": "1"}
+   and gets[0][0].endswith("/api/members") and gets[0][2]["Authorization"] == "Bearer t")
+try:
+    omok.member_emails(GA(), get=lambda *a, **k: Resp(403, {"error": "blocked"}))
+    ok("못 받으면 OmokError", False)
+except omok.OmokError as e:
+    ok("못 받으면 OmokError(members · 한국말)", e.code == "members" and "회원 목록" in str(e))
+from planner.omok_window import InviteDialog, InvitePopup  # noqa: E402
+import time as _t  # noqa: E402
+fc2, fl2 = FakeCaller(), FakeLink()
+hub2 = omok.Hub(Auth(), link=fl2, caller=fc2)
+hub2.me = A
+calls = []
+hub2.member_fetch = lambda auth: calls.append(1) or [C, B, A]
+got_ready = []
+hub2.members_ready.connect(got_ready.append)
+fc2.done.emit("hello", {"email": A, "inbox": "omok-inbox-a2", "rooms": []}, "")
+t0 = _t.time()
+while not got_ready and _t.time() - t0 < 5:
+    app.processEvents()
+ok("인사가 끝나면 회원 목록을 받는다(누구나)", got_ready == [""] and hub2.members == [C, B, A] and calls == [1])
+hub2.prefs["recent"] = [B]
+dlg = InviteDialog(hub2)
+items = [dlg.cmb.itemData(i) for i in range(dlg.cmb.count())]
+ok("드롭다운 — 최근 상대 먼저 · 회원 전체 · 나는 빼고", items == [B, C], items)
+ok("직접 치는 칸이 아니라 고르는 칸(목록에 없는 값은 못 넣는다)", not dlg.cmb.isEditable()
+   or getattr(dlg.cmb, "_combo_search", None) is not None)
+dlg.cmb.setCurrentIndex(1)
+dlg._ok()
+ok("고른 한 사람을 초대", dlg.emails == [C] and dlg.result() == 1)
+hub3 = omok.Hub(Auth(), link=FakeLink(), caller=FakeCaller())
+hub3.me = A
+hub3.prefs["recent"] = []                    # 앞 검사가 적어 둔 최근 상대를 비운다
+hub3.member_fetch = lambda auth: (_ for _ in ()).throw(omok.OmokError("members"))
+ready3 = []
+hub3.members_ready.connect(ready3.append)
+dlg3 = InviteDialog(hub3)
+ok("목록을 받는 동안 — '불러오는 중' · 초대 단추 꺼짐", dlg3.cmb.itemText(0) == InviteDialog.LOADING
+   and not dlg3.btn_ok.isEnabled())
+t0 = _t.time()
+while not ready3 and _t.time() - t0 < 5:
+    app.processEvents()
+ok("못 받으면 까닭을 보여 준다", "회원 목록" in dlg3.lbl_err.text() and not dlg3.btn_ok.isEnabled(), (ready3, dlg3.lbl_err.text(), dlg3.btn_ok.isEnabled()))
+
+print("\n[9] v1.50 — 초대 알림 창(화면 맨 위 · 다른 창보다 위)")
+inv_room = {"id": "p1", "host": B, "invited": [A], "status": "waiting", "topic": "omok-room-p1"}
+pop = InvitePopup(inv_room)
+fl_ = pop.windowFlags()
+ok("맨 위에 · 테두리 없이 · 작업 표시줄에 안 뜨게", bool(fl_ & Qt.WindowStaysOnTopHint)
+   and bool(fl_ & Qt.FramelessWindowHint) and (fl_ & Qt.Tool) == Qt.Tool)
+ok("포커스를 빼앗지 않는다 · 닫으면 지운다", pop.testAttribute(Qt.WA_ShowWithoutActivating)
+   and pop.testAttribute(Qt.WA_DeleteOnClose))
+ok("누가 불렀는지 · 참여 / 거절 / 나중에", B in pop.lbl.text() and pop.btn_accept.text() == "참여"
+   and pop.btn_decline.text() == "거절" and pop.btn_later.text() == "나중에")
+scr = app.primaryScreen().availableGeometry()
+ok("화면 맨 위 가운데", abs(pop.x() + pop.W // 2 - (scr.x() + scr.width() // 2)) <= 1
+   and pop.y() == scr.y() + InvitePopup.TOP)
+pop2 = InvitePopup(dict(inv_room, id="p2"), slot=1)
+ok("여러 개면 아래로 쌓는다", pop2.y() > pop.y() + pop.height() - 1)
+ans = []
+pop.answered.connect(lambda rid, a: ans.append((rid, a)))
+pop.show()
+pop.btn_accept.click()
+ok("[참여] → answered(방, accept) · 창 닫힘", ans == [("p1", "accept")] and not pop.isVisible())
+pop2.close()
+
+from planner.main_window import MainWindow  # noqa: E402
+
+
+class FakeMW:
+    _omok_popup = MainWindow._omok_popup
+    _omok_pop_gone = MainWindow._omok_pop_gone
+    _omok_pending_popups = MainWindow._omok_pending_popups
+    _omok_prune_popups = MainWindow._omok_prune_popups
+    _omok_answer = MainWindow._omok_answer
+    _omok_close_popups = MainWindow._omok_close_popups
+
+    def __init__(self, hub):
+        self._omok_hub = hub
+        self._omok_win = None
+        self.opened = 0
+
+    def open_omok(self):
+        self.opened += 1
+
+
+fc4, fl4 = FakeCaller(), FakeLink()
+hub4 = omok.Hub(Auth(), link=fl4, caller=fc4)
+hub4.member_fetch = lambda auth: []
+fm = FakeMW(hub4)
+hub4.invited.connect(fm._omok_popup)
+hub4.ready.connect(fm._omok_pending_popups)
+hub4.rooms_changed.connect(fm._omok_prune_popups)
+pend = dict(inv_room, updated_at="2026-11-30T01:00:00Z")
+fc4.done.emit("hello", {"email": A, "inbox": "omok-inbox-a4", "rooms": [pend]}, "")
+ok("켤 때 이미 와 있던 초대도 띄운다", list(fm._omok_pops) == ["p1"] and fm._omok_pops["p1"].isVisible())
+fc4.done.emit("hello", {"email": A, "inbox": "omok-inbox-a4", "rooms": [pend]}, "")
+ok("다시 붙어도 같은 초대 창을 또 띄우지 않는다", len(fm._omok_pops) == 1)
+new_p = dict(inv_room, id="p3", host=C, topic="omok-room-p3", updated_at="2026-11-30T02:00:00Z")
+fl4.message.emit("omok-inbox-a4", "room", new_p)
+ok("실시간 초대 → 바로 알림 창(두 번째는 아래에)", set(fm._omok_pops) == {"p1", "p3"}
+   and fm._omok_pops["p3"].y() > fm._omok_pops["p1"].y())
+fl4.message.emit("omok-inbox-a4", "room", dict(new_p, guest=B, invited=[], status="playing",
+                                              updated_at="2026-11-30T02:00:05Z"))
+app.processEvents()
+ok("다른 사람이 먼저 들어가면 알림 창도 닫힌다", not fm._omok_pops["p3"].isVisible() if "p3" in fm._omok_pops
+   else True)
+from PySide6.QtCore import QCoreApplication, QEvent  # noqa: E402
+QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+app.processEvents()
+ok("…닫힌 창은 목록에서 빠지고 남은 창이 제자리로", list(fm._omok_pops) == ["p1"]
+   and fm._omok_pops["p1"].y() == scr.y() + InvitePopup.TOP)
+fc4.calls.clear()
+fm._omok_pops["p1"].btn_accept.click()
+ok("[참여] → 오목 창을 열고 들어간다", fm.opened == 1 and fc4.calls == [("act:accept", "accept", {"room": "p1"})])
+fl4.message.emit("omok-inbox-a4", "room", dict(inv_room, id="p4", host=C, topic="omok-room-p4",
+                                              updated_at="2026-11-30T03:00:00Z"))
+fc4.calls.clear()
+fm._omok_pops["p4"].btn_decline.click()
+ok("[거절] → 서버에 알리고 목록에서 뺀다", fc4.calls == [("act:decline", "decline", {"room": "p4"})]
+   and "p4" not in hub4.rooms)
+fl4.message.emit("omok-inbox-a4", "room", dict(inv_room, id="p5", host=C, topic="omok-room-p5",
+                                              updated_at="2026-11-30T04:00:00Z"))
+fm._omok_pops["p5"].btn_later.click()
+QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+fc4.done.emit("hello", {"email": A, "inbox": "omok-inbox-a4",
+                        "rooms": [dict(inv_room, id="p5", host=C, topic="omok-room-p5",
+                                       updated_at="2026-11-30T04:00:00Z")]}, "")
+ok("[나중에] → 이번 실행 동안 다시 안 띄운다(목록에는 남는다)", "p5" not in fm._omok_pops and "p5" in hub4.rooms)
 
 print("\n[7] 서버 · 지킬 것")
 fn = (_ROOT / "supabase/functions/omok/index.ts").read_text(encoding="utf-8")

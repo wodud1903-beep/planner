@@ -12,12 +12,12 @@ from __future__ import annotations
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import (
-    QCompleter, QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QLineEdit, QListWidget,
+    QComboBox, QDialog, QDialogButtonBox, QFrame, QHBoxLayout, QLabel, QListWidget,
     QListWidgetItem, QMessageBox, QPushButton, QSizePolicy, QSplitter, QVBoxLayout, QWidget,
 )
 
 from . import desk_palette as pal
-from . import omok
+from . import omok, searchcombo, theme
 
 STARS = ((3, 3), (3, 11), (11, 3), (11, 11), (7, 7))
 
@@ -146,44 +146,149 @@ class Board(QWidget):
 
 
 class InviteDialog(QDialog):
-    """초대할 이메일 — 여러 명은 쉼표. 최근 상대 · (관리자면) 회원 목록에서 자동 완성."""
+    """초대할 회원 고르기 — 일정관리기 회원 전체 드롭다운(v1.50). 최근 상대가 위에, 글자를 치면 걸러진다."""
 
-    def __init__(self, candidates, title="오목 — 새 방 만들기", parent=None):
+    LOADING = "회원 목록을 불러오는 중…"
+
+    def __init__(self, hub, title="오목 — 새 방 만들기", parent=None):
         super().__init__(parent)
+        self.hub = hub
         self.setWindowTitle(title)
         v = QVBoxLayout(self)
-        v.addWidget(QLabel("초대할 가입자의 구글 이메일 (여러 명은 쉼표로)"))
-        self.ed = QLineEdit()
-        self.ed.setPlaceholderText("예: name@gmail.com")
-        self.ed.setMinimumWidth(360)
-        if candidates:
-            comp = QCompleter(list(candidates), self)
-            comp.setCaseSensitivity(Qt.CaseInsensitive)
-            comp.setFilterMode(Qt.MatchContains)
-            self.ed.setCompleter(comp)
-        v.addWidget(self.ed)
-        hint = QLabel("초대받은 사람도 날짜를 세 번 눌러 오목을 열면 초대가 보입니다.")
+        v.addWidget(QLabel("초대할 회원"))
+        row = QHBoxLayout()
+        self.cmb = QComboBox()
+        self.cmb.setMinimumWidth(340)
+        searchcombo.install(self.cmb)
+        row.addWidget(self.cmb, 1)
+        self.btn_reload = QPushButton("새로고침")
+        self.btn_reload.setToolTip("회원 목록을 서버에서 다시 받습니다")
+        self.btn_reload.clicked.connect(lambda: self._load(force=True))
+        row.addWidget(self.btn_reload)
+        v.addLayout(row)
+        hint = QLabel("일정관리기에 로그인한 적 있는 회원만 보입니다. 고른 사람 화면 맨 위에 참여 여부를 묻는 창이 뜹니다.")
         hint.setObjectName("hint")
         hint.setWordWrap(True)
         v.addWidget(hint)
         self.lbl_err = QLabel("")
+        self.lbl_err.setWordWrap(True)
         v.addWidget(self.lbl_err)
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        bb.button(QDialogButtonBox.Ok).setText("초대")
+        self.btn_ok = bb.button(QDialogButtonBox.Ok)
+        self.btn_ok.setText("초대")
         bb.button(QDialogButtonBox.Cancel).setText("취소")
         bb.accepted.connect(self._ok)
         bb.rejected.connect(self.reject)
         v.addWidget(bb)
         self.emails: list = []
+        hub.members_ready.connect(self._on_members)
+        self._fill()
+        if not hub.members:
+            self._load()
+
+    def _load(self, force: bool = False):
+        self.lbl_err.setText("")
+        self.cmb.clear()
+        self.cmb.addItem(self.LOADING, "")
+        self.cmb.setEnabled(False)
+        self.btn_ok.setEnabled(False)
+        self.hub.load_members(force=force)
+
+    def _on_members(self, err: str):
+        if err:
+            self.lbl_err.setText("⚠ " + err)
+        self._fill()
+
+    def _fill(self):
+        keep = self.cmb.currentData()
+        people = self.hub.candidates()
+        self.cmb.blockSignals(True)
+        self.cmb.clear()
+        for e in people:
+            self.cmb.addItem(e, e)
+        if not people:
+            self.cmb.addItem(self.LOADING if self.hub._members_busy else "초대할 수 있는 회원이 없습니다", "")
+        i = self.cmb.findData(keep) if keep else -1
+        self.cmb.setCurrentIndex(i if i >= 0 else 0)
+        self.cmb.blockSignals(False)
+        self.cmb.setEnabled(bool(people))
+        self.btn_ok.setEnabled(bool(people))
 
     def _ok(self):
-        es = omok.split_emails(self.ed.text())
-        bad = [e for e in es if not omok.looks_email(e)]
-        if bad:
-            self.lbl_err.setText("이메일을 확인해 주세요: " + ", ".join(bad))
+        e = str(self.cmb.currentData() or "")
+        if not omok.looks_email(e):
+            self.lbl_err.setText("초대할 회원을 골라 주세요.")
             return
-        self.emails = es[:10]
+        self.emails = [e]
         self.accept()
+
+
+class InvitePopup(QWidget):
+    """초대 알림(v1.50) — 화면 맨 위 가운데, 다른 프로그램보다 위에. 앱 창이 숨어 있어도(트레이) 뜬다.
+
+    answered(방 id, "accept" | "decline" | "later"). 포커스를 빼앗지 않는다(치던 글이 끊기지 않게).
+    """
+
+    answered = Signal(str, str)
+    W = 400
+    GAP = 10
+    TOP = 18
+
+    def __init__(self, room: dict, slot: int = 0):
+        super().__init__(None, Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
+        self.setAttribute(Qt.WA_ShowWithoutActivating, True)
+        self.setAttribute(Qt.WA_DeleteOnClose, True)
+        self.setObjectName("omokpopwin")
+        self.room_id = room.get("id") or ""
+        self.host = room.get("host") or ""
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        box = QFrame()
+        box.setObjectName("omokpop")
+        box.setStyleSheet(
+            f"QFrame#omokpop {{ background: {theme.c('panel_bg')}; border: 2px solid {theme.c('accent')};"
+            f" border-radius: 12px; }}"
+            f" QFrame#omokpop QLabel {{ background: transparent; border: none; color: {theme.c('text')}; }}")
+        outer.addWidget(box)
+        v = QVBoxLayout(box)
+        v.setContentsMargins(18, 14, 18, 14)
+        v.setSpacing(8)
+        t = QLabel("● ○  오목 초대")
+        f = QFont(t.font())
+        f.setBold(True)
+        f.setPointSize(f.pointSize() + 2)
+        t.setFont(f)
+        v.addWidget(t)
+        self.lbl = QLabel(f"<b>{self.host}</b> 님이 오목 한 판 하자고 합니다.<br>참여하시겠어요?")
+        self.lbl.setWordWrap(True)
+        v.addWidget(self.lbl)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        self.btn_later = QPushButton("나중에")
+        self.btn_decline = QPushButton("거절")
+        self.btn_accept = QPushButton("참여")
+        self.btn_accept.setObjectName("dashprimary")
+        for b, ans in ((self.btn_later, "later"), (self.btn_decline, "decline"), (self.btn_accept, "accept")):
+            b.setCursor(Qt.PointingHandCursor)
+            b.clicked.connect(lambda _=False, a=ans: self._answer(a))
+            row.addWidget(b)
+        v.addLayout(row)
+        self.setFixedWidth(self.W)
+        self.adjustSize()
+        self.place(slot)
+
+    def place(self, slot: int):
+        from PySide6.QtGui import QGuiApplication
+        scr = QGuiApplication.primaryScreen()
+        g = scr.availableGeometry() if scr is not None else None
+        if g is None:
+            return
+        h = self.sizeHint().height()
+        self.move(g.x() + (g.width() - self.W) // 2, g.y() + self.TOP + slot * (h + self.GAP))
+
+    def _answer(self, ans: str):
+        self.answered.emit(self.room_id, ans)
+        self.close()
 
 
 class OmokWindow(QWidget):
@@ -408,6 +513,12 @@ class OmokWindow(QWidget):
                 self.lbl_err.setText("방이 닫혔습니다(상대가 나갔거나 다른 사람이 먼저 들어왔습니다).")
             self._show_room()
 
+    def select(self, rid: str):
+        """초대 창에서 [참여] 했을 때 — 그 방을 고른다."""
+        self.current = rid or ""
+        self.lbl_err.setText("")
+        self._fill_list()
+
     def _on_created(self, r):
         self.current = r.get("id") or ""
         self._fill_list()
@@ -437,7 +548,7 @@ class OmokWindow(QWidget):
     def _ask(self, title: str):
         if self._ask_invite is not None:
             return self._ask_invite(title)
-        d = InviteDialog(self.hub.candidates(), title, self)
+        d = InviteDialog(self.hub, title, self)
         return d.emails if d.exec() == QDialog.Accepted else None
 
     def on_new(self):
