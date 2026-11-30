@@ -326,9 +326,12 @@ class CalendarWindow(QWidget):
         self.lbl_hint = QLabel("날짜를 더블클릭하면 일정 추가 · "
                                "오른쪽 목록에서 마우스 오른쪽 버튼으로 수정·삭제")
         self.lbl_hint.setStyleSheet(self._hint_css())
-        # [캘린더 위젯 사용] 이 더해져(v1.43) 줄이 길어졌다 — 좁은 화면에선 안내 글이 줄을 바꿔 창이 화면을 넘지 않게
-        self.lbl_hint.setWordWrap(True)
+        # [캘린더 위젯 사용] 이 더해져(v1.43) 줄이 길어졌다. 안내 글은 남는 폭을 다 받아 **한 줄로** 보이고
+        # (v1.45 — 줄바꿈을 켰더니 단어마다 한 줄씩 세로로 늘어섰다), 아주 좁은 화면에서만 잘린다(풀 글은 풍선 도움말).
+        self.lbl_hint.setWordWrap(False)
         self.lbl_hint.setMinimumWidth(80)
+        self.lbl_hint.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.lbl_hint.setToolTip(self.lbl_hint.text())
         self.btn_refresh = QPushButton("새로고침")
         # '불러오는 중…' 으로 글자가 길어져도 잘리지 않게 폭을 미리 잡아 둔다
         self.btn_refresh.setMinimumWidth(110)
@@ -346,8 +349,7 @@ class CalendarWindow(QWidget):
         self.btn_close.clicked.connect(self.close)
         top.addWidget(self.btn_refresh)
         top.addSpacing(10)
-        top.addWidget(self.lbl_hint)
-        top.addStretch()
+        top.addWidget(self.lbl_hint, 1)
         top.addWidget(self.btn_desk)
         top.addWidget(self.btn_web)
         top.addWidget(self.btn_close)
