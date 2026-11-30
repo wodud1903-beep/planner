@@ -161,6 +161,9 @@ console.log("\n[4-3] 테마 — 정보 탭에서 고른다");
   const cT = await browser.newContext({ colorScheme: "dark", viewport: { width: 412, height: 900 } });
   const pT = await page(cT);
   await pT.goto(s.url + "#/about", { waitUntil: "networkidle" });
+  ok("정보 화면 — PC 앱 내려받기 링크(v1.47)",
+     (await pT.locator("#pcdl").getAttribute("href")) ===
+       "https://github.com/wodud1903-beep/planner/releases/latest/download/default.exe");
   const bg = () => pT.evaluate(() =>
     getComputedStyle(document.documentElement).getPropertyValue("--bg").trim().toLowerCase());
   const attr = () => pT.evaluate(() => document.documentElement.dataset.theme || "");
@@ -640,7 +643,7 @@ console.log("\n[10] 탭 이름이 틀렸을 때 — 400 을 사람이 고칠 수
   });
   await p5.goto(s.url + "#/customers", { waitUntil: "networkidle" });
   await p5.waitForTimeout(1200);
-  const emptyTxt = await p5.locator("#clist .empty").textContent();
+  const emptyTxt = await p5.locator("#clist .empty").first().textContent();
   ok("400 을 그냥 'HTTP 400' 으로 흘리지 않는다", !/^시트를 읽지 못했습니다 \(HTTP 400\)$/.test(emptyTxt.trim()));
   ok("탭 이름 문제라고 짚어 준다", emptyTxt.includes("탭"), emptyTxt.slice(0, 60));
 
@@ -1394,8 +1397,15 @@ console.log("\n[17] 시트 주소를 안 정했을 때 · 계정이 바뀌었을
 
   await pB.goto(s.url + "#/customers", { waitUntil: "networkidle" });
   await pB.waitForTimeout(1200);
-  const msg = await pB.locator("#clist .empty").textContent();
+  const msg = await pB.locator("#clist .empty").first().textContent();
   ok("시트를 안 정했으면 정하라고 한다", msg.includes("시트 설정"), msg.slice(0, 40));
+  ok("시트가 없으면 [고객관리 시트 만들기] 단추(v1.47)", await pB.locator("#cmake").count() === 1);
+  await pB.click("#cmake");
+  await pB.waitForTimeout(300);
+  ok("누르면 시트 설정 화면의 만들기 칸으로", await pB.locator("#smake").count() === 1
+     && (await pB.locator("#smakemsg").count()) === 1);
+  await pB.goto(s.url + "#/customers", { waitUntil: "networkidle" });
+  await pB.waitForTimeout(600);
   // ⚠️ 남의 시트 주소가 박혀 있으면 안 된다 — 안 정했는데 조회를 시도하면 그 뜻이다
   ok("정하지 않았으면 고객 시트를 아예 조회하지 않는다",
      !asked.some((u) => u.includes("미출고차량")), asked.join(" "));
@@ -1452,7 +1462,7 @@ console.log("\n[17] 시트 주소를 안 정했을 때 · 계정이 바뀌었을
   ok("앞사람 시트를 조회하지 않는다",
      !touched.some((u) => u.includes("SECRETSHEET")),
      touched.filter((u) => u.includes("SECRET")).join(" "));
-  const m2 = await pC.locator("#clist .empty").textContent();
+  const m2 = await pC.locator("#clist .empty").first().textContent();
   ok("새 계정에는 시트를 다시 정하라고 한다", m2.includes("시트 설정"), m2.slice(0, 40));
   await ctxC.close();
 }

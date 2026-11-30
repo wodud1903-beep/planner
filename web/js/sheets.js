@@ -86,6 +86,9 @@ async function call(url, body = null) {
   return r.json();
 }
 
+/** 시트 API 를 그대로 부른다(body 가 있으면 POST) — 고객관리 시트 만들기(sheetmaker.js)가 쓴다. */
+export const request = (url, body = null) => call(url, body);
+
 export async function values(sheetId, tab, a1) {
   const url = `${SHEETS_API}/${sheetId}/values/${rng(tab, a1)}`
             + `?valueRenderOption=FORMATTED_VALUE&dateTimeRenderOption=FORMATTED_STRING`;

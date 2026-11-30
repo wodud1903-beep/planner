@@ -2035,7 +2035,17 @@ class MainWindow(QMainWindow):
         v.addWidget(self.cust_chips)
 
         self.lbl_cust = QLabel("고객관리 시트를 불러오려면 [불러오기]를 누르세요.")
-        v.addWidget(self.lbl_cust)
+        # 고객관리 시트가 아직 없는 사람(처음 쓰는 직원) — 빈 고객관리리스트를 내 드라이브에 만들어 바로 쓴다(v1.47)
+        self.btn_make_sheet = QPushButton("고객관리 시트 만들기")
+        self.btn_make_sheet.setToolTip("빈 고객관리리스트를 내 구글 드라이브에 새로 만들고,\n"
+                                       "그 주소를 일정관리기 고객관리 시트로 저절로 넣습니다.")
+        self.btn_make_sheet.clicked.connect(lambda: self.make_customer_sheet(self))
+        _cl = QHBoxLayout()
+        _cl.setContentsMargins(0, 0, 0, 0)
+        _cl.addWidget(self.lbl_cust, 1)
+        _cl.addWidget(self.btn_make_sheet)
+        v.addLayout(_cl)
+        self._update_make_sheet_btn()
 
         # 안내멘트는 버튼만 들어가므로 버튼 폭이면 충분하다.
         # (v1.33 — 지점장 요청으로 '견적서 보기' 칸을 없애고 그 폭을 '내용' 에 줬다. 서류는
@@ -3301,6 +3311,7 @@ class MainWindow(QMainWindow):
         return sorted(allrows, key=key, reverse=True)
 
     def refresh_customers(self):
+        self._update_make_sheet_btn()
         q = (self.ed_cust_find.live_text() or "").strip().lower() if hasattr(self, "ed_cust_find") else ""
         self.tbl_cust.setRowCount(0)
         rows = self._visible_sheet_rows()
@@ -4157,7 +4168,8 @@ class MainWindow(QMainWindow):
                              on_backup=self.open_backup,
                              on_sync=lambda: self.sync_now_async(manual=True),
                              on_status=lambda: QTimer.singleShot(0, self.open_status),
-                             on_auth=self._on_dialog_auth)
+                             on_auth=self._on_dialog_auth,
+                             on_make_sheet=self.make_customer_sheet)
         prev_branch = getattr(self.settings, "branch_cal", "")
         accepted = dlg.exec() == SettingsDialog.Accepted
         if dlg.logged_in or dlg.logged_out:
@@ -4201,6 +4213,7 @@ class MainWindow(QMainWindow):
                 self.tab_files.set_settings(self.settings)
                 self._files_loaded = True
                 self.tab_files.reload()
+            self._update_make_sheet_btn()
             now_sheet = (self.settings.sheet_id.strip(),
                          self.settings.sheet_name.strip())
             if now_sheet != prev_sheet:
@@ -4310,6 +4323,81 @@ class MainWindow(QMainWindow):
         what = " · ".join({"sheet": "고객관리 시트", "folder": "서류 폴더"}[k] for k in got)
         crashlog.note(f"구글 계정의 설정을 받음: {what}")
         self.sig_toast.emit(config.APP_NAME, f"구글 계정에 저장된 {what} 설정을 불러왔습니다.")
+
+    # ---- 고객관리 시트 만들기(v1.47, sheet_maker) ----
+    def _update_make_sheet_btn(self):
+        """시트를 아직 정하지 않은 사람에게만 고객관리 탭에 [고객관리 시트 만들기] 를 보인다."""
+        if hasattr(self, "btn_make_sheet"):
+            self.btn_make_sheet.setVisible(not (self.settings.sheet_id or "").strip())
+
+    def make_customer_sheet(self, parent=None):
+        """빈 고객관리리스트를 내 드라이브에 만들고 일정관리기 고객관리 시트로 정한다 → (주소, 탭) 또는 None."""
+        parent = parent or self
+        if not self.gauth.is_connected():
+            QMessageBox.information(parent, config.APP_NAME,
+                                    "먼저 [Google 로그인] 을 해 주세요 — 내 구글 드라이브에 만듭니다.")
+            return None
+        have = (self.settings.sheet_id or "").strip()
+        msg = ("빈 고객관리리스트를 내 구글 드라이브에 새로 만들고,\n"
+               "일정관리기의 고객관리 시트로 정합니다.")
+        if have:
+            msg += ("\n\n지금 쓰는 고객관리 시트 대신 새 시트를 씁니다.\n"
+                    "(지금 시트는 지워지지 않고 드라이브에 그대로 남습니다)")
+        if QMessageBox.question(parent, "고객관리 시트 만들기", msg + "\n\n만들까요?") != QMessageBox.Yes:
+            return None
+        from PySide6.QtWidgets import QProgressDialog
+        from . import sheet_maker
+        dlg = QProgressDialog("빈 고객관리 틀을 읽는 중…", None, 0, 0, parent)
+        dlg.setWindowTitle("고객관리 시트 만들기")
+        dlg.setWindowModality(Qt.WindowModal)
+        dlg.setMinimumDuration(0)
+        dlg.show()
+        box = {"step": "", "res": None, "err": ""}
+        who = (getattr(self, "account_email", "") or config.current_account() or "").split("@")[0]
+        title = f"{sheet_maker.TITLE} ({who})" if who else sheet_maker.TITLE
+
+        def work():
+            try:
+                box["res"] = sheet_maker.make(self.gauth, title,
+                                              progress=lambda t: box.__setitem__("step", t))
+            except Exception as e:
+                box["err"] = str(e) or "만들지 못했습니다"
+
+        th = threading.Thread(target=work, daemon=True)
+        th.start()
+        while th.is_alive():
+            if box["step"]:
+                dlg.setLabelText(box["step"])
+            QApplication.processEvents()
+            time.sleep(0.05)
+        dlg.close()
+        if box["err"] or not box["res"]:
+            QMessageBox.warning(parent, config.APP_NAME,
+                                "고객관리 시트를 만들지 못했습니다.\n" + (box["err"] or ""))
+            return None
+        res = box["res"]
+        self._apply_new_sheet(res["id"], res["tab"])
+        QMessageBox.information(parent, config.APP_NAME,
+                                f"내 구글 드라이브에 '{res['title']}' 을(를) 만들고\n"
+                                "일정관리기 고객관리 시트로 정했습니다.\n\n"
+                                "맨 위 담당자 · 연락처 칸은 시트에서 내 것으로 바꿔 주세요.")
+        return res["url"], res["tab"]
+
+    def _apply_new_sheet(self, sid: str, tab: str):
+        """새로 만든 시트를 고객관리 시트로 — 저장 · 내 계정에 올리기(웹도 따라온다) · 다시 읽기."""
+        prev_acct = account_settings.local_items(self.settings)
+        self.settings.sheet_on = True
+        self.settings.sheet_id = sid
+        self.settings.sheet_name = tab
+        changed = account_settings.stamp_changes(self.settings, prev_acct,
+                                                 account_settings.local_items(self.settings))
+        self._save_settings()
+        if changed:
+            self._push_account_settings(announce=False)
+        self._update_make_sheet_btn()
+        self._reset_sheet_cache()
+        if self.gauth.is_connected():
+            self.load_sheet_async(manual=False)
 
     def _push_account_settings(self, announce: bool = False):
         """시트·서류 폴더를 계정 설정 파일(account_settings.json)에 바로 올린다(v1.30).

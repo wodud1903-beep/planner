@@ -50,3 +50,7 @@ export const CALENDAR_API = "https://www.googleapis.com/calendar/v3";
 export const TASKS_API = "https://tasks.googleapis.com/tasks/v1";
 
 export const SHEETS_API = "https://sheets.googleapis.com/v4/spreadsheets";
+// 빈 고객관리리스트(지점장이 정한 틀, v1.47) — [고객관리 시트 만들기] 가 내 드라이브에 새로 만든다. 읽기만 한다.
+export const CUSTOMER_TEMPLATE_ID = "1GjtujnaQyeQebO3ppNG-snNR_rmTXHNY-BjGuj7IeTE";
+// PC 앱 내려받기 — 깃허브 최신 릴리스의 exe(한글 이름은 깃허브가 default.exe 로 바꿔 올린다)
+export const PC_APP_URL = "https://github.com/wodud1903-beep/planner/releases/latest/download/default.exe";

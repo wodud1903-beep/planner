@@ -12,7 +12,7 @@ from pathlib import Path
 
 APP_NAME = "일정관리기"
 APP_ID = "Planner"
-APP_VERSION = "1.46.0"
+APP_VERSION = "1.47.0"
 
 # 자동 업데이트: 이 저장소의 최신 릴리스를 확인
 UPDATE_REPO = "wodud1903-beep/planner"
@@ -133,6 +133,9 @@ SHEETS_BATCH_UPDATE_URL = SHEETS_BASE_URL + ":batchUpdate"
 #    탭 이름은 주소가 아니라 그냥 이름이라 기본값을 둬도 된다.
 DEF_SHEET_ID = ""
 DEF_SHEET_NAME = "미출고차량"
+# 빈 고객관리리스트(지점장이 정한 틀, v1.47) — [고객관리 시트 만들기] 가 이것을 내 드라이브에 새로 만든다(sheet_maker).
+# 읽기만 한다(탭을 새 시트로 복사) — 이 틀에는 쓰지 않는다.
+CUSTOMER_TEMPLATE_ID = "1GjtujnaQyeQebO3ppNG-snNR_rmTXHNY-BjGuj7IeTE"
 # 휴대폰 인증번호 받기(v1.31.1, otp.py) — 지점 공용 '인증문자' 시트(지점장 폰의 MacroDroid 가 쌓는다).
 # 지점장 결정: 모든 직원 PC 의 기본값으로 고정하고, 다른 시트는 각자 설정에서 바꾼다.
 # ⚠️ 저장소·exe 가 공개라 이 ID 도 공개다. 시트가 '링크가 있는 모든 사용자' 공유이면 누구나 열 수 있다는 것을

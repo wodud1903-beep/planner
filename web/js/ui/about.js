@@ -8,6 +8,7 @@ import * as theme from "../theme.js";
 import * as store from "../store.js";
 import { icon } from "./icons.js";
 import * as push from "../push.js";
+import { PC_APP_URL } from "../config.js";
 
 let _secs = null;
 
@@ -58,6 +59,12 @@ export async function screen() {
         <p id="diagout" class="s"></p>
         <p class="s"><a href="./privacy.html">개인정보처리방침</a> ·
            <a href="./terms.html">서비스 약관</a></p>
+      </section>
+      <section class="card">
+        <h3 class="cardtitle">PC 앱 내려받기</h3>
+        <p class="s">윈도 PC 용 일정관리기(카톡 매크로 · 바탕화면 캘린더 · 자동 업데이트). 받은 파일(default.exe)을
+          '일정관리기.exe' 처럼 알아보기 쉬운 이름으로 바꿔 바탕화면에 두고 켜세요 — 한 번 깔면 새 판은 저절로 받습니다.</p>
+        <p class="btnrow"><a class="primary" id="pcdl" href="${PC_APP_URL}" rel="noopener" download>PC 앱 내려받기 (최신 판)</a></p>
       </section>
       <section class="card" id="pushcard">
         <h3 class="cardtitle">아침 브리핑 알림</h3>

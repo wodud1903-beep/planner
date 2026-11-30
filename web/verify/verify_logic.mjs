@@ -277,5 +277,58 @@ console.log("\n[멘트] 폰 멘트 · 명함(v1.37) — PC 멘트복사와 같�
   console.log(`  ${V.bizcard_keys.length + 9}개 대조`);
 }
 
+console.log("\n[고객관리 시트 만들기 — v1.47] (PC sheet_maker 와 같은 순서)");
+{
+  const SM = await import("../js/sheetmaker.js");
+  const CF = await import("../js/config.js");
+  eq("틀 주소", CF.CUSTOMER_TEMPLATE_ID, "1GjtujnaQyeQebO3ppNG-snNR_rmTXHNY-BjGuj7IeTE");
+  eq("PC 앱 내려받기 주소(최신 릴리스)", CF.PC_APP_URL,
+     "https://github.com/wodud1903-beep/planner/releases/latest/download/default.exe");
+  eq("칸 이름", [0, 7, 25, 26, 52].map(SM.colLetter), ["A", "H", "Z", "AA", "BA"]);
+  eq("A1", [SM.a1("고객관리", 6, 7), SM.a1("it's", 0, 0)], ["'고객관리'!H7", "'it''s'!A1"]);
+  eq("참조 알아보기", [SM.refersTo("=VLOOKUP($C7, '고객센터'!$A:$D, 2)", "고객센터"),
+     SM.refersTo("=SUM(월마감!A1)", "월마감"), SM.refersTo("=SUM(지난월마감!A1)", "월마감")], [true, true, false]);
+  const meta = { properties: { title: "틀", locale: "ko_KR", timeZone: "Asia/Seoul" }, sheets: [
+    { properties: { sheetId: 11, title: "고객관리", index: 0 }, protectedRanges: [
+      { range: { sheetId: 11, startColumnIndex: 7, endColumnIndex: 8 }, warningOnly: true },
+      { range: { sheetId: 11, startColumnIndex: 7, endColumnIndex: 8 }, warningOnly: true },
+      { range: { sheetId: 11, startRowIndex: 0 }, warningOnly: false }] },
+    { properties: { sheetId: 22, title: "만기예정", index: 1, hidden: true } },
+    { properties: { sheetId: 33, title: "고객센터", index: 2 } }] };
+  const grid = { sheets: [
+    { properties: { title: "고객관리" }, data: [{ rowData: [
+      { values: [{}, { userEnteredValue: { formulaValue: "=VLOOKUP($C1, '고객센터'!$A:$D, 2, FALSE)" } }] }] }] },
+    { properties: { title: "만기예정" }, data: [{}] }, { properties: { title: "고객센터" }, data: [{}] }] };
+  const calls = [];
+  let n = 100;
+  const req = async (url, body = null) => {
+    calls.push([url, body]);
+    if (!body) return url.includes("includeGridData") ? grid : meta;
+    if (url.endsWith("/spreadsheets")) return { spreadsheetId: "NEW", sheets: [{ properties: { sheetId: 0 } }] };
+    if (url.includes(":copyTo")) return { sheetId: ++n };
+    return {};
+  };
+  const steps = [];
+  const res = await SM.make("고객관리리스트 (hong)", (t) => steps.push(t), req);
+  eq("결과", [res.id, res.tab, res.title, res.url],
+     ["NEW", "고객관리", "고객관리리스트 (hong)", "https://docs.google.com/spreadsheets/d/NEW/edit"]);
+  eq("새 시트 — 이름 · 지역 · 시간대", calls.find(([u, b]) => b && u.endsWith("/spreadsheets"))[1],
+     { properties: { title: "고객관리리스트 (hong)", locale: "ko_KR", timeZone: "Asia/Seoul" } });
+  const copies = calls.filter(([u]) => u.includes(":copyTo"));
+  eq("참조받는 탭부터 복사", copies.map(([u]) => u.split("/sheets/")[1]), ["33:copyTo", "11:copyTo", "22:copyTo"]);
+  const fix = calls.find(([, b]) => b && b.requests && b.requests.length > 1)[1].requests;
+  eq("빈 첫 탭 지우기", fix[0], { deleteSheet: { sheetId: 0 } });
+  eq("순서 · 숨김", fix.filter((r) => r.updateSheetProperties).map((r) => r.updateSheetProperties.properties),
+     [{ sheetId: 102, index: 0, hidden: false }, { sheetId: 103, index: 1, hidden: true },
+      { sheetId: 101, index: 2, hidden: false }]);
+  eq("경고 보호 하나만", fix.filter((r) => r.addProtectedRange).length, 1);
+  eq("수식 다시 적기", calls.find(([u]) => u.endsWith("/values:batchUpdate"))[1],
+     { valueInputOption: "USER_ENTERED",
+       data: [{ range: "'고객관리'!B1", values: [["=VLOOKUP($C1, '고객센터'!$A:$D, 2, FALSE)"]] }] });
+  eq("틀에는 copyTo 말고 쓰지 않는다", calls.filter(([u, b]) => b && u.includes(CF.CUSTOMER_TEMPLATE_ID)
+     && !u.includes(":copyTo")).length, 0);
+  eq("진행 안내 처음 · 끝", [steps[0], steps.at(-1)], ["빈 고객관리 틀을 읽는 중…", "다 만들었습니다"]);
+}
+
 console.log("\n" + (fails ? `${fails}건 실패 / ${total}건` : `전부 통과 (${total}건)`));
 process.exit(fails ? 1 : 0);
