@@ -26,5 +26,7 @@
   제안하지도 않는다(지점장 결정 2026-11-29: "앞으로도 절대 고치지 말고 그냥 놔두면 돼").
 - 오늘의 뉴스는 Claude 예약 작업 '오늘의 뉴스 쓰기 (매일 아침)'(매일 7:40)이 daily_news 문서에 JSON 으로 쓴다
   (`news.json_items` · 서버 `_push.js jsonNews` 가 읽는다 — 모양을 바꾸면 셋을 같이).
+- 바탕화면 캘린더(`desk_calendar.py` · 색은 `desk_palette.py`)는 늘 맨 아래(바탕화면 위)에만 둔다 — 다른 창 위로
+  올리지 않는다(지점장 v1.42: "다른 프로그램을 켜면 후순위, 항상 바탕화면에만"). 설정은 PC 마다(앱 폴더 desk_calendar.json).
 - 지점장(`config.OWNER_EMAIL` = `members.OWNER` = 서버 `api/_members.js` OWNER)만 회원 목록 · 사용 제한 · 관리자 지정.
   관리자 권한은 코드에 박은 목록(RATES_ADMINS · KB_ADMINS) + 서버가 정한 관리자(`config.grant_admin`)다.

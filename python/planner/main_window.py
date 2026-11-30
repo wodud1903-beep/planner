@@ -32,7 +32,7 @@ from . import (
     account_settings, alarm_window, autorule_cleanup, backup_dialog, board, board_view, changelog, chips,
     config, contacts, crashlog,
     customer_docs, monthly, renewal_view, renewals,
-    dashboard, deliver_cal, drive_path, followup,
+    dashboard, deliver_cal, desk_calendar, drive_path, followup,
     google_client, hotkey, kb, kb_files, kb_marks, navicons, news, news_dialog, otp, otp_popup, searchcombo, sheet_backup,
     sheet_cache, sheets, sync,
     theme, updater, weekly,
@@ -431,6 +431,9 @@ class MainWindow(QMainWindow):
         self._otp_timer.start(otp.POLL_MS)
         # 새 PC 에서 처음 켰으면(구글 로그인 전) '처음 설정' 안내를 한 번 띄운다(v1.32)
         QTimer.singleShot(1500, self._maybe_first_run)
+        # 바탕화면 캘린더(v1.42) — 켜 두었으면 앱과 함께 뜬다(창은 트레이에 있어도)
+        self._desk = None
+        QTimer.singleShot(2500, self._desk_start)
 
         # 쓰기 직후 '할일만' 재조회 (디바운스) — 여러 건이 몰려도 한 번만
         self._task_refetch_timer = QTimer(self)
@@ -548,9 +551,42 @@ class MainWindow(QMainWindow):
         try:
             StartupDialog.show_for(self.build_briefing_html(),
                                    self.build_briefing(),
-                                   rows, date.today(), self)
+                                   rows, date.today(), self,
+                                   on_news=self._startup_news_cb())
         finally:
             self._startup_open = False
+
+    # ------------------------------------------------------------ 바탕화면 캘린더
+    def _desk_start(self):
+        if desk_calendar.load_prefs()["on"]:
+            self._desk_show()
+
+    def _desk_show(self):
+        if self._desk is None:
+            self._desk = desk_calendar.DeskCalendar(self.gauth)
+            # 위젯에서 일정 · 할일을 고치면 본창(대시보드 · 알람)도 새로 받는다
+            self._desk.changed.connect(
+                lambda: self.fetch_all_async() if self.gauth.is_connected() else None)
+            self._desk.turned_off.connect(lambda: self.act_desk.setChecked(False))
+        self._desk.turn_on()
+
+    def _desk_toggle(self, on: bool):
+        if on:
+            self._desk_show()
+        elif self._desk is not None and self._desk.isVisible():
+            self._desk.turn_off()
+        else:
+            p = desk_calendar.load_prefs()
+            p["on"] = False
+            desk_calendar.save_prefs(p)
+
+    def _startup_news_cb(self):
+        """주간 요약 창의 [오늘의 뉴스 보기] — 대시보드 [오늘의 뉴스] 를 감춘 PC 에선 없앤다."""
+        if not self._news_doc_id():
+            return None
+        if hasattr(self, "btn_news") and self.btn_news.isHidden():
+            return None
+        return lambda owner: self.show_news(over=owner)
 
     def _on_hotkey(self):
         self.show_window()
@@ -3822,6 +3858,7 @@ class MainWindow(QMainWindow):
             ("캘린더 열기", self.open_calendar),
             # 브리핑과 주간 요약이 한 화면이 되어 메뉴도 한 줄로 합쳤다
             ("주간 요약", self.show_startup_screen),
+            ("바탕화면 캘린더", None),
             ("지금 백업", lambda: self._backup(manual=True)),
             ("업데이트 확인", lambda: self.check_update(manual=True)),
             ("변경 이력", self.open_changelog),
@@ -3831,6 +3868,14 @@ class MainWindow(QMainWindow):
         for text, slot in acts:
             if text is None:
                 menu.addSeparator()
+                continue
+            if text == "바탕화면 캘린더":
+                # 켜고 끄는 줄(✓) — 위젯 설정의 [끄기] 로 껐을 때 다시 켜는 곳
+                self.act_desk = QAction(text, self)
+                self.act_desk.setCheckable(True)
+                self.act_desk.setChecked(desk_calendar.load_prefs()["on"])
+                self.act_desk.toggled.connect(self._desk_toggle)
+                menu.addAction(self.act_desk)
                 continue
             a = QAction(text, self)
             a.triggered.connect(slot)
@@ -4430,8 +4475,12 @@ class MainWindow(QMainWindow):
         else:
             dlg.set_error(err, need_scope)
 
-    def show_news(self):
-        """[오늘의 뉴스] — 받아 둔 것을 바로 띄우고, 새로 받아 바꿔 끼운다."""
+    def show_news(self, over=None):
+        """[오늘의 뉴스] — 받아 둔 것을 바로 띄우고, 새로 받아 바꿔 끼운다.
+
+        over — 모달 창(주간 요약) 위에서 열 때 그 창. 모달 창이 떠 있는 동안에는 모달이 아닌
+        창이 눌리지 않으므로(뉴스가 보이기만 하고 안 눌린다), 그때만 뉴스 창도 모달로 띄운다.
+        """
         doc_id = self._news_doc_id()
         if not doc_id:
             QMessageBox.information(self, config.APP_NAME,
@@ -4452,6 +4501,10 @@ class MainWindow(QMainWindow):
             dlg.relogin_requested.connect(self._relogin_for_news)
             self._news_dlg = dlg
         dlg.show_news(cached)
+        want = Qt.ApplicationModal if over is not None else Qt.NonModal
+        if dlg.windowModality() != want:
+            dlg.hide()                       # 모달 여부는 숨긴 채로만 바꿀 수 있다
+            dlg.setWindowModality(want)
         dlg.show()
         dlg.raise_()
         dlg.activateWindow()
@@ -4506,6 +4559,8 @@ class MainWindow(QMainWindow):
         # 캘린더 조회가 실패해도 새로고침 버튼이 잠긴 채 남지 않도록 여기서도 푼다
         self.btn_fetch.setEnabled(True)
         self.fetch_news_async()             # 오늘의 뉴스도 미리 받아 둔다(누르면 바로 뜨게)
+        if getattr(self, "_desk", None) is not None:
+            self._desk.reload()             # 바탕화면 캘린더도 같이(로그인 · 새로고침 뒤)
         # 시작 브리핑이 대기 중이면 데이터가 채워진 지금 표시
         self._do_startup_brief()
 
@@ -5499,7 +5554,7 @@ class MainWindow(QMainWindow):
         items = [{"lead": ev.time_text(), "text": ev.summary, "target": ("cal", today)}
                  for ev in self.cal_events if ev.start.date() == today]
         cnt_cal = len(items)
-        secs.append({"icon": "📅", "title": "오늘 일정", "color": "blue",
+        secs.append({"icon": "📅", "title": "오늘 일정", "color": "blue", "focus": True,
                      "items": items, "empty": "오늘 잡힌 일정이 없습니다"})
 
         # ---- 오늘 할일 ----
@@ -5513,7 +5568,7 @@ class MainWindow(QMainWindow):
                 items.append({"lead": "", "text": tk.title,
                               "target": ("todo", ("google", tk.id))})
         cnt_todo = len(items)
-        secs.append({"icon": "✅", "title": "오늘 할일", "color": "green",
+        secs.append({"icon": "✅", "title": "오늘 할일", "color": "green", "focus": True,
                      "items": items, "empty": "오늘 할일이 없습니다"})
 
         # ---- 안내멘트 미발송 (출고일 ~ 출고일+2일) ----
@@ -5640,6 +5695,42 @@ class MainWindow(QMainWindow):
         lines.append(f"오늘: 일정 {cnt_cal}건 / 할일 {cnt_todo}건")
         return "\n".join(lines)
 
+    def _brief_focus_html(self, s: dict, col: str, bg: str, n: int, link=None,
+                          more=None, limit: int = 0, expanded=None) -> str:
+        """강조 묶음 하나 — 색 바탕 상자 · 큰 제목(20px) · 큰 줄(16px) · 채운 시각 딱지.
+
+        대시보드 카드(more 를 줄 때)에서는 다른 묶음처럼 limit 줄 넘으면 'N건 더 보기' 로 접는다.
+        """
+        esc = html_escape
+        txt, sub_c = theme.c("text"), theme.c("subtext")
+        fill = theme.fill(s["color"])
+        on_fill = theme.fill_text()
+        badge = (f"<span style='background-color:{fill};color:{on_fill};font-size:14px;"
+                 f"font-weight:bold;'>&nbsp;{n}건&nbsp;</span>" if n else
+                 f"<span style='color:{sub_c};font-size:14px;'>&nbsp;0건&nbsp;</span>")
+        rows = [f"<p style='margin:0 0 6px 0;font-size:20px;font-weight:bold;color:{col};'>"
+                f"{s['icon']} {esc(s['title'])} &nbsp;{badge}</p>"]
+        if not s["items"]:
+            rows.append(f"<p style='margin:2px 0 2px 8px;font-size:15px;color:{sub_c};'>"
+                        f"{esc(s.get('empty', '없음'))}</p>")
+        key = f"b:{s['title']}"
+        shown, folded, opened = weekly.fold_items(s, limit if more else 0, expanded, key)
+        for it in shown:
+            lead = (it.get("lead") or "").strip()
+            head = (f"<span style='background-color:{fill};color:{on_fill};font-weight:bold;'>"
+                    f"&nbsp;{esc(lead)}&nbsp;</span>&nbsp; " if lead else "")
+            name = weekly.link_html(it, f"<b style='color:{txt};'>{esc(it['text'])}</b>",
+                                    link, txt)
+            rows.append(f"<p style='margin:4px 0 4px 8px;font-size:16px;color:{txt};'>"
+                        f"{head}{name}</p>")
+        if folded:
+            rows.append(weekly.fold_html(more(key), folded, False, sub_c))
+        if opened:
+            rows.append(weekly.fold_html(more(key), 0, True, sub_c))
+        return (f"<table width='100%' cellspacing='0' cellpadding='10' "
+                f"style='background-color:{bg};border:2px solid {col};margin:2px 0 6px 0;'>"
+                f"<tr><td>{''.join(rows)}</td></tr></table>")
+
     # ---- 색·크기·이모지를 입힌 화면용 ----
     def build_briefing_html(self, with_head: bool = True, link=None, more=None,
                             limit: int = 0, expanded=None) -> str:
@@ -5668,6 +5759,13 @@ class MainWindow(QMainWindow):
             col = theme.strong(s["color"])
             bg = theme.strong_bg(s["color"])
             n = s.get("count", len(s["items"]))
+            if s.get("focus"):
+                # 오늘 일정 · 오늘 할일 — 브리핑에서 가장 먼저 봐야 할 두 묶음이라 색 바탕 상자에
+                # 크게 띄운다(v1.42 지점장: "오늘 일정 · 오늘 할일만 눈에 좀 더 잘 띄게").
+                if with_head or k:
+                    out.append("<p style='margin:4px 0;font-size:4px;'>&nbsp;</p>")
+                out.append(self._brief_focus_html(s, col, bg, n, link, more, limit, expanded))
+                continue
             badge = (f"<span style='background-color:{bg};color:{col};font-size:12px;"
                      f"font-weight:bold;'>&nbsp;{n}건&nbsp;</span>" if n else
                      f"<span style='color:{sub_c};font-size:12px;'>&nbsp;0건&nbsp;</span>")
@@ -6050,4 +6148,6 @@ class MainWindow(QMainWindow):
         except Exception:
             pass
         alarm_window.close_all()
+        if getattr(self, "_desk", None) is not None:
+            self._desk.shutdown()
         self.tray.hide()

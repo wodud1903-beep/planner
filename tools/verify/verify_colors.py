@@ -100,11 +100,13 @@ SRC = pathlib.Path("planner")
 # 아래 둘은 일부러 뺀다.
 #  google_button.py — 구글 로고와 로그인 단추 배색은 구글이 정한 브랜드 값이라
 #                     테마를 따라가면 안 된다(따라가면 로고가 아니게 된다).
+#  desk_palette.py  — 바탕화면 캘린더(v1.42)는 앱 테마와 따로 고르는 위젯 색 · 구글 일정 색(구글 값)을
+#                     여기 한곳에 둔다(대비는 verify_desk_calendar 가 잰다).
 #  file_preview.py  — PDF 종이는 흰색이다. 테마를 따라 칠하면 문서를 실제와
 #                     다르게 보여 주는 셈이 된다(어두운 화면에서 검은 종이).
 ALLOW = {"theme.py", "config.py", "kb_seed.py", "icon.py", "alarm_window.py",
          "google_client.py", "greeting_tab.py", "google_button.py",
-         "file_preview.py"}
+         "file_preview.py", "desk_palette.py"}
 HEX = re.compile(r"#[0-9a-fA-F]{3}(?:[0-9a-fA-F]{3})?\b")
 found = {}
 for f in sorted(SRC.glob("*.py")):
