@@ -364,13 +364,13 @@ ok("설명 글 그대로", all(t in [lb.text() for lb in e.findChildren(QLabel)]
     "다음 채팅창을 열기 전 지연시간(ms) : ", "└ 이번 채팅창이 닫히고 다음 채팅창이 열리기 전 지연시간",
     "이미지 전송 후 지연시간(ms) :", "└ 이미지 전송 후 다음 작업을 수행하기 전 지연시간")))
 e.btn_default.click()
-ok("[기본값] → 800 / 800 / 1200", (e.ed1.text(), e.ed2.text(), e.ed3.text()) == ("800", "800", "1200"))
+ok("[기본값] → 950 / 800 / 1400", (e.ed1.text(), e.ed2.text(), e.ed3.text()) == ("950", "800", "1400"))
 e.ed2.setText("abc")
 e.ed4.setText("3")
 e.btn_apply.click()
-ok("[닫기(적용)] — 잘못 적은 칸은 700 · 저장 · 닫힘", (v.prefs.interval1, v.prefs.interval2, v.prefs.interval3, v.prefs.dupdays)
-   == (800, 700, 1200, 3) and e.ed2.text() == "700" and not e.isVisible())
-ok("계정에도 올림", wait(lambda: json.loads(DRIVE.files[km.REMOTE_NAME])["settings"]["nextsleep"] == 700, 5))
+ok("[닫기(적용)] — 잘못 적은 칸은 기본값 · 저장 · 닫힘", (v.prefs.interval1, v.prefs.interval2, v.prefs.interval3, v.prefs.dupdays)
+   == (950, 800, 1400, 3) and e.ed2.text() == "800" and not e.isVisible())
+ok("계정에도 올림", wait(lambda: json.loads(DRIVE.files[km.REMOTE_NAME])["settings"]["dupdays"] == 3, 5))
 old = TMP / "A1Auto"
 (old / "data").mkdir(parents=True)
 (old / "data" / "customers.tsv").write_bytes("이름\t최초발견\t최종발송\t발송횟수\t수신거부\t메모\r\n옛고객\t\t\t2\t0\t\r\n"

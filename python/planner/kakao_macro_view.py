@@ -426,7 +426,8 @@ class KakaoMacroView(QWidget):
         self.armed = armed or (lambda: not self.isHidden())
         self.prefs = prefs if prefs is not None else km.Prefs()
         try:
-            self.prefs.seed_from_ini()   # A1Auto 를 쓰던 PC 면 C:\jy.ini 값으로 시작(처음 한 번)
+            self.prefs.apply_preset()    # 지점장이 정한 발송 간격으로 모든 PC 를 한 번(v1.43 — jy.ini 보다 먼저)
+            self.prefs.seed_from_ini()   # A1Auto 를 쓰던 PC 면 C:\jy.ini 값으로 시작(처음 한 번 — 이제는 위에서 정해져 건너뛴다)
         except Exception:
             pass
         self.env = env if env is not None else QtEnv()
@@ -1324,7 +1325,7 @@ class EnvDialog(QDialog):
         self.ed3.setText(str(d["imagesleep"]))
 
     def on_apply(self) -> None:
-        """[닫기(적용)] — 잘못 적은 칸은 700 · 700 · 1200(· 1) 로, 칸도 실제 값으로 고쳐 보이고 저장."""
+        """[닫기(적용)] — 잘못 적은 칸은 950 · 800 · 1400(· 1) 로, 칸도 실제 값으로 고쳐 보이고 저장."""
         d = km.DEFAULTS
         v1 = km.str_to_int_def(self.ed1.text(), d["textsleep"])
         v2 = km.str_to_int_def(self.ed2.text(), d["nextsleep"])

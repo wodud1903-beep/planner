@@ -95,8 +95,9 @@ ok("예외가 없다", ERRS == [], ERRS[:1])
 ok("모르는 주소로 나가지 않는다", fg.UNKNOWN == [], fg.UNKNOWN[:3])
 ok("회사 시트(수당연동용 · 인증문자)에 쓰지 않는다", not any(k == "sheet" for k, _t, _p in W.writes),
    [(k, t) for k, t, _p in W.writes])
+# kakao_macro.json — 매크로 발송 간격을 지점장이 정한 값으로 한 번 맞춰 계정에도 올린다(v1.43 apply_preset)
 ok("내 계정 앱 공간에만 쓴다", {t for k, t, _p in W.writes if k == "appdata"} <= {
-    "planner_sync.json", "account_settings.json", "kb_edits.json"})
+    "planner_sync.json", "account_settings.json", "kb_edits.json", "kakao_macro.json"})
 ok("상태 줄 — 권한이 다 있으면 평소대로(v1.35: 글자 대신 초록 점 하나)",
    w.lbl_status.text() == "" and not w.lbl_gdot.isHidden() and "연결됨" in w.lbl_gdot.toolTip(),
    w.lbl_status.text())

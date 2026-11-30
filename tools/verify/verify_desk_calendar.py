@@ -154,7 +154,12 @@ ok("참석자가 있을 때만 초대 메일", 'sendUpdates": "all" if notify el
 
 print("\n[6] 설정")
 p = dc.load_prefs()
-ok("처음엔 켜짐 · 그레이 · 옆 목록", p["on"] and p["theme"] == "gray" and p["side"])
+ok("처음엔 꺼짐(v1.43 — 캘린더 창에서 켠다) · 그레이 · 옆 목록", not p["on"] and p["theme"] == "gray" and p["side"])
+p2 = dict(p, on=True)                     # v1.42 가 묻지 않고 켜 둔 PC
+dc.save_prefs(p2)
+ok("v1.42 가 켜 둔 PC 는 꺼진 채로(직접 고른 적 없음)", not dc.load_prefs()["on"])
+dc.save_prefs(dict(p, on=True, picked=True))
+ok("직접 켠 것은 그대로", dc.load_prefs()["on"])
 p.update(theme="없는것", alpha=5, font=9, agenda_days=99, geom="틀림")
 dc.save_prefs(p)
 q = dc.load_prefs()
@@ -300,12 +305,48 @@ ok("Win+D 에도 남게 바탕화면 창을 주인으로", '"Progman"' in src an
 ok("눌러도 맨 아래로(WM_WINDOWPOSCHANGING)", "_WM_WINDOWPOSCHANGING = 0x0046" in src
    and "wp.hwndInsertAfter = _HWND_BOTTOM" in src)
 mw = (SRC / "main_window.py").read_text(encoding="utf-8")
-ok("앱이 켜질 때 띄운다", "QTimer.singleShot(2500, self._desk_start)" in mw)
+ok("앱이 켜질 때 띄운다", "QTimer.singleShot(1500, self._desk_start)" in mw)
+ok("위젯을 쓰면 PC 시작 시 실행을 켠다", "def _desk_autostart" in mw and "_set_startup(True)" in mw)
+ok("캘린더 창 단추와 연결", "self._cal_win.desk_toggled.connect(self._desk_toggle)" in mw
+   and "self._cal_win.set_desk_on(" in mw)
 ok("트레이 메뉴에서 켜고 끈다", '"바탕화면 캘린더"' in mw and "self.act_desk.setCheckable(True)" in mw)
 ok("본창이 새로 받으면 위젯도", "self._desk.reload()" in mw)
 ok("위젯에서 고치면 본창도", "self._desk.changed.connect" in mw)
 ok("끌 때 정리", "self._desk.shutdown()" in mw)
 w.shutdown()
+
+print("\n[8-1] 모니터 고정(v1.43)")
+from PySide6.QtCore import QRect  # noqa: E402
+av = QRect(1920, 0, 1600, 900)
+r = dc.place_in(av, [100, 50, 800, 600])
+ok("그 모니터 안 자리", (r.x(), r.y(), r.width(), r.height()) == (2020, 50, 800, 600))
+r = dc.place_in(av, [1500, 800, 3000, 2000])
+ok("넘치면 줄이고 안으로", av.contains(r), (r.x(), r.y(), r.width(), r.height()))
+w2 = dc.DeskCalendar(FakeAuth(False))
+sc0 = QApplication.screens()[0]
+w2.prefs["screen"] = "없는 모니터"
+ok("고른 모니터가 없으면 주 모니터", w2.target_screen() is QApplication.primaryScreen())
+w2.move_to_screen(sc0.name())
+q = dc.load_prefs()
+ok("모니터를 고르면 이름 · 자리를 적는다", q["screen"] == sc0.name() and q["rel"] is not None)
+w2.prefs["screen"] = "빠진 모니터"
+w2._save_geom()
+ok("고른 모니터가 빠져 있는 동안엔 고른 것을 덮어쓰지 않는다", dc.load_prefs()["screen"] == "빠진 모니터")
+w2._screens_changed()
+w2.prefs["screen"] = sc0.name()
+w2._save_geom()
+ok("모니터가 바뀌는 중엔 저장을 미룬다", dc.load_prefs()["screen"] == "빠진 모니터")
+w2._screen_done()
+w2.shutdown()
+ds = dc.DeskSettings(w2)
+ok("설정에 모니터 고르기", ds.cb_screen.count() == len(QApplication.screens())
+   and "번 모니터" in ds.cb_screen.itemText(0))
+ds.close()
+from planner import calendar_window  # noqa: E402
+_cw = (SRC / "calendar_window.py").read_text(encoding="utf-8")
+ok("캘린더 창: [캘린더 위젯 사용] 이 [브라우저에서 열기] 왼쪽",
+   _cw.index("top.addWidget(self.btn_desk)") < _cw.index("top.addWidget(self.btn_web)"))
+ok("캘린더 창 신호", hasattr(calendar_window.CalendarWindow, "desk_toggled"))
 
 print("\n[9] 주간 요약 [오늘의 뉴스 보기]")
 from planner import theme, startup_dialog  # noqa: E402

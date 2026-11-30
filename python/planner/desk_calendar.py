@@ -48,8 +48,11 @@ REFRESH_MS = 5 * 60 * 1000                                  # 5분마다 새로 
 FONT_SCALE = (0.9, 1.0, 1.15)
 
 DEFAULTS = {
-    "on": True,              # 켜 둠(트레이 · 설정에서 끄고 켠다)
-    "geom": None,            # [x, y, w, h]
+    "on": False,             # 사용함 — 캘린더 창 [캘린더 위젯 사용] · 트레이에서 켜고 끈다(v1.43 — 처음엔 꺼 둔다)
+    "picked": False,         # 사람이 직접 켜거나 끈 적이 있다(v1.42 는 묻지 않고 켰다 — 그 PC 들은 꺼진 채로 시작)
+    "geom": None,            # [x, y, w, h] — 옛 판(v1.42)의 화면 전체 좌표
+    "screen": "",            # 고정할 모니터 이름(QScreen.name) — 비면 주 모니터
+    "rel": None,             # [x, y, w, h] — 그 모니터 작업 영역 왼쪽 위에서 잰 자리
     "side": True,            # 옆 일정 목록 펼침
     "theme": "gray",
     "accent": "violet",
@@ -88,6 +91,13 @@ def load_prefs() -> dict:
             p[k] = DEFAULTS[k]
     if not isinstance(p.get("hidden"), list):
         p["hidden"] = []
+    if not p.get("picked"):
+        p["on"] = False                       # 직접 고른 적 없으면 꺼 둔다(v1.43)
+    p["on"], p["picked"] = bool(p["on"]), bool(p["picked"])
+    p["screen"] = str(p.get("screen") or "")
+    r = p.get("rel")
+    if not (isinstance(r, list) and len(r) == 4 and all(isinstance(v, int) for v in r)):
+        p["rel"] = None
     g = p.get("geom")
     if not (isinstance(g, list) and len(g) == 4 and all(isinstance(v, int) for v in g)):
         p["geom"] = None
@@ -468,6 +478,23 @@ def _arrow_file(color: str) -> str:
         except Exception:
             return ""
     return str(path).replace("\\", "/")
+
+
+def place_in(avail, rel) -> QRect:
+    """모니터 작업 영역(avail) 안의 자리 — 넘치면 줄이고 안으로 밀어 넣는다."""
+    x, y, w, h = rel
+    w = max(520, min(int(w), avail.width()))
+    h = max(380, min(int(h), avail.height()))
+    x = max(0, min(int(x), avail.width() - w))
+    y = max(0, min(int(y), avail.height() - h))
+    return QRect(avail.x() + x, avail.y() + y, w, h)
+
+
+def screen_label(sc, k: int) -> str:
+    """'1번 모니터 · 1920×1080 (주 모니터)'."""
+    g = sc.geometry()
+    main = " (주 모니터)" if sc is QApplication.primaryScreen() else ""
+    return f"{k + 1}번 모니터 · {g.width()}×{g.height()}{main}"
 
 
 def _qc(hex_color: str, alpha: int = 255) -> QColor:
@@ -1669,6 +1696,18 @@ class DeskSettings(QDialog):
         self.sp_days.setValue(p["agenda_days"])
         self.sp_days.valueChanged.connect(lambda v: self._set("agenda_days", v))
         g.addWidget(self.sp_days, 3, 1)
+        g.addWidget(QLabel("모니터"), 4, 0)
+        self.cb_screen = QComboBox()
+        self.cb_screen.setToolTip("위젯을 둘 모니터 — 고르면 그 모니터로 옮겨 고정합니다\n"
+                                  "(모니터를 뺐다 다시 꽂아도 그 모니터로 돌아갑니다)")
+        cur = owner.target_screen()
+        for k, sc in enumerate(QApplication.screens()):
+            self.cb_screen.addItem(screen_label(sc, k), sc.name())
+            if sc is cur:
+                self.cb_screen.setCurrentIndex(k)
+        self.cb_screen.currentIndexChanged.connect(
+            lambda _i: owner.move_to_screen(self.cb_screen.currentData() or ""))
+        g.addWidget(self.cb_screen, 4, 1)
         root.addLayout(g)
 
         self.chk_tasks = QCheckBox("할일(구글 할일) 함께 보기")
@@ -1700,7 +1739,7 @@ class DeskSettings(QDialog):
 
         bot = QHBoxLayout()
         off = QPushButton("바탕화면 캘린더 끄기")
-        off.setToolTip("다시 켜려면 트레이(시계 옆) 아이콘 메뉴 → 바탕화면 캘린더")
+        off.setToolTip("다시 켜려면 일정관리기 캘린더 창의 [캘린더 위젯 사용] · 트레이 메뉴 → 바탕화면 캘린더")
         off.clicked.connect(self._turn_off)
         bot.addWidget(off)
         bot.addStretch(1)
@@ -1908,6 +1947,15 @@ class DeskCalendar(QWidget):
         self._drag: Optional[QPoint] = None
         self._editors: list = []
 
+        self._screen_timer = QTimer(self)
+        self._screen_timer.setSingleShot(True)
+        self._screen_timer.timeout.connect(self._replace)
+        app = QApplication.instance()
+        if app is not None:
+            app.screenAdded.connect(self._screens_changed)
+            app.screenRemoved.connect(self._screens_changed)
+            for sc in QApplication.screens():
+                sc.availableGeometryChanged.connect(self._screens_changed)
         self._restore_geom()
         self.apply_prefs(save=False)
 
@@ -2030,27 +2078,82 @@ class DeskCalendar(QWidget):
         super().moveEvent(e)
 
     # ---- 자리 ----
+    def target_screen(self):
+        """고정할 모니터 — 이름이 같은 것, 없으면(빼 두었으면) 주 모니터."""
+        want = self.prefs.get("screen") or ""
+        for sc in QApplication.screens():
+            if sc.name() == want:
+                return sc
+        return QApplication.primaryScreen()
+
     def _restore_geom(self):
+        sc = self.target_screen()
+        avail = sc.availableGeometry() if sc else None
+        rel = self.prefs.get("rel")
+        if avail is not None and rel:
+            self.setGeometry(place_in(avail, rel))
+            return
         g = self.prefs.get("geom")
-        scr = QApplication.primaryScreen()
-        avail = scr.availableGeometry() if scr else None
-        if g:
+        if g:                                   # v1.42 의 화면 좌표 — 그 자리가 어느 모니터 안이면 그대로
             x, y, w, h = g
-            ok = any(s.availableGeometry().intersects(QRect(x, y, w, h))
-                     for s in QApplication.screens())
-            if ok:
-                self.setGeometry(x, y, max(520, w), max(380, h))
-                return
+            for scr in QApplication.screens():
+                if scr.availableGeometry().intersects(QRect(x, y, w, h)):
+                    self.setGeometry(x, y, max(520, w), max(380, h))
+                    return
         if avail is not None:
             w = max(760, int(avail.width() * 0.62))
             h = max(520, int(avail.height() * 0.74))
-            self.setGeometry(avail.right() - w - 30, avail.top() + 30, w, h)
+            self.setGeometry(place_in(avail, [avail.width() - w - 30, 30, w, h]))
         else:
             self.resize(1100, 720)
 
-    def _save_geom(self):
+    def move_to_screen(self, name: str):
+        """설정에서 고른 모니터로 옮기고 거기에 고정한다 — 같은 자리 · 크기를 그 모니터에 맞게."""
+        cur = QApplication.screenAt(self.geometry().center()) or self.target_screen()
+        old = cur.availableGeometry() if cur else None
+        self.prefs["screen"] = name
+        sc = self.target_screen()
+        if sc is None:
+            return
         g = self.geometry()
+        rel = ([g.x() - old.x(), g.y() - old.y(), g.width(), g.height()] if old
+               else [30, 30, g.width(), g.height()])
+        self.prefs["rel"] = rel
+        self.setGeometry(place_in(sc.availableGeometry(), rel))
+        self._save_timer.stop()
+        self._save_geom(keep_screen=True)
+
+    def _screens_changed(self, *_a):
+        # 모니터를 꽂거나 빼거나 해상도가 바뀌면 고른 모니터 자리로 다시 — 1초 뒤 한 번.
+        # 그사이 윈도가 창을 다른 모니터로 밀어 옮겨도(moveEvent) 고른 모니터를 덮어쓰지 않게 막아 둔다.
+        self._screen_busy = True
+        self._save_timer.stop()
+        self._screen_timer.start(1000)
+
+    def _replace(self):
+        self._restore_geom()
+        QTimer.singleShot(1500, self._screen_done)
+
+    def _screen_done(self):
+        self._screen_busy = False
+
+    def _save_geom(self, keep_screen: bool = False):
+        if getattr(self, "_screen_busy", False) and not keep_screen:
+            return
+        g = self.geometry()
+        names = {sc.name() for sc in QApplication.screens()}
+        if not keep_screen and self.prefs.get("screen") and self.prefs["screen"] not in names:
+            # 고른 모니터가 지금 빠져 있다 — 임시 자리만 적고, 다시 꽂으면 그 모니터로 돌아간다
+            self.prefs["geom"] = [g.x(), g.y(), g.width(), g.height()]
+            save_prefs(self.prefs)
+            return
         self.prefs["geom"] = [g.x(), g.y(), g.width(), g.height()]
+        sc = self.target_screen() if keep_screen else (QApplication.screenAt(g.center())
+                                                        or self.target_screen())
+        if sc is not None:
+            a = sc.availableGeometry()
+            self.prefs["screen"] = sc.name()     # 끌어서 다른 모니터로 옮기면 그 모니터에 고정
+            self.prefs["rel"] = [g.x() - a.x(), g.y() - a.y(), g.width(), g.height()]
         save_prefs(self.prefs)
 
     def mousePressEvent(self, e):                 # noqa: N802
@@ -2436,12 +2539,14 @@ class DeskCalendar(QWidget):
 
     def turn_off(self):
         self.prefs["on"] = False
+        self.prefs["picked"] = True
         save_prefs(self.prefs)
         self.hide()
         self.turned_off.emit()
 
     def turn_on(self):
         self.prefs["on"] = True
+        self.prefs["picked"] = True
         save_prefs(self.prefs)
         self.show()
 

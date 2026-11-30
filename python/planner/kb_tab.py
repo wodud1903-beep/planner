@@ -147,7 +147,9 @@ class _ItemDelegate(QStyledItemDelegate):
         style = opt.widget.style() if opt.widget is not None else QApplication.style()
         style.drawControl(QStyle.CE_ItemViewItem, opt, p, opt.widget)
         sel = bool(opt.state & QStyle.State_Selected)
-        hi = opt.palette.color(QPalette.HighlightedText)
+        # 고른 줄의 글자색은 테마의 선택 글자색으로 — 팔레트의 HighlightedText 는 스타일시트가 걸린 목록에서
+        # 시스템 기본(흰색)으로 나와, 연한 선택 바탕(select_bg) 위에서 고른 자료의 제목이 안 보였다(v1.43).
+        hi = QColor(theme.c("select_text"))
         f1, f2 = self._fonts(opt.font)
         m1, m2 = QFontMetrics(f1), QFontMetrics(f2)
         r = opt.rect.adjusted(self.PAD, 5, -self.PAD, -5)

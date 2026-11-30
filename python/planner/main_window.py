@@ -433,7 +433,7 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(1500, self._maybe_first_run)
         # 바탕화면 캘린더(v1.42) — 켜 두었으면 앱과 함께 뜬다(창은 트레이에 있어도)
         self._desk = None
-        QTimer.singleShot(2500, self._desk_start)
+        QTimer.singleShot(1500, self._desk_start)
 
         # 쓰기 직후 '할일만' 재조회 (디바운스) — 여러 건이 몰려도 한 번만
         self._task_refetch_timer = QTimer(self)
@@ -559,7 +559,17 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------ 바탕화면 캘린더
     def _desk_start(self):
         if desk_calendar.load_prefs()["on"]:
+            self._desk_autostart()
             self._desk_show()
+
+    def _desk_autostart(self):
+        """위젯을 쓰면 PC 를 켤 때 일정관리기(와 위젯)가 함께 뜨게 — 'PC 시작 시 실행' 을 켠다(v1.43)."""
+        if not _startup_set():
+            _set_startup(True)
+        if hasattr(self, "chk_startup") and not self.chk_startup.isChecked():
+            self.chk_startup.blockSignals(True)
+            self.chk_startup.setChecked(True)
+            self.chk_startup.blockSignals(False)
 
     def _desk_show(self):
         if self._desk is None:
@@ -567,18 +577,29 @@ class MainWindow(QMainWindow):
             # 위젯에서 일정 · 할일을 고치면 본창(대시보드 · 알람)도 새로 받는다
             self._desk.changed.connect(
                 lambda: self.fetch_all_async() if self.gauth.is_connected() else None)
-            self._desk.turned_off.connect(lambda: self.act_desk.setChecked(False))
+            self._desk.turned_off.connect(lambda: self._desk_sync_ui(False))
         self._desk.turn_on()
+
+    def _desk_sync_ui(self, on: bool):
+        """트레이 줄(✓) · 캘린더 창 단추를 지금 상태로 — 서로 다시 부르지 않게 신호를 막고."""
+        if hasattr(self, "act_desk"):
+            self.act_desk.blockSignals(True)
+            self.act_desk.setChecked(on)
+            self.act_desk.blockSignals(False)
+        if getattr(self, "_cal_win", None) is not None:
+            self._cal_win.set_desk_on(on)
 
     def _desk_toggle(self, on: bool):
         if on:
             self._desk_show()
+            self._desk_autostart()
         elif self._desk is not None and self._desk.isVisible():
             self._desk.turn_off()
         else:
             p = desk_calendar.load_prefs()
-            p["on"] = False
+            p["on"], p["picked"] = False, True
             desk_calendar.save_prefs(p)
+        self._desk_sync_ui(on)
 
     def _startup_news_cb(self):
         """주간 요약 창의 [오늘의 뉴스 보기] — 대시보드 [오늘의 뉴스] 를 감춘 PC 에선 없앤다."""
@@ -932,6 +953,8 @@ class MainWindow(QMainWindow):
             return
         if self._cal_win is None:
             self._cal_win = CalendarWindow(self.gauth, self)
+            self._cal_win.desk_toggled.connect(self._desk_toggle)
+        self._cal_win.set_desk_on(desk_calendar.load_prefs()["on"])
         self._cal_win.show()
         self._cal_win.raise_()
         self._cal_win.activateWindow()
@@ -1909,6 +1932,15 @@ class MainWindow(QMainWindow):
         self.btn_view_list.clicked.connect(lambda: self._set_cust_view("list"))
         self.btn_view_board.clicked.connect(lambda: self._set_cust_view("board"))
         self.btn_view_renew.clicked.connect(lambda: self._set_cust_view("renew"))
+        # 글자 크기(v1.43 — 지점장: "재계약 버튼 우측에 폰트 +- 버튼 … 고객관리 리스트 폰트 크기 조절")
+        row.addSpacing(10)
+        self.btn_cust_font_dn = QPushButton("가−")
+        self.btn_cust_font_up = QPushButton("가+")
+        for b, step in ((self.btn_cust_font_dn, -1), (self.btn_cust_font_up, +1)):
+            b.setFixedWidth(44)
+            b.clicked.connect(lambda _=False, st=step: self._cust_font_step(st))
+            row.addWidget(b)
+        self._cust_font_tips()
         # [주간 요약] 은 [대시보드] 의 [새로고침] 옆으로 옮겼다.
         # 브리핑과 한 화면이 되었으니 하루를 여는 자리에 있는 편이 맞다.
         row.addStretch()
@@ -1969,6 +2001,8 @@ class MainWindow(QMainWindow):
         # 대신 한 칸 높이는 넉넉히 해서 눈이 편하게 한다.
         self.tbl_cust.setStyleSheet(self._cust_table_css())
         self.tbl_cust.verticalHeader().setDefaultSectionSize(40)
+        if self._cust_font() != self.CUST_FONT_BASE:
+            self._apply_cust_font()
         self.tbl_cust.doubleClicked.connect(self._on_cust_dblclick)
         self.tbl_cust.setContextMenuPolicy(Qt.CustomContextMenu)
         self.tbl_cust.customContextMenuRequested.connect(self._cust_context_menu)
@@ -2383,6 +2417,48 @@ class MainWindow(QMainWindow):
         tone = self.STATUS_TONES.get((status or "").strip())
         return theme.strong(tone) if tone else ""
 
+    CUST_FONT_MIN, CUST_FONT_MAX, CUST_FONT_BASE = 8, 16, 10
+
+    def _cust_font(self) -> int:
+        try:
+            return max(self.CUST_FONT_MIN, min(self.CUST_FONT_MAX, int(self.settings.cust_font or 10)))
+        except Exception:
+            return self.CUST_FONT_BASE
+
+    def _cust_w(self, col: int) -> int:
+        """열 폭 — 글자를 키운 만큼 같이 넓힌다(기준 10pt 에서 잰 CUST_WIDTHS)."""
+        return round(self.CUST_WIDTHS[col] * self._cust_font() / self.CUST_FONT_BASE)
+
+    def _cust_font_tips(self):
+        pt = self._cust_font()
+        self.btn_cust_font_dn.setToolTip(f"고객 목록 글자 작게 (지금 {pt}pt)")
+        self.btn_cust_font_up.setToolTip(f"고객 목록 글자 크게 (지금 {pt}pt)")
+        self.btn_cust_font_dn.setEnabled(pt > self.CUST_FONT_MIN)
+        self.btn_cust_font_up.setEnabled(pt < self.CUST_FONT_MAX)
+
+    def _cust_font_step(self, step: int):
+        pt = max(self.CUST_FONT_MIN, min(self.CUST_FONT_MAX, self._cust_font() + step))
+        if pt == self._cust_font():
+            return
+        self.settings.cust_font = pt
+        self._save_settings_quiet()
+        self._apply_cust_font()
+        self._cust_font_tips()
+
+    def _apply_cust_font(self):
+        """글자 · 줄 높이 · 열 폭을 지금 크기대로."""
+        t = self.tbl_cust
+        t.setStyleSheet(self._cust_table_css())
+        f = t.font()
+        f.setPointSize(self._cust_font())
+        t.setFont(f)                              # 두 줄 칸(금융사 · 차종)이 그리는 글꼴도 따라간다
+        t.verticalHeader().setDefaultSectionSize(round(40 * self._cust_font() / self.CUST_FONT_BASE))
+        for i in range(t.columnCount()):
+            if i not in (self.COL_NOTE,):
+                t.setColumnWidth(i, self._cust_w(i))
+        self._fit_cust_columns()
+        t.viewport().update()
+
     def _cust_table_css(self) -> str:
         """고객 표 — 글씨 10pt + **진한 선택색**.
 
@@ -2390,7 +2466,7 @@ class MainWindow(QMainWindow):
            (대비 1.05). 출고 줄을 눌러도 골랐는지 안 보인다. 그래서 이 표만
            선택색을 진한 파랑 + 흰 글자로 바꿔 어떤 연한 줄 색과도 확실히 갈리게 한다.
         """
-        return ("QTableWidget { font-size: 10pt; "
+        return (f"QTableWidget {{ font-size: {self._cust_font()}pt; "
                 f"selection-background-color: {theme.fill('blue')}; "
                 f"selection-color: {theme.fill_text()}; }}")
 
@@ -3317,7 +3393,7 @@ class MainWindow(QMainWindow):
             others = sum(self.tbl_cust.columnWidth(i)
                          for i in range(self.tbl_cust.columnCount()) if i not in (col, name))
             room = vp - others                     # 고객명 + 내용 이 나눠 쓸 폭
-            name_w = self.CUST_WIDTHS[name]
+            name_w = self._cust_w(name)
             if room < name_w + self.NOTE_SOFT_W:
                 # 좁은 화면(v1.35) — 내용을 NOTE_SOFT_W 까지 줄였는데도 모자라면 고객명도 줄인다
                 name_w = max(self.NAME_MIN_W, room - self.NOTE_SOFT_W)
