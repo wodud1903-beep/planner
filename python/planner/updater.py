@@ -196,6 +196,10 @@ def leftover_files(exe_path: str = "", running: str = "") -> list:
 def cleanup_leftovers(exe_path: str = "", running: str = "") -> list:
     """남은 사본을 지운다 → 지운 것. 아직 도는(잠긴) 것은 다음에 켤 때 다시."""
     gone = []
+    try:
+        clear_stage()                      # 앱 폴더에 받아 둔 지난 판 · 비켜 둔 .old(v1.48)
+    except Exception:
+        pass
     for f in leftover_files(exe_path, running):
         try:
             os.remove(f)
@@ -203,6 +207,53 @@ def cleanup_leftovers(exe_path: str = "", running: str = "") -> list:
         except OSError:
             pass
     return gone
+
+
+def stage_dir() -> str:
+    """새 판을 받아 두는 곳 — 앱 폴더(%APPDATA%\\Planner\\update)(v1.48).
+
+    예전엔 진짜 파일 옆(바탕화면 등)에 '_update_…' 로 받아 두었다. 그 이름의 파일이 잠겨 있으면(사본이 돌고
+    있거나 백신 · 원드라이브가 붙잡으면) 받을 때마다 'WinError 32 — 다른 프로세스가 사용 중' 으로 업데이트가 막혔고,
+    바탕화면에 '_update_…' · '.old' 가 남았다. 이제 바탕화면에는 진짜 파일 하나만 남는다.
+    """
+    d = config.base_dir() / "update"
+    try:
+        d.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+    return str(d)
+
+
+def old_path(target: str) -> str:
+    """직전 판을 비켜 둘 곳 — 진짜 파일과 같은 드라이브면 앱 폴더(바탕화면에 .old 가 남지 않게), 아니면 그 옆.
+
+    (드라이브가 다르면 도는 파일을 옮길 수 없다 — 이름 바꾸기만 된다)"""
+    sd = stage_dir()
+    same = os.path.splitdrive(os.path.abspath(sd))[0].lower() == \
+        os.path.splitdrive(os.path.abspath(target))[0].lower()
+    return os.path.join(sd, os.path.basename(target) + ".old") if same else target + ".old"
+
+
+def clear_stage(keep: str = "") -> int:
+    """앱 폴더에 남은 지난 업데이트 파일을 지운다(잠긴 것은 다음에) → 지운 수."""
+    n = 0
+    sd = stage_dir()
+    try:
+        names = os.listdir(sd)
+    except OSError:
+        return 0
+    for name in names:
+        f = os.path.join(sd, name)
+        if keep and os.path.normcase(f) == os.path.normcase(keep):
+            continue
+        if os.path.normcase(os.path.abspath(f)) == os.path.normcase(os.path.abspath(sys.executable)):
+            continue
+        try:
+            os.remove(f)
+            n += 1
+        except OSError:
+            pass
+    return n
 
 
 def heal_stray_copy() -> bool:
@@ -233,7 +284,7 @@ def heal_stray_copy() -> bool:
         newer = True
     tdir = os.path.dirname(real) or "."
     if newer:
-        script = update_script(me, real, real + ".old", str(_log_path()), os.getpid(),
+        script = update_script(me, real, old_path(real), str(_log_path()), os.getpid(),
                                _parent_if_bootloader(), str(_status_path()))
     else:
         script = drop_script(me, real, str(_log_path()), os.getpid(), _parent_if_bootloader())
@@ -272,7 +323,12 @@ def download(asset_url: str, progress=None) -> str:
     if r.status_code != 200:
         raise RuntimeError(f"다운로드 실패 (HTTP {r.status_code})")
     expect = int(r.headers.get("Content-Length") or 0)
-    fd, path = tempfile.mkstemp(suffix=".exe", prefix="planner_upd_")
+    # 앱 폴더로 바로 받는다(v1.48) — 임시 폴더에서 옮기다 백신이 막 받은 파일을 붙잡고 있으면 WinError 32 였다
+    try:
+        clear_stage()
+    except Exception:
+        pass
+    fd, path = tempfile.mkstemp(suffix=".exe", prefix="planner_upd_", dir=stage_dir())
     got = 0
 
     def tell():
@@ -326,17 +382,18 @@ def apply_and_restart(new_exe: str) -> None:
     target = real_exe()
     stray = sys.executable if is_stray() else ""
     tdir = os.path.dirname(target) or "."
-    base = os.path.basename(target)
-    staged = os.path.join(tdir, STAGE_PREFIX + base)
-    while os.path.normcase(staged) == os.path.normcase(sys.executable):
-        staged = os.path.join(tdir, STAGE_PREFIX + os.path.basename(staged))   # 지금 도는 사본과 겹치지 않게
-    old_full = target + ".old"
+    # 받은 파일은 앱 폴더에 그대로 두고 거기서 옮긴다(v1.48) — 바탕화면에 '_update_…' 를 만들지 않는다.
+    # 같은 드라이브면 교체가 이름 바꾸기 한 번이고, 다르면 배치의 move 가 복사 후 지운다.
+    staged = new_exe
+    if os.path.normcase(os.path.dirname(os.path.abspath(new_exe))) != os.path.normcase(stage_dir()):
+        staged = os.path.join(stage_dir(), os.path.basename(new_exe))
+        shutil.move(new_exe, staged)
+    old_full = old_path(target)
+    # 사본 이름으로 남아 도는 옛 판(창 없이 남은 것)을 먼저 끝낸다 — 그 파일들을 붙잡고 있으면 교체가 막힌다
     try:
-        if os.path.exists(staged):
-            os.remove(staged)
+        kill_other_instances()
     except Exception:
         pass
-    shutil.move(new_exe, staged)      # 대상과 같은 폴더로 이동(같은 볼륨 보장)
 
     pid = os.getpid()
     ppid = _parent_if_bootloader()
@@ -394,8 +451,7 @@ def update_script(staged: str, target: str, old_full: str, log: str, pid: int,
     """
     # 배치는 윈도에서만 돈다 — 경로도 윈도 규칙(ntpath)으로 자른다
     # (윈도에선 os.path 가 곧 ntpath 라 같고, 검사 환경에서도 똑같이 나온다)
-    base = ntpath.basename(target)
-    old_name = ntpath.basename(old_full)
+    # 비켜 두기 · 되돌리기는 이름 바꾸기(ren) 대신 옮기기(move) — 직전 판은 앱 폴더로 간다(v1.48, old_path)
     status = status or ntpath.join(ntpath.dirname(log), "update_status.txt")
     return f"""@echo off
 setlocal enableextensions enabledelayedexpansion
@@ -448,7 +504,7 @@ rem    ⚠️ 직전 판(.old) 지우기는 **고리 밖에서 한 번만** 한�
 rem       있어서, 원본을 .old 로 비켜 둔 다음 바퀴에 그 원본을 지웠다 — 끝내 복사가
 rem       안 되면 새 판도 옛 판도 없어 프로그램이 아예 사라졌다.
 rem    지난번 교체가 도중에 멈춰 원본이 .old 로만 남아 있으면 먼저 되돌린다.
-if not exist "%DST%" if exist "%OLD%" ren "%OLD%" "{base}" >nul 2>&1
+if not exist "%DST%" if exist "%OLD%" move /Y "%OLD%" "%DST%" >nul 2>&1
 del "%OLD%" >nul 2>&1
 set /a N=0
 :copyloop
@@ -456,9 +512,9 @@ rem 받아 둔 새 파일이 없어졌으면(백신이 지운 경우가 많다) 
 if not exist "%SRC%" goto srcgone
 move /Y "%SRC%" "%DST%" >nul 2>&1
 if not errorlevel 1 goto copied
-rem 아직 잠겨 있으면: 실행 파일도 '이름 변경'은 허용됨 → 비켜 놓고 복사
+rem 아직 잠겨 있으면: 실행 파일도 '이름 변경 · 같은 드라이브 안 옮기기' 는 허용됨 → 앱 폴더로 비켜 놓고 옮기기(v1.48)
 rem (이미 비켜 뒀으면 다시 비키지 않는다 — 비켜 둔 원본을 덮지 않게)
-if exist "%DST%" if not exist "%OLD%" ren "%DST%" "{old_name}" >nul 2>&1
+if exist "%DST%" if not exist "%OLD%" move /Y "%DST%" "%OLD%" >nul 2>&1
 move /Y "%SRC%" "%DST%" >nul 2>&1
 if not errorlevel 1 goto copied
 set /a N+=1
@@ -495,7 +551,7 @@ echo [update] GIVE UP - target still locked >> "%LOG%"
 echo fail locked> "%STATUS%"
 :restore
 rem 원본을 비켜 둔 채 끝내지 않는다 — 제자리로 되돌리고 옛 판을 다시 띄운다
-if not exist "%DST%" if exist "%OLD%" ren "%OLD%" "{base}" >nul 2>&1
+if not exist "%DST%" if exist "%OLD%" move /Y "%OLD%" "%DST%" >nul 2>&1
 if exist "%DST%" echo [update] old version restored >> "%LOG%"
 if exist "%DST%" explorer.exe "%DST%"
 :done

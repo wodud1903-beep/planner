@@ -12,6 +12,8 @@ import { parseRows, statuses, choices, FIELDS, HeaderNotFound, filesFrom, legacy
   from "../customers.js";
 import * as drive from "../drive.js";
 import * as appdata from "../appdata.js";
+import * as sheetmaker from "../sheetmaker.js";
+import * as auth from "../auth.js";
 import * as viewer from "./viewer.js";
 import * as weeklyui from "./weekly.js";
 import { DEF_SHEET_ID, DEF_SHEET_NAME } from "../config.js";
@@ -68,8 +70,8 @@ export async function load({ refresh = true } = {}) {
   if (!refresh) return;
   if (!sheetId()) {
     // 기본 주소를 없앴다 — 쓰는 사람이 자기 시트를 넣어야 한다.
-    _err = "고객관리 시트를 아직 정하지 않았습니다.\n아래 [시트 설정] 에서 "
-         + "스프레드시트 주소를 넣어 주세요.";
+    _err = "고객관리 시트를 아직 정하지 않았습니다.\n아래 [고객관리 시트 만들기] 로 내 시트를 새로 만들거나, "
+         + "[시트 설정] 에서 쓰던 스프레드시트 주소를 넣어 주세요.";
     paintList();
     return false;
   }
@@ -209,7 +211,10 @@ function paintList() {
   if (!rows.length) {
     render(el, html`<li class="empty">${_err
       ? _err
-      : (_rows.length ? "찾는 고객이 없습니다." : "고객 목록을 불러오는 중입니다…")}</li>`);
+      : (_rows.length ? "찾는 고객이 없습니다." : "고객 목록을 불러오는 중입니다…")}</li>${raw(!sheetId()
+      ? '<li class="empty"><button class="primary" id="cmake">고객관리 시트 만들기</button></li>' : "")}`);
+    const mk = $("#cmake");
+    if (mk) mk.onclick = () => settingsScreen({ make: true });
     return;
   }
   render(el, rows.map((r) => {
@@ -468,7 +473,7 @@ async function sendDoc(f, btn) {
 // ---------------------------------------------------------------- 시트 설정
 // 탭 이름이 틀리면 구글은 그냥 400 을 돌려준다. 손으로 다시 치게 하지 말고
 // **그 스프레드시트에 실제로 있는 탭 목록**을 받아 눌러 고르게 한다.
-export function settingsScreen() {
+export function settingsScreen({ make = false } = {}) {
   markTab("/customers");
   setBody(html`
     <div class="pane">
@@ -483,6 +488,11 @@ export function settingsScreen() {
       <div class="cats" id="stabs"><button aria-pressed="true">${sheetTab()}</button></div>
       <button class="bigcopy" id="sload">이 시트의 탭 목록 불러오기</button>
       <p class="empty" id="smsg"></p>
+      <h3 class="cardtitle" style="margin-top:18px">아직 고객관리 시트가 없으면</h3>
+      <p style="color:var(--sub);margin:0 0 8px">빈 고객관리리스트를 <b>내 구글 드라이브</b>에 새로 만들고,
+        그 주소를 일정관리기(PC 앱 · 이 웹)의 고객관리 시트로 저절로 넣습니다.</p>
+      <button class="primary" id="smake">고객관리 시트 만들기</button>
+      <p class="empty" id="smakemsg"></p>
     </div>`);
   $("#sback").onclick = () => router.go("/customers");
 
@@ -503,6 +513,31 @@ export function settingsScreen() {
       };
     }
   };
+  const mmsg = $("#smakemsg");
+  $("#smake").onclick = async () => {
+    if (!auth.email()) { mmsg.textContent = "먼저 구글 로그인을 해 주세요 — 내 구글 드라이브에 만듭니다."; return; }
+    const have = sheetId();
+    if (!confirm("빈 고객관리리스트를 내 구글 드라이브에 새로 만들고 고객관리 시트로 정합니다."
+        + (have ? "\n\n지금 쓰는 시트 대신 새 시트를 씁니다(지금 시트는 드라이브에 그대로 남습니다)." : "")
+        + "\n\n만들까요?")) return;
+    $("#smake").disabled = true;
+    try {
+      const who = (auth.email() || "").split("@")[0];
+      const res = await sheetmaker.make(who ? `${sheetmaker.TITLE} (${who})` : "", (t) => { mmsg.textContent = t; });
+      await saveSettings(res.id, res.tab);
+      $("#sid").value = res.url;
+      mmsg.textContent = `'${res.title}' 을(를) 만들었습니다. 맨 위 담당자 · 연락처 칸은 시트에서 내 것으로 바꿔 주세요. 불러오는 중…`;
+      const okd = await load();
+      if (okd) router.go("/customers");
+    } catch (e) {
+      mmsg.textContent = e instanceof sheets.NeedSignIn ? "구글 로그인이 필요합니다."
+        : "고객관리 시트를 만들지 못했습니다. " + (e.message || "");
+    } finally {
+      const b = $("#smake");
+      if (b) b.disabled = false;
+    }
+  };
+  if (make) $("#smake").scrollIntoView({ block: "center" });
   $("#sload").onclick = async () => {
     const id = idFrom($("#sid").value);
     if (!id) { msg.textContent = "스프레드시트 ID 나 주소를 적어 주세요."; return; }

@@ -110,6 +110,7 @@ header h1 { font-size: 17px; margin: 0; font-weight: 800; letter-spacing: -.2px;
 }
 .primary:active { filter: brightness(.94); }
 .primary[disabled] { opacity: .6; }
+a.primary { text-decoration: none; }   /* PC 앱 내려받기(v1.47) — 링크도 단추 모양 */
 
 /* ---- 가운데 ---- */
 main { flex: 1; overflow: auto; -webkit-overflow-scrolling: touch; }

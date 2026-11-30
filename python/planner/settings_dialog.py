@@ -63,12 +63,13 @@ class SettingsDialog(QDialog):
     _sig_login = Signal(bool, str)
 
     def __init__(self, gauth, settings: AppSettings, parent=None, account: str = "",
-                 on_backup=None, on_sync=None, on_status=None, on_auth=None):
+                 on_backup=None, on_sync=None, on_status=None, on_auth=None, on_make_sheet=None):
         super().__init__(parent)
         self.setWindowTitle("세부 설정")
         # 안내문이 여러 줄이라 좁으면 줄이 자꾸 접힌다 → 예전(560/620)보다 30% 넓게
         self.setMinimumWidth(728)
         self.gauth = gauth
+        self._on_make_sheet = on_make_sheet       # [고객관리 시트 만들기](v1.47) — 앱이 만들고 저장까지 한다
         self.settings = settings
         # 백업/복원·동기화는 파일을 되돌린 뒤 화면까지 다시 그려야 해서 메인 창이 맡는다
         self._on_backup = on_backup
@@ -170,7 +171,14 @@ class SettingsDialog(QDialog):
         sl.addRow(self.chk_sheet)
         self.ed_sheet_id = QLineEdit()
         self.ed_sheet_id.setPlaceholderText("스프레드시트 주소를 붙여넣으세요")
-        sl.addRow("시트 주소", self.ed_sheet_id)
+        _sr = QHBoxLayout()
+        _sr.addWidget(self.ed_sheet_id, 1)
+        self.btn_make_sheet = QPushButton("고객관리 시트 만들기")
+        self.btn_make_sheet.setToolTip("빈 고객관리리스트를 내 구글 드라이브에 새로 만들고 이 칸에 주소를 넣습니다.")
+        self.btn_make_sheet.clicked.connect(self._make_sheet)
+        self.btn_make_sheet.setVisible(on_make_sheet is not None)
+        _sr.addWidget(self.btn_make_sheet)
+        sl.addRow("시트 주소", _sr)
         self.ed_sheet_name = QLineEdit()
         sl.addRow("시트(탭) 이름", self.ed_sheet_name)
         self.sp_expiry = QSpinBox()
@@ -521,6 +529,16 @@ class SettingsDialog(QDialog):
             self._on_status()
         else:
             QMessageBox.information(self, config.APP_NAME, "메인 창에서만 열 수 있습니다.")
+
+    def _make_sheet(self):
+        if self._on_make_sheet is None:
+            return
+        got = self._on_make_sheet(self)
+        if got:
+            url, tab = got
+            self.chk_sheet.setChecked(True)
+            self.ed_sheet_id.setText(url)
+            self.ed_sheet_name.setText(tab)
 
     def _open_rates(self):
         from .rate_dialog import RateDialog
