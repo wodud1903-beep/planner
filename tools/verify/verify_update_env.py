@@ -45,8 +45,9 @@ ok("지금 프로그램의 환경은 건드리지 않는다", "_PYI_ARCHIVE_FILE
 
 print("[2] 배치를 그 환경으로 돌린다")
 src = inspect.getsource(updater.apply_and_restart)
-ok("배치에 clean_env 를 넘긴다", "env=clean_env()" in src)
-ok("exe 폴더에서 돌린다", "cwd=tdir" in src)
+run_src = inspect.getsource(updater._run_bat)      # v1.44 — 배치 돌리기를 한곳(_run_bat)으로(사본 되돌리기도 쓴다)
+ok("배치에 clean_env 를 넘긴다", "_run_bat(" in src and "env=clean_env()" in run_src)
+ok("exe 폴더에서 돌린다", ", tdir)" in src and "cwd=cwd" in run_src)
 scr = updater.update_script("S", r"C:\a\일정관리기.exe", r"C:\a\일정관리기.exe.old", "L", 1, 2, "ST")
 ok("배치 안에서도 새로 풀라고 알린다", 'set "PYINSTALLER_RESET_ENVIRONMENT=1"' in scr)
 

@@ -128,6 +128,133 @@ def _rm(path: str) -> None:
         pass
 
 
+# ---------------------------------------------------------------------------
+# 진짜 프로그램 파일 · 남은 사본(v1.44)
+# ---------------------------------------------------------------------------
+# 지점장 PC(2026-11-30): 바탕화면에 '_update_일정관리기.exe' 두 개 · '_update_일정관리기.exe.old' 가 남아
+# 지워지지 않았고, 업데이트를 해도 다시 켜면 옛 판이 떴다.
+#   ① 교체 배치가 새 파일을 '복사' 한 뒤 받아 둔 '_update_…' 를 지우는데, 백신이 막 받은 exe 를 검사하느라
+#     붙잡고 있으면 지우기가 조용히 실패해 남는다(아이콘이 같아 진짜 프로그램처럼 보인다).
+#   ② 그 사본을 한 번 켜면 그 뒤 업데이트는 **지금 도는 파일(그 사본)** 을 바꿨다 — 사본은 새 판이 되고
+#     진짜 '일정관리기.exe' 는 옛 판에 머물러, 바로 가기 · PC 시작으로 켜면 옛 판. 그 사본의 '.old' ·
+#     '_update__update_…' 가 또 생겼다. 도는 동안엔 그 파일들을 지울 수도 없다.
+# → 교체는 '옮기기(move)' 로(받아 둔 파일이 남지 않는다) · 업데이트는 늘 진짜 파일에 · 사본으로 켜지면
+#   스스로 진짜 자리로 옮겨 다시 켠다(heal_stray_copy) · 켤 때 남은 사본 · .old 를 지운다(cleanup_leftovers).
+STAGE_PREFIX = "_update_"
+HEAL_MARK = "update_heal.json"
+
+
+def real_exe(path: str = "") -> str:
+    """진짜 프로그램 파일 경로 — 이름 앞의 '_update_' 를 모두 떼고 끝의 '.old' 를 뗀다."""
+    p = path or sys.executable
+    d, b = os.path.split(p)
+    while b.lower().startswith(STAGE_PREFIX):
+        b = b[len(STAGE_PREFIX):]
+    if b.lower().endswith(".exe.old"):
+        b = b[:-4]
+    return os.path.join(d, b)
+
+
+def is_stray(path: str = "") -> bool:
+    """이 파일이 진짜가 아니라 업데이트가 남긴 사본('_update_…' · '….old')인가."""
+    p = path or sys.executable
+    return os.path.normcase(real_exe(p)) != os.path.normcase(p)
+
+
+def leftover_files(exe_path: str = "", running: str = "") -> list:
+    """진짜 파일 옆에 남은 업데이트 사본들('_update_…exe' · '….exe.old' · '_update_….exe.old').
+
+    running — 지금 도는 파일(지우면 안 된다). 기본은 sys.executable.
+    """
+    real = real_exe(exe_path)
+    d, base = os.path.split(real)
+    bl = base.lower()
+    me = os.path.normcase(os.path.abspath(running or sys.executable))
+    out = []
+    try:
+        names = os.listdir(d or ".")
+    except OSError:
+        return out
+    for name in names:
+        nl = name.lower()
+        if nl == bl or not (nl.startswith(STAGE_PREFIX) or nl.endswith(".old")):
+            continue
+        core = nl
+        while core.startswith(STAGE_PREFIX):
+            core = core[len(STAGE_PREFIX):]
+        if core.endswith(".old"):
+            core = core[:-4]
+        if core != bl:
+            continue                       # 다른 프로그램 파일은 건드리지 않는다
+        full = os.path.join(d, name)
+        if os.path.normcase(os.path.abspath(full)) == me or not os.path.isfile(full):
+            continue
+        out.append(full)
+    return sorted(out)
+
+
+def cleanup_leftovers(exe_path: str = "", running: str = "") -> list:
+    """남은 사본을 지운다 → 지운 것. 아직 도는(잠긴) 것은 다음에 켤 때 다시."""
+    gone = []
+    for f in leftover_files(exe_path, running):
+        try:
+            os.remove(f)
+            gone.append(f)
+        except OSError:
+            pass
+    return gone
+
+
+def heal_stray_copy() -> bool:
+    """사본('_update_…')으로 켜졌으면 진짜 자리로 옮겨 다시 켠다 → True 면 이 프로세스는 바로 끝낸다.
+
+    사본이 진짜보다 새것(또는 같음)이면 진짜 파일을 사본으로 바꾸고, 옛것이면 사본만 지운다. 둘 다 진짜
+    파일을 다시 켠다. 10분 안에 같은 사본으로 또 켜지면(옮기기가 안 됐다) 그냥 켜서 쓰게 둔다 — 앱이
+    안 켜지는 고리에 빠지지 않게.
+    """
+    if not is_frozen() or sys.platform != "win32" or not is_stray():
+        return False
+    me = sys.executable
+    mark = config.base_dir() / HEAL_MARK
+    try:
+        o = json.loads(mark.read_text(encoding="utf-8"))
+        if o.get("from") == me and time.time() - float(o.get("at") or 0) < 600:
+            return False
+    except Exception:
+        pass
+    try:
+        config.atomic_write(mark, json.dumps({"from": me, "at": time.time()}, ensure_ascii=False))
+    except Exception:
+        return False
+    real = real_exe()
+    try:
+        newer = (not os.path.exists(real)) or os.path.getmtime(me) >= os.path.getmtime(real) - 2
+    except OSError:
+        newer = True
+    tdir = os.path.dirname(real) or "."
+    if newer:
+        script = update_script(me, real, real + ".old", str(_log_path()), os.getpid(),
+                               _parent_if_bootloader(), str(_status_path()))
+    else:
+        script = drop_script(me, real, str(_log_path()), os.getpid(), _parent_if_bootloader())
+    _run_bat("planner_heal.bat", script, tdir)
+    return True
+
+
+def _run_bat(name: str, script: str, cwd: str) -> None:
+    bat = os.path.join(tempfile.gettempdir(), name)
+    # cmd 는 배치를 시스템 ANSI 코드페이지로 읽으므로 mbcs 로 저장(한글 경로 대응).
+    try:
+        with open(bat, "w", encoding="mbcs") as f:
+            f.write(script)
+    except (LookupError, UnicodeEncodeError):
+        with open(bat, "w", encoding="utf-8") as f:
+            f.write("chcp 65001 >nul\n" + script)
+    # 깨끗한 환경으로 · exe 폴더에서 돌린다(옛 판의 임시 폴더를 새 판이 물려받지 않게 — clean_env)
+    subprocess.Popen(["cmd", "/c", bat], env=clean_env(), cwd=cwd,
+                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
+
 def download(asset_url: str, progress=None) -> str:
     """자산을 임시 파일로 내려받고 경로 반환.
 
@@ -195,10 +322,14 @@ def apply_and_restart(new_exe: str) -> None:
     """
     if not is_frozen() or sys.platform != "win32":
         raise RuntimeError("실행 파일(exe) 상태에서만 자동 교체할 수 있습니다.")
-    target = sys.executable
+    # 늘 **진짜 파일** 을 바꾼다 — 사본('_update_…')으로 켜져 있어도(v1.44). 그 사본은 끝난 뒤 지운다.
+    target = real_exe()
+    stray = sys.executable if is_stray() else ""
     tdir = os.path.dirname(target) or "."
     base = os.path.basename(target)
-    staged = os.path.join(tdir, "_update_" + base)
+    staged = os.path.join(tdir, STAGE_PREFIX + base)
+    while os.path.normcase(staged) == os.path.normcase(sys.executable):
+        staged = os.path.join(tdir, STAGE_PREFIX + os.path.basename(staged))   # 지금 도는 사본과 겹치지 않게
     old_full = target + ".old"
     try:
         if os.path.exists(staged):
@@ -215,19 +346,8 @@ def apply_and_restart(new_exe: str) -> None:
     except Exception:
         pass
 
-    bat = os.path.join(tempfile.gettempdir(), "planner_update.bat")
-    script = update_script(staged, target, old_full, log, pid, ppid, status)
-    # cmd 는 배치를 시스템 ANSI 코드페이지로 읽으므로 mbcs 로 저장(한글 경로 대응).
-    try:
-        with open(bat, "w", encoding="mbcs") as f:
-            f.write(script)
-    except (LookupError, UnicodeEncodeError):
-        # 폴백: mbcs 불가 환경이면 UTF-8 + chcp 65001
-        with open(bat, "w", encoding="utf-8") as f:
-            f.write("chcp 65001 >nul\n" + script)
-    # 깨끗한 환경으로 · exe 폴더에서 돌린다(옛 판의 임시 폴더를 새 판이 물려받지 않게 — clean_env)
-    subprocess.Popen(["cmd", "/c", bat], env=clean_env(), cwd=tdir,
-                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    script = update_script(staged, target, old_full, log, pid, ppid, status, stray=stray)
+    _run_bat("planner_update.bat", script, tdir)
 
 
 
@@ -260,7 +380,7 @@ def clean_env() -> dict:
 
 
 def update_script(staged: str, target: str, old_full: str, log: str, pid: int,
-                  ppid: int = 0, status: str = "") -> str:
+                  ppid: int = 0, status: str = "", stray: str = "") -> str:
     """교체 배치 본문. apply_and_restart 가 파일로 써서 돌린다.
 
     따로 떼어 둔 것은 검사(tools/verify/verify_update.py)가 이 글을 그대로 받아
@@ -270,6 +390,7 @@ def update_script(staged: str, target: str, old_full: str, log: str, pid: int,
     ppid — 한 파일 exe(PyInstaller)는 프로세스가 둘이다(풀어 놓는 부모 + 실제로 도는
     자식). 자식(pid)만 기다리면 부모가 아직 exe 를 쥐고 있을 수 있어 둘 다 기다린다.
     status — 결과 한 줄(ok / fail missing / fail locked). 다음에 켤 때 읽고 알려 준다.
+    stray — 사본('_update_…')으로 켜져 있던 판이면 그 파일. 교체가 끝나면 지운다(v1.44).
     """
     # 배치는 윈도에서만 돈다 — 경로도 윈도 규칙(ntpath)으로 자른다
     # (윈도에선 os.path 가 곧 ntpath 라 같고, 검사 환경에서도 똑같이 나온다)
@@ -285,6 +406,7 @@ set "LOG={log}"
 set "STATUS={status}"
 set "PID={pid}"
 set "PPID={ppid}"
+set "STRAY={stray}"
 set "PYINSTALLER_RESET_ENVIRONMENT=1"
 echo [update] start SRC=%SRC% DST=%DST% PID=%PID% PPID=%PPID% > "%LOG%"
 
@@ -320,6 +442,8 @@ echo [update] old process ended (waited !N!s) >> "%LOG%"
 timeout /t 1 /nobreak >nul
 
 rem 2) 새 파일로 교체 (최대 60회 재시도, 잠겨 있으면 rename 트릭)
+rem    ⚠️ 복사(copy)가 아니라 **옮기기(move)** 다(v1.44) — 복사 뒤 받아 둔 파일을 지우면 백신이 막 받은
+rem       exe 를 붙잡고 있어 조용히 실패해 '_update_…' 가 바탕화면에 남았다(진짜처럼 보여 켜게 된다).
 rem    ⚠️ 직전 판(.old) 지우기는 **고리 밖에서 한 번만** 한다. 예전엔 고리 첫 줄에
 rem       있어서, 원본을 .old 로 비켜 둔 다음 바퀴에 그 원본을 지웠다 — 끝내 복사가
 rem       안 되면 새 판도 옛 판도 없어 프로그램이 아예 사라졌다.
@@ -330,12 +454,12 @@ set /a N=0
 :copyloop
 rem 받아 둔 새 파일이 없어졌으면(백신이 지운 경우가 많다) 기다려도 소용없다
 if not exist "%SRC%" goto srcgone
-copy /Y "%SRC%" "%DST%" >nul 2>&1
+move /Y "%SRC%" "%DST%" >nul 2>&1
 if not errorlevel 1 goto copied
 rem 아직 잠겨 있으면: 실행 파일도 '이름 변경'은 허용됨 → 비켜 놓고 복사
 rem (이미 비켜 뒀으면 다시 비키지 않는다 — 비켜 둔 원본을 덮지 않게)
 if exist "%DST%" if not exist "%OLD%" ren "%DST%" "{old_name}" >nul 2>&1
-copy /Y "%SRC%" "%DST%" >nul 2>&1
+move /Y "%SRC%" "%DST%" >nul 2>&1
 if not errorlevel 1 goto copied
 set /a N+=1
 if !N! gtr 60 goto giveup
@@ -350,10 +474,18 @@ timeout /t 2 /nobreak >nul
 explorer.exe "%DST%"
 echo [update] relaunched >> "%LOG%"
 
-rem 4) 정리 — 직전 버전(%OLD%)은 남겨둔다.
-rem     새 exe 가 못 뜨는 경우 되돌릴 수단이 이것뿐이라 지우면 안 된다.
-del "%SRC%" >nul 2>&1
-goto done
+rem 4) 정리 — 직전 버전(%OLD%)은 남겨둔다(새 판이 잘 켜지면 그 판이 지운다 — cleanup_leftovers).
+rem    사본으로 켜져 있던 판이면 그 사본도 지운다(이미 끝났다 — 몇 번 다시 해 본다).
+if exist "%SRC%" del "%SRC%" >nul 2>&1
+if "%STRAY%"=="" goto done
+set /a N=0
+:straydel
+del "%STRAY%" >nul 2>&1
+if not exist "%STRAY%" goto done
+set /a N+=1
+if !N! gtr 10 goto done
+timeout /t 1 /nobreak >nul
+goto straydel
 :srcgone
 echo [update] NEW FILE MISSING - removed by antivirus? >> "%LOG%"
 echo fail missing> "%STATUS%"
@@ -367,6 +499,48 @@ if not exist "%DST%" if exist "%OLD%" ren "%OLD%" "{base}" >nul 2>&1
 if exist "%DST%" echo [update] old version restored >> "%LOG%"
 if exist "%DST%" explorer.exe "%DST%"
 :done
+del "%~f0" >nul 2>&1
+"""
+
+
+def drop_script(stray: str, target: str, log: str, pid: int, ppid: int = 0) -> str:
+    """사본이 진짜보다 옛것일 때 — 사본이 끝나기를 기다려 지우고 진짜를 켠다(heal_stray_copy)."""
+    return f"""@echo off
+setlocal enableextensions enabledelayedexpansion
+set "SRC={stray}"
+set "DST={target}"
+set "LOG={log}"
+set "PID={pid}"
+set "PPID={ppid}"
+set "PYINSTALLER_RESET_ENVIRONMENT=1"
+echo [heal] drop old copy %SRC% >> "%LOG%"
+set /a N=0
+:waitproc
+tasklist /FI "PID eq %PID%" 2>nul | find "%PID%" >nul
+if errorlevel 1 goto waitparent
+set /a N+=1
+if !N! gtr 30 goto gone
+timeout /t 1 /nobreak >nul
+goto waitproc
+:waitparent
+if "%PPID%"=="0" goto gone
+tasklist /FI "PID eq %PPID%" 2>nul | find "%PPID%" >nul
+if errorlevel 1 goto gone
+set /a N+=1
+if !N! gtr 30 goto gone
+timeout /t 1 /nobreak >nul
+goto waitparent
+:gone
+set /a N=0
+:dropdel
+del "%SRC%" >nul 2>&1
+if not exist "%SRC%" goto launch
+set /a N+=1
+if !N! gtr 10 goto launch
+timeout /t 1 /nobreak >nul
+goto dropdel
+:launch
+if exist "%DST%" explorer.exe "%DST%"
 del "%~f0" >nul 2>&1
 """
 
@@ -521,11 +695,18 @@ def kill_other_instances() -> int:
     if sys.platform != "win32":
         return 0
     me = {os.getpid(), os.getppid()}
-    name = os.path.basename(sys.executable)
+    name = os.path.basename(real_exe())
     n = 0
-    for _nm, pid in _tasklist(f"IMAGENAME eq {name}"):
-        if pid in me:
+    # 진짜 이름으로 도는 것 + 업데이트 사본 이름('_update_…')으로 도는 것(v1.44) — 사본으로 켜 둔 옛 판이
+    # 남아 있으면 새 판이 그 창만 불러오고 꺼져 계속 옛 판이 보였다.
+    rows = _tasklist(f"IMAGENAME eq {name}") + [
+        (nm, pid) for nm, pid in _tasklist(f"IMAGENAME eq {STAGE_PREFIX}*")
+        if os.path.basename(real_exe(nm)).lower() == name.lower()]
+    seen = set()
+    for _nm, pid in rows:
+        if pid in me or pid in seen:
             continue
+        seen.add(pid)
         try:
             subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True,
                            timeout=10, creationflags=_no_window())
