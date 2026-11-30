@@ -544,6 +544,99 @@ win6.close()
 mwsrc = (SRC / "main_window.py").read_text(encoding="utf-8")
 ok("앱 창 · 다른 창에는 투명도를 걸지 않는다", "setWindowOpacity" not in mwsrc)
 
+print("\n[11] v1.53 — 승리 화면")
+import base64 as _b64  # noqa: E402
+from PySide6.QtGui import QImage as _QImage, QColor as _QColor  # noqa: E402
+from PySide6.QtCore import QBuffer as _QBuffer, QByteArray as _QBA  # noqa: E402
+_img = _QImage(60, 80, _QImage.Format_RGB32)
+_img.fill(_QColor(128, 128, 128))
+_ba = _QBA()
+_buf = _QBuffer(_ba)
+_buf.open(_QBuffer.WriteOnly)
+_img.save(_buf, "JPG")
+JPG = bytes(_ba)
+tposts = []
+
+
+def post_trophy(url, json=None, timeout=0, headers=None):
+    tposts.append(json)
+    return Resp(200, {"type": "image/jpeg", "image": _b64.b64encode(JPG).decode()})
+
+
+try:
+    omok.trophy_path().unlink()
+except FileNotFoundError:
+    pass
+ok("사진이 없으면 빈 값", omok.cached_trophy() == b"")
+got = omok.fetch_trophy(Auth(), post=post_trophy)
+ok("서버에서 받아(로그인 토큰과 함께) 이 PC 에 둔다", got == JPG and tposts == [{"action": "trophy"}]
+   and omok.cached_trophy() == JPG)
+try:
+    omok.fetch_trophy(Auth(), post=lambda *a, **k: Resp(200, {"image": "!!!"}))
+    ok("깨진 사진은 OmokError", False)
+except omok.OmokError as e:
+    ok("깨진 사진은 OmokError(받아 둔 것은 그대로)", e.code == "trophy" and omok.cached_trophy() == JPG)
+fc7, fl7 = FakeCaller(), FakeLink()
+hub7 = omok.Hub(Auth(), link=fl7, caller=fc7)
+hub7.member_fetch = lambda auth: []
+fetched = []
+hub7.trophy_fetch = lambda auth: fetched.append(1)
+live = dict(room, id="g1", topic="omok-room-g1", updated_at="2026-12-01T00:00:00Z")
+old_done = dict(room, id="g2", topic="omok-room-g2", status="done", winner=B, updated_at="2026-12-01T00:00:00Z")
+fc7.done.emit("hello", {"email": A, "inbox": "omok-inbox-a7", "rooms": [live, old_done]}, "")
+ok("사진이 이미 있으면 다시 받지 않는다", fetched == [])
+win7 = OmokWindow(hub7)
+win7.resize(900, 640)
+win7.show()
+win7.list.setCurrentRow([win7.list.item(i).data(Qt.UserRole) for i in range(win7.list.count())].index("g2"))
+app.processEvents()
+ok("이미 끝나 있던 판을 열면 띄우지 않는다", not win7.fx.isVisible())
+win7.list.setCurrentRow([win7.list.item(i).data(Qt.UserRole) for i in range(win7.list.count())].index("g1"))
+app.processEvents()
+fl7.message.emit("omok-room-g1", "room", dict(live, moves=mv(*[(i, 7, "b") for i in range(5)]), status="done",
+                                             winner=B, updated_at="2026-12-01T00:01:00Z"))
+app.processEvents()
+ok("두는 중이던 판이 끝나면 — 창 전체를 덮는 승리 화면", win7.fx.isVisible() and win7.fx.geometry() == win7.rect())
+ok("…\"'이메일' 님이 이겼습니다\" — 이긴 사람 이메일(진 쪽 화면에도)", win7.fx.winner == B)
+ok("…사진을 함께", win7.fx.pix is not None and not win7.fx.pix.isNull() and win7.fx.pix.width() == 60)
+img7 = win7.fx.grab()
+ok("…그려진다(어두운 막 위에)", not img7.isNull() and img7.width() == win7.width())
+win7.fx._step()
+ok("…꽃가루가 움직인다", len(win7.fx._pieces) == win7.fx.PIECES and win7.fx._tick.isActive())
+QTest.mouseClick(win7.fx, Qt.LeftButton, Qt.NoModifier, QPoint(10, 10))
+ok("누르면 닫힌다", not win7.fx.isVisible() and not win7.fx._tick.isActive())
+ok("저절로도 닫힌다(7초)", win7.fx.SHOW_MS == 7000)
+fl7.message.emit("omok-room-g1", "room", dict(live, status="playing", winner=None, moves=[], round=2,
+                                             updated_at="2026-12-01T00:02:00Z"))
+fl7.message.emit("omok-room-g1", "room", dict(live, status="done", winner="draw", round=2,
+                                             updated_at="2026-12-01T00:03:00Z"))
+ok("무승부면 띄우지 않는다", not win7.fx.isVisible())
+fl7.message.emit("omok-room-g1", "room", dict(live, status="playing", winner=None, moves=[], round=3,
+                                             updated_at="2026-12-01T00:04:00Z"))
+omok.trophy_path().unlink()
+fc7.calls.clear()
+fl7.message.emit("omok-room-g1", "room", dict(live, status="done", winner=A, round=3,
+                                             updated_at="2026-12-01T00:05:00Z"))
+app.processEvents()
+ok("기권 · 내가 이겨도 — 사진이 없으면 글씨부터 띄우고 사진을 받으러 간다", win7.fx.isVisible()
+   and win7.fx.winner == A and win7.fx.pix is None)
+t0 = _t.time()
+while hub7._trophy_busy and _t.time() - t0 < 5:
+    app.processEvents()
+omok.trophy_path().write_bytes(JPG)
+hub7.trophy_ready.emit()
+ok("…사진이 도착하면 떠 있는 화면에 끼워 넣는다", win7.fx.pix is not None and not win7.fx.pix.isNull())
+win7.fx.dismiss()
+win7.close()
+import subprocess as _sp  # noqa: E402
+tracked = _sp.run(["git", "ls-files"], cwd=_ROOT, capture_output=True, text=True).stdout.split()
+ok("승리 사진은 저장소 · 앱에 넣지 않는다(서버의 비공개 통에만)", not any(
+   f.lower().endswith((".jpg", ".jpeg")) or "trophy" in f.lower() or "omok_win." in f for f in tracked))
+fn2 = (_ROOT / "supabase/functions/omok/index.ts").read_text(encoding="utf-8")
+ok("서버 — 로그인한 사람에게만 사진(비공개 통 omok/win.jpg)", 'act === "trophy"' in fn2
+   and fn2.index('act === "trophy"') > fn2.index('if (!me) return json({ error: "auth" }, 401)')
+   and 'storage.from("omok").download("win.jpg")' in fn2)
+
 print("\n[7] 서버 · 지킬 것")
 fn = (_ROOT / "supabase/functions/omok/index.ts").read_text(encoding="utf-8")
 ok("서버 — 구글에 직접 물어 사람을 정한다", "oauth2/v3/userinfo" in fn and 'json({ error: "auth" }, 401)' in fn)

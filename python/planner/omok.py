@@ -38,6 +38,7 @@ NETWORK_ERRORS = {
     "not_yours": "내 방이 아닙니다.",
     "not_done": "판이 끝나야 한 판 더 할 수 있습니다.",
     "members": "회원 목록을 받지 못했습니다 — [새로고침] 을 눌러 다시 받아 주세요.",
+    "trophy": "승리 사진을 받지 못했습니다.",
 }
 
 
@@ -362,6 +363,36 @@ def member_emails(auth, get=None) -> list:
         raise OmokError("members")
 
 
+def trophy_path():
+    """승리 화면 사진(v1.53) — 서버에서 한 번 받아 이 PC 에 둔다(앱 · 저장소에는 넣지 않는다)."""
+    return config.base_dir() / "omok_win.jpg"
+
+
+def fetch_trophy(auth, post=None) -> bytes:
+    """오목 서버에서 승리 사진을 받아 저장한다 → 그림 바이트. 못 받으면 OmokError."""
+    import base64
+    j = call(auth, "trophy", post=post)
+    try:
+        data = base64.b64decode(str(j.get("image") or ""), validate=True)
+    except Exception:
+        raise OmokError("trophy")
+    if len(data) < 100:
+        raise OmokError("trophy")
+    try:
+        trophy_path().write_bytes(data)
+    except Exception:
+        pass
+    return data
+
+
+def cached_trophy() -> bytes:
+    try:
+        b = trophy_path().read_bytes()
+        return b if len(b) >= 100 else b""
+    except Exception:
+        return b""
+
+
 # ---------------------------------------------------------------------------
 # 날짜 글자 세 번 누르기(숨은 메뉴)
 # ---------------------------------------------------------------------------
@@ -428,6 +459,7 @@ class Hub(QObject):
     link_state = Signal(bool)
     created = Signal(object)
     members_ready = Signal(str)              # 회원 목록을 받았다(오류면 그 글)
+    trophy_ready = Signal()                  # 승리 사진을 받았다(v1.53)
     ONLINE_SEC = 25
 
     def __init__(self, auth, parent=None, link=None, caller=None, clock=None):
@@ -439,6 +471,8 @@ class Hub(QObject):
         self.members: list = []                # 일정관리기 회원 이메일(초대 고르기, v1.50 — 누구나)
         self._members_busy = False
         self.member_fetch = member_emails      # 검사가 바꿔 끼운다
+        self.trophy_fetch = fetch_trophy       # 검사가 바꿔 끼운다
+        self._trophy_busy = False
         self.prefs = load_prefs()
         self._seen: dict = {}                  # 방 id → 상대 신호를 받은 때
         self._clock = clock or time.monotonic
@@ -502,6 +536,29 @@ class Hub(QObject):
                 err = error_text("members")
             self._members_busy = False
             self.members_ready.emit(err)
+        threading.Thread(target=work, daemon=True).start()
+
+    def trophy(self) -> bytes:
+        """승리 사진(없으면 b"" — 그때는 뒤에서 받아 두고 trophy_ready)."""
+        b = cached_trophy()
+        if not b:
+            self.load_trophy()
+        return b
+
+    def load_trophy(self):
+        if self._trophy_busy or cached_trophy():
+            return
+        self._trophy_busy = True
+
+        def work():
+            try:
+                self.trophy_fetch(self.auth)
+                ok = True
+            except Exception:
+                ok = False
+            self._trophy_busy = False
+            if ok:
+                self.trophy_ready.emit()
         threading.Thread(target=work, daemon=True).start()
 
     def invites(self) -> list:
@@ -592,6 +649,7 @@ class Hub(QObject):
             self.rooms_changed.emit()
             self.ready.emit()
             self.load_members()
+            self.load_trophy()                   # 승리 화면 사진 — 처음 한 번만 받아 둔다
             return
         if isinstance(res.get("room"), dict):
             self.apply(res["room"], quiet=True)

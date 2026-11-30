@@ -12,8 +12,10 @@
 //     decline {room}       → {ok}
 //     move {room,x,y}      → {room}                      차례 · 빈칸 · 15×15 를 서버가 확인하고 다섯(이상)이면 승
 //     resign {room} · rematch {room} · leave {room} · state {room}
+//     trophy               → {type, image(base64)}       승리 화면 사진(v1.53, 로그인한 사람만)
 //     ping                 → {ok}                        (로그인 없이) 프로젝트가 잠들지 않게 — 하루 한 번
 //   실시간: 판이 바뀌면 방 채널(omok-room-<방 id>)과 상대 초대함으로 'room' 을 보낸다(Realtime 브로드캐스트).
+//   승리 사진: 비공개 저장소(Storage 'omok' 통 · win.jpg — 공개 저장소에는 넣지 않는다)를 이 함수만 읽어 준다.
 //   방 id(무작위 uuid)와 초대함 이름은 이 함수가 확인한 사람에게만 알려 준다. 표는 RLS 로 막아 이 함수만 읽고 쓴다.
 import { createClient } from "npm:@supabase/supabase-js@2";
 
@@ -90,6 +92,19 @@ function five(moves: { x: number; y: number; c: string }[], x: number, y: number
   return false;
 }
 
+let _trophy: { type: string; image: string } | null = null;
+/** 승리 화면 사진 — 비공개 통에서 한 번 읽어 base64 로 들고 있는다. */
+async function trophy() {
+  if (_trophy) return _trophy;
+  const { data, error } = await db.storage.from("omok").download("win.jpg");
+  if (error || !data) return null;
+  const bytes = new Uint8Array(await data.arrayBuffer());
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  _trophy = { type: data.type || "image/jpeg", image: btoa(bin) };
+  return _trophy;
+}
+
 async function getRoom(id: string): Promise<Row | null> {
   if (!/^[0-9a-f-]{36}$/.test(id || "")) return null;
   const { data } = await db.from("omok_rooms").select("*").eq("id", id).maybeSingle();
@@ -137,6 +152,10 @@ Deno.serve(async (req) => {
 
   if (act === "hello") return json({ email: me, inbox: await inbox(me), rooms: await myRooms(me) });
   if (act === "list") return json({ rooms: await myRooms(me) });
+  if (act === "trophy") {
+    const t = await trophy();
+    return t ? json(t) : json({ error: "trophy" }, 404);
+  }
 
   if (act === "create") {
     const inv = [...new Set((Array.isArray(b.invite) ? b.invite : []).map((e: unknown) =>

@@ -130,3 +130,9 @@ OMOK_LAST = "#E5482F"          # 마지막 수 점
 OMOK_WIN = "#E5482F"           # 이긴 줄 테두리
 OMOK_ONLINE = "#2E9E4F"        # 상대 접속 중 점
 OMOK_OFFLINE = "#9A9A9A"
+
+# 승리 화면(v1.53) — 오목 창 위에 덮는 어두운 막 · 큰 글씨 · 꽃가루
+OMOK_FX_SHADE = "#0E0F14"      # 막(반투명으로 깐다)
+OMOK_FX_TEXT = "#FFFFFF"
+OMOK_FX_GOLD = "#FFD54A"       # '이겼습니다' 강조 · 사진 테두리
+OMOK_FX_CONFETTI = ("#FF5A5F", "#FFD54A", "#3DDC97", "#4EA8FF", "#B07CFF", "#FF9F43")

@@ -10,7 +10,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QPainter, QPen
+from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QComboBox, QDialog, QDialogButtonBox, QFrame, QHBoxLayout, QLabel, QListWidget,
     QListWidgetItem, QMessageBox, QPushButton, QSizePolicy, QSlider, QSplitter, QVBoxLayout, QWidget,
@@ -223,6 +223,136 @@ class InviteDialog(QDialog):
         self.accept()
 
 
+class WinOverlay(QWidget):
+    """승리 화면(v1.53) — 오목 창 전체를 덮는다. "'이메일' 님이 이겼습니다!" 큰 글씨 + 사진 + 꽃가루.
+
+    판이 '두는 중 → 끝(이긴 사람 있음)' 으로 바뀌는 순간 두 사람 화면 모두에 뜬다(기권도). 누르거나
+    SHOW_MS 가 지나면 닫힌다. 사진은 서버가 로그인한 사람에게만 주는 것(omok.trophy) — 없으면 글씨만.
+    """
+
+    SHOW_MS = 7000
+    TICK_MS = 33
+    PIECES = 90
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setAttribute(Qt.WA_NoSystemBackground, True)
+        self.setCursor(Qt.PointingHandCursor)
+        self.winner = ""
+        self.pix = None
+        self._t = 0.0
+        self._pieces: list = []
+        self._tick = QTimer(self)
+        self._tick.timeout.connect(self._step)
+        self._life = QTimer(self)
+        self._life.setSingleShot(True)
+        self._life.timeout.connect(self.dismiss)
+        self.hide()
+
+    def play(self, winner: str, photo: bytes = b""):
+        import random as _r
+        self.winner = winner or ""
+        self.pix = None
+        if photo:
+            px = QPixmap()
+            if px.loadFromData(photo):
+                self.pix = px
+        self.setGeometry(self.parentWidget().rect())
+        self._t = 0.0
+        w, h = max(1, self.width()), max(1, self.height())
+        self._pieces = [{"x": _r.uniform(0, w), "y": _r.uniform(-h, 0), "vy": _r.uniform(2.5, 6.5),
+                         "vx": _r.uniform(-1.2, 1.2), "s": _r.uniform(5, 11), "a": _r.uniform(0, 360),
+                         "va": _r.uniform(-9, 9), "c": QColor(_r.choice(pal.OMOK_FX_CONFETTI))}
+                        for _ in range(self.PIECES)]
+        self.show()
+        self.raise_()
+        self._tick.start(self.TICK_MS)
+        self._life.start(self.SHOW_MS)
+
+    def set_photo(self, photo: bytes):
+        """사진이 늦게 도착했으면(처음 한 번) 떠 있는 동안 끼워 넣는다."""
+        if self.isVisible() and photo and self.pix is None:
+            px = QPixmap()
+            if px.loadFromData(photo):
+                self.pix = px
+                self.update()
+
+    def dismiss(self):
+        self._tick.stop()
+        self._life.stop()
+        self.hide()
+
+    def mousePressEvent(self, ev):
+        self.dismiss()
+
+    def _step(self):
+        self._t += self.TICK_MS / 1000.0
+        h = self.height()
+        for p in self._pieces:
+            p["x"] += p["vx"]
+            p["y"] += p["vy"]
+            p["a"] += p["va"]
+            if p["y"] > h + 20:
+                p["y"] = -20
+        self.update()
+
+    def paintEvent(self, ev):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setRenderHint(QPainter.SmoothPixmapTransform)
+        k = min(1.0, self._t / 0.35)                         # 0.35초 동안 커지며 나타난다
+        shade = QColor(pal.OMOK_FX_SHADE)
+        shade.setAlpha(int(215 * k))
+        p.fillRect(self.rect(), shade)
+        W, H = self.width(), self.height()
+        # 큰 글씨 — 'kim@example.com 님이' / '이겼습니다!'
+        pop = 0.6 + 0.4 * (1 - (1 - k) ** 3) + 0.04 * (1 - min(1.0, abs(self._t - 0.45) / 0.15)) * (self._t < 0.6)
+        f1 = QFont(self.font())
+        f1.setBold(True)
+        f1.setPixelSize(max(16, int(min(W, H) * 0.045 * pop)))
+        f2 = QFont(f1)
+        f2.setPixelSize(max(28, int(min(W, H) * 0.095 * pop)))
+        top = int(H * 0.07)
+        p.setPen(QColor(pal.OMOK_FX_TEXT))
+        p.setFont(f1)
+        r1 = QRectF(0, top, W, f1.pixelSize() * 1.6)
+        p.drawText(r1, Qt.AlignHCenter | Qt.AlignVCenter, f"{self.winner} 님이")
+        p.setPen(QColor(pal.OMOK_FX_GOLD))
+        p.setFont(f2)
+        r2 = QRectF(0, r1.bottom(), W, f2.pixelSize() * 1.35)
+        p.drawText(r2, Qt.AlignHCenter | Qt.AlignVCenter, "이겼습니다!")
+        # 사진 — 남은 높이에 맞춰, 금색 테두리
+        if self.pix is not None and not self.pix.isNull():
+            avail_h = H - r2.bottom() - H * 0.12
+            avail_w = W * 0.6
+            ph = max(40.0, avail_h) * pop
+            pw = ph * self.pix.width() / max(1, self.pix.height())
+            if pw > avail_w:
+                pw = avail_w
+                ph = pw * self.pix.height() / max(1, self.pix.width())
+            box = QRectF((W - pw) / 2, r2.bottom() + H * 0.03, pw, ph)
+            p.setPen(QPen(QColor(pal.OMOK_FX_GOLD), 5))
+            p.setBrush(Qt.NoBrush)
+            p.drawRoundedRect(box.adjusted(-4, -4, 4, 4), 10, 10)
+            p.drawPixmap(box.toRect(), self.pix)
+        # 꽃가루
+        p.setPen(Qt.NoPen)
+        for c in self._pieces:
+            p.save()
+            p.translate(c["x"], c["y"])
+            p.rotate(c["a"])
+            p.setBrush(c["c"])
+            p.drawRect(QRectF(-c["s"] / 2, -c["s"] / 4, c["s"], c["s"] / 2))
+            p.restore()
+        # 안내
+        hint = QFont(self.font())
+        hint.setPixelSize(13)
+        p.setFont(hint)
+        p.setPen(QColor(pal.OMOK_FX_TEXT))
+        p.drawText(QRectF(0, H - 34, W, 24), Qt.AlignHCenter | Qt.AlignVCenter, "아무 곳이나 누르면 닫힙니다")
+        p.end()
+
+
 class InvitePopup(QWidget):
     """초대 알림(v1.50) — 화면 맨 위 가운데, 다른 프로그램보다 위에. 앱 창이 숨어 있어도(트레이) 뜬다.
 
@@ -316,6 +446,10 @@ class OmokWindow(QWidget):
         self._poll.timeout.connect(self._poll_tick)
         self._here = QTimer(self)
         self._here.timeout.connect(self._here_tick)
+        # 승리 화면(v1.53) — 판이 끝나는 순간 두 사람 모두에게
+        self._status_seen = {rid: r.get("status") for rid, r in hub.rooms.items()}
+        self.fx = WinOverlay(self)
+        hub.trophy_ready.connect(lambda: self.fx.set_photo(omok.cached_trophy()))
         self._fill_list()
         self._show_room()
 
@@ -538,11 +672,26 @@ class OmokWindow(QWidget):
         self.lbl_conn.setText("  실시간 연결됨" if self.hub.link.connected else "  다시 연결하는 중… (판은 3초마다 새로 받습니다)")
 
     def _on_room(self, r):
+        rid = r.get("id") or ""
+        was = self._status_seen.get(rid)
+        self._status_seen[rid] = r.get("status")
+        if (rid == self.current and was == "playing" and r.get("status") == "done"
+                and r.get("winner") not in (None, "", "draw")):
+            self.celebrate(r.get("winner"))
         if r.get("id") == self.current:
             if r.get("status") == "closed":
                 self.current = ""
                 self.lbl_err.setText("방이 닫혔습니다(상대가 나갔거나 다른 사람이 먼저 들어왔습니다).")
             self._show_room()
+
+    def celebrate(self, winner: str):
+        """승리 화면을 띄운다(사진이 아직 없으면 받으면서 글씨부터)."""
+        self.fx.play(winner, self.hub.trophy())
+
+    def resizeEvent(self, ev):
+        super().resizeEvent(ev)
+        if self.fx.isVisible():
+            self.fx.setGeometry(self.rect())
 
     def select(self, rid: str):
         """초대 창에서 [참여] 했을 때 — 그 방을 고른다."""
