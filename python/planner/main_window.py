@@ -124,6 +124,37 @@ def _next_weekday(from_date: date, weekdays: str) -> date:
     return from_date + timedelta(days=7)
 
 
+def _startup_value() -> str:
+    """'PC 시작 시 실행' 에 적힌 경로("" = 없음)."""
+    if sys.platform != "win32":
+        return ""
+    try:
+        import winreg
+        key = winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                             r"Software\Microsoft\Windows\CurrentVersion\Run")
+        try:
+            return str(winreg.QueryValueEx(key, config.APP_ID)[0] or "")
+        except FileNotFoundError:
+            return ""
+        finally:
+            winreg.CloseKey(key)
+    except Exception:
+        return ""
+
+
+def _fix_startup_path() -> bool:
+    """'PC 시작 시 실행' 이 업데이트 사본('_update_…')이나 없는 파일을 가리키면 진짜 파일로 고친다(v1.44).
+
+    사본으로 켜져 있을 때 켠 '시작 시 실행' 은 그 사본을 적어 두어, PC 를 켜면 옛 사본이 떴다."""
+    v = _startup_value().strip().strip('"')
+    if not v:
+        return False
+    if updater.is_stray(v) or not os.path.exists(v):
+        _set_startup(True)
+        return True
+    return False
+
+
 def _startup_set() -> bool:
     if sys.platform != "win32":
         return False
@@ -152,8 +183,9 @@ def _set_startup(enable: bool):
                              0, winreg.KEY_SET_VALUE)
         try:
             if enable:
+                # 진짜 파일로 — 사본('_update_…')으로 켜져 있어도(v1.44, updater.real_exe)
                 winreg.SetValueEx(key, config.APP_ID, 0, winreg.REG_SZ,
-                                  f'"{sys.executable}"')
+                                  f'"{updater.real_exe()}"')
             else:
                 try:
                     winreg.DeleteValue(key, config.APP_ID)
@@ -492,6 +524,9 @@ class MainWindow(QMainWindow):
         self._upd_idle_timer.timeout.connect(self._try_pending_update)
         # 지난번 실행(업데이트 · 종료 · 두 번째 실행)이 남긴 임시 폴더를 켜고 1분 뒤 조용히 지운다(v1.28.1)
         self.schedule_temp_cleanup(60)
+        # 업데이트가 남긴 사본('_update_…' · '….old')을 지우고, 'PC 시작 시 실행' 이 사본을 가리키면
+        # 진짜 파일로 고친다(v1.44). 잘 켜진 뒤(1분)에 — 막 깔린 판이 못 뜨면 .old 로 되돌릴 수 있게.
+        QTimer.singleShot(60 * 1000, self._tidy_update_files)
 
         # 창이 뜬 직후 고객관리 시트를 자동으로 불러온다.
         # (백그라운드 스레드라 시작이 느려지지 않는다. 브리핑의 '안내멘트 미발송'
@@ -1121,6 +1156,23 @@ class MainWindow(QMainWindow):
         # [업데이트 확인] 을 눌렀다 — 묻지 않고 바로 받는다(v1.26, 요청)
         self._auto_updating = True
         self._begin_update(res, manual=True)
+
+    def _tidy_update_files(self):
+        if not updater.is_frozen() or sys.platform != "win32" or updater.is_stray():
+            return
+        try:
+            _fix_startup_path()
+        except Exception:
+            pass
+
+        def work():
+            try:
+                gone = updater.cleanup_leftovers()
+                if gone:
+                    crashlog.note("업데이트 사본 지움: " + ", ".join(os.path.basename(g) for g in gone))
+            except Exception:
+                pass
+        threading.Thread(target=work, daemon=True).start()
 
     def schedule_temp_cleanup(self, after_sec: int = 60) -> None:
         """남은 우리 임시 폴더(_MEI…)를 after_sec 뒤 뒤에서 지운다(updater.cleanup_old_temp)."""

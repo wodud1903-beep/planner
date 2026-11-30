@@ -132,6 +132,14 @@ def main() -> int:
             return 0
         import time as _time
         _time.sleep(1.5)                # 끝낸 옛 판이 소켓·파일을 놓을 때까지
+    # (이미 켜진 것이 없을 때만) 업데이트가 남긴 사본('_update_일정관리기.exe')으로 켜졌으면 진짜 자리로 옮겨 다시 켠다(v1.44).
+    # 사본으로 쓰면 그 뒤 업데이트가 사본만 바꿔, 진짜 파일(바로 가기 · PC 시작)은 옛 판에 머물렀다.
+    try:
+        if updater.heal_stray_copy():
+            updater.release_bootloader()
+            return 0
+    except Exception:
+        pass
     # 갑자기 꺼짐·멈춤을 기록한다(crashlog.py). 두 번째 실행은 위에서 이미 빠졌으므로
     # 여기는 '실제로 도는 하나' 만 지난다.
     prev_crash = crashlog.start()

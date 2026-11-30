@@ -137,6 +137,12 @@ def run(script: str, box: Box, max_steps=20000):
             a, b = q(cmd)[:2]
             errorlevel = box.copy(a, b)
             return
+        if low.startswith("move "):            # 옮기기 = 복사 + 원본 없앰(같은 볼륨이면 이름 바꾸기)
+            a, b = q(cmd)[:2]
+            errorlevel = box.copy(a, b)
+            if errorlevel == 0 and a != b:
+                box.files.pop(a, None)
+            return
         if low.startswith("ren "):
             a, newname = q(cmd)[:2]
             b = a.rsplit("\\", 1)[0] + "\\" + newname
@@ -173,6 +179,9 @@ b = run(SCRIPT, Box({DST: "v1", SRC: "v2", OLD: "v0"}))
 ok("새 판으로 바뀌었다", b.files.get(DST) == "v2")
 ok("새 판이 실행됐다", b.launched == ["v2"], b.launched)
 ok("지지난 판(.old)은 정리", OLD not in b.files)
+
+ok("받아 둔 '_update_' 파일이 남지 않는다(옮기기 — v1.44)", SRC not in b.files, b.files)
+ok("배치는 복사가 아니라 옮기기", 'move /Y "%SRC%" "%DST%"' in SCRIPT and 'copy /Y "%SRC%"' not in SCRIPT)
 
 print("\n[2] 대상이 잠겨 있음 — 비켜 두고 교체, 직전 판은 .old 로 남는다")
 b = run(SCRIPT, Box({DST: "v1", SRC: "v2"}, locked_dst=True))
@@ -219,6 +228,73 @@ ok("부모까지 끝낸다", 777 in b.killed, b.killed)
 ok("그리고 새 판으로", b.files.get(DST) == "v2" and b.launched == ["v2"], b.launched)
 b = run(SCRIPT2, Box({DST: "v1", SRC: "v2"}, alive={777: 10**6}))
 ok("부모만 남아도 끝내고 교체", 777 in b.killed and b.files.get(DST) == "v2")
+
+print("\n[9-1] 사본('_update_…')으로 켜져 있던 판 — 진짜 파일을 바꾸고 사본은 지운다(v1.44)")
+STRAY = SRC                                  # 사본으로 켜져 있었다
+SRC2 = DIR + r"\_update__update_일정관리기.exe"
+S3 = updater.update_script(SRC2, DST, OLD, r"C:\log.txt", 4242, 0, STATUS, stray=STRAY)
+b = run(S3, Box({DST: "v1", STRAY: "v2", SRC2: "v3"}))
+ok("진짜 파일이 새 판", b.files.get(DST) == "v3" and b.launched == ["v3"], b.files)
+ok("사본 · 받아 둔 파일 모두 없다", STRAY not in b.files and SRC2 not in b.files, b.files)
+H = updater.update_script(STRAY, DST, OLD, r"C:\log.txt", 4242, 0, STATUS)   # 사본 되돌리기(새것일 때)
+b = run(H, Box({DST: "v1", STRAY: "v2"}, alive={4242: 3}))
+ok("사본으로 켜면: 끝나길 기다려 진짜 자리로 옮기고 진짜를 켠다",
+   b.files.get(DST) == "v2" and STRAY not in b.files and b.launched == ["v2"], (b.files, b.launched))
+ok("…'replaced ok' 를 남긴다(남은 옛 판을 새 판이 넘겨받게)", "replaced ok" in b.files.get(r"C:\log.txt", ""))
+D = updater.drop_script(STRAY, DST, r"C:\log.txt", 4242, 0)
+b = run(D, Box({DST: "v3", STRAY: "v1"}, alive={4242: 2}))
+ok("옛 사본은 지우고 진짜를 켠다", STRAY not in b.files and b.launched == ["v3"], (b.files, b.launched))
+
+print("\n[9-2] 진짜 파일 이름 · 남은 사본 찾기")
+ok("'_update_' 를 뗀다", updater.real_exe(r"C:\a\_update_일정관리기.exe").endswith("\\일정관리기.exe".replace("\\\\", "\\"))
+   or updater.real_exe("/a/_update_일정관리기.exe") == "/a/일정관리기.exe")
+ok("겹쳐도 다 뗀다 · .old 도", updater.real_exe("/a/_update__update_일정관리기.exe.old") == "/a/일정관리기.exe")
+ok("진짜는 사본이 아니다", not updater.is_stray("/a/일정관리기.exe") and updater.is_stray("/a/_update_일정관리기.exe")
+   and updater.is_stray("/a/일정관리기.exe.old"))
+import tempfile as _tf0  # noqa: E402
+import os as _os0  # noqa: E402
+_d = _tf0.mkdtemp()
+for _n in ("일정관리기.exe", "_update_일정관리기.exe", "_update__update_일정관리기.exe",
+           "_update_일정관리기.exe.old", "일정관리기.exe.old", "업무자료검색.exe", "_update_업무자료검색.exe",
+           "메모.txt", "old.txt"):
+    open(_os0.path.join(_d, _n), "w").close()
+_real = _os0.path.join(_d, "일정관리기.exe")
+_left = [ _os0.path.basename(x) for x in updater.leftover_files(_real, running=_real)]
+ok("남은 사본 넷을 찾는다(다른 프로그램 · 다른 파일은 빼고)", sorted(_left) == sorted(
+    ["_update_일정관리기.exe", "_update__update_일정관리기.exe", "_update_일정관리기.exe.old",
+     "일정관리기.exe.old"]), _left)
+_run_stray = _os0.path.join(_d, "_update_일정관리기.exe")
+ok("지금 도는 사본은 빼고", "_update_일정관리기.exe" not in [_os0.path.basename(x) for x in
+                                                         updater.leftover_files(_real, running=_run_stray)])
+_gone = updater.cleanup_leftovers(_real, running=_real)
+ok("지운다", len(_gone) == 4 and sorted(_os0.listdir(_d)) == sorted(
+    ["일정관리기.exe", "업무자료검색.exe", "_update_업무자료검색.exe", "메모.txt", "old.txt"]), _os0.listdir(_d))
+ok("윈도 exe 가 아니면 사본 되돌리기는 하지 않는다", updater.heal_stray_copy() is False)
+_app = (_ROOT / "python" / "planner" / "app.py").read_text(encoding="utf-8")
+ok("켤 때 사본이면 진짜로 옮겨 다시 켠다(이미 켜진 것이 없을 때)",
+   _app.index("reply = _activate_existing()") < _app.index("updater.heal_stray_copy()"))
+_mw = (_ROOT / "python" / "planner" / "main_window.py").read_text(encoding="utf-8")
+ok("'PC 시작 시 실행' 은 진짜 파일 · 사본을 가리키면 고친다",
+   "f'\"{updater.real_exe()}\"'" in _mw and "def _fix_startup_path" in _mw)
+ok("켜고 1분 뒤 남은 사본 정리", "QTimer.singleShot(60 * 1000, self._tidy_update_files)" in _mw
+   and "updater.cleanup_leftovers()" in _mw)
+_rows = {"IMAGENAME eq 일정관리기.exe": [("일정관리기.exe", 11)],
+         "IMAGENAME eq _update_*": [("_update_일정관리기.exe", 22), ("_update_업무자료검색.exe", 33)]}
+_tl, _er = updater._tasklist, updater.real_exe
+updater._tasklist = lambda f: _rows.get(f, [])
+updater.real_exe = lambda p="": _er(p or "/x/일정관리기.exe")
+_killed = []
+import subprocess as _sp0  # noqa: E402
+_sr = _sp0.run
+_sp0.run = lambda args, **k: _killed.append(int(args[-1]))
+_plat = _sys.platform
+_sys.platform = "win32"                      # 이 함수는 윈도에서만 돈다 — 잠깐 윈도인 척
+try:
+    updater.kill_other_instances()
+finally:
+    updater._tasklist, updater.real_exe, _sp0.run = _tl, _er, _sr
+    _sys.platform = _plat
+ok("옛 판을 끝낼 때 사본 이름으로 도는 것도(다른 프로그램은 빼고)", sorted(_killed) == [11, 22], _killed)
 
 print("\n[10] 켤 때 쓰는 도우미 — 결과 읽기 · 자동 횟수 · 방금 깔렸나")
 import json as _json  # noqa: E402
