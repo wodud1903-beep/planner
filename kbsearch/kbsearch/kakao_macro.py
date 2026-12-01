@@ -66,6 +66,9 @@ from . import kakao_win as kw
 
 APP_TITLE = "A1Auto"
 MAX_CONSECUTIVE_FAIL = 3
+# 같은 사람에서 연달아 건너뛰면(목록 끝에서 ↓ 가 더 내려가지 않는다) 멈춘다(v1.56) — 이게 없으면 마지막 사람이
+# '같은 문구 받음' 으로 끝없이 건너뛰어졌다(그 건너뜀은 일부러 실패로 세지 않으므로 안전 중단이 안 걸렸다).
+MAX_SAME_SKIP = 3
 MSG_FOCUS_LOST = "카카오톡 창 이탈 — 오발송 방지"
 MODES = ("텍스트", "이미지", "이미지+텍스트")
 MODE_TEXT, MODE_IMAGE, MODE_IMAGE_TEXT = 0, 1, 2
@@ -98,6 +101,9 @@ TITLE_MAX = 100                     # 문구 제목 길이(예전 문구 서버�
 # v1.41 지점장: "업데이트 이력 로그는 현재 너무 긴데, 최대한 간결하게 — OO기능 추가/제거/변경 정도로만."
 # ---------------------------------------------------------------------------
 CHANGE_LOG = (
+    ("2026-12-01", "일정관리기 v1.56.0 · 업무자료검색 v1.19.0", (
+        "같은 사람 연속 3번 건너뛰면 중지 추가",
+    )),
     ("2026-11-30", "일정관리기 v1.43.0 · 업무자료검색 v1.15.0", (
         "발송 간격 기본값을 950 · 800 · 1400 으로 변경",
     )),
@@ -702,6 +708,8 @@ class MacroEngine:
         self.stop_count = 0
         self.skip_count = 0
         self.consecutive_fail = 0
+        self._skip_name = ""              # 연달아 건너뛴 사람 · 몇 번째인지(v1.56 — 목록 끝 알아채기)
+        self._skip_same = 0
         self.start_tick = 0
         self.kakao_pid = 0
         self.current_name = ""
@@ -857,6 +865,7 @@ class MacroEngine:
         self.ui.set_running(True)
         self.success_count = self.stop_count = self.skip_count = self.consecutive_fail = 0
         self.current_name = ""
+        self._skip_name, self._skip_same = "", 0
         self.start_tick = self.env.tick()
         self.ui.set_stats("성공: 0", "중단: 0", "건너뜀: 0", "0.0건/분")
         self.c = str_to_int_def(self.ui.count_text(), 0)
@@ -949,11 +958,11 @@ class MacroEngine:
         #      연속 실패로 세지 않는다 — 멈췄다 다시 돌릴 때 앞사람들을 건너뛰다 '안전 중단' 되지 않게. 그래서 3) 보다 먼저.
         seen = getattr(self.ui, "already_got", None)
         if seen is not None and seen(name):
-            self.pass_step(f"{SAME_SKIP}: {name}")
+            self.pass_step(f"{SAME_SKIP}: {name}", name)
             return
         # 3) 중복 검사(이름 정확히 같을 때)
         if self.store.sent_within_days(name, self.dupdays):
-            self.skip_step(f"최근 {self.dupdays}일 내 발송함: {name}")
+            self.skip_step(f"최근 {self.dupdays}일 내 발송함: {name}", name)
             return
         # 4) 보내기
         ok = True
@@ -1002,6 +1011,7 @@ class MacroEngine:
                 pass
         self.success_count += 1
         self.consecutive_fail = 0
+        self._skip_name, self._skip_same = "", 0
         # 5) 다음 방으로
         if not self.goto_next_room():
             return
@@ -1023,20 +1033,40 @@ class MacroEngine:
             return "fatal"
         return "ok"
 
-    def pass_step(self, reason: str) -> None:
-        """건너뜀(v1.41 K4) — 같은 문구를 이미 받은 사람. 로그 · 건너뜀 숫자는 skip_step 과 같고, 연속 실패로는 세지 않는다."""
+    def _same_skip_stop(self, name: str) -> bool:
+        """같은 사람을 연달아 건너뛰었나(v1.56) — MAX_SAME_SKIP 번째면 멈추고 True. 이름을 모르면 세지 않는다."""
+        key = (name or "").strip()
+        if not key:
+            return False
+        if key == self._skip_name:
+            self._skip_same += 1
+        else:
+            self._skip_name, self._skip_same = key, 1
+        if self._skip_same >= MAX_SAME_SKIP:
+            self.fatal_stop(f"같은 사람 연속 {self._skip_same}번 건너뜀({key}) — 목록 끝으로 보고 중지")
+            return True
+        return False
+
+    def pass_step(self, reason: str, name: str = "") -> None:
+        """건너뜀(v1.41 K4) — 같은 문구를 이미 받은 사람. 로그 · 건너뜀 숫자는 skip_step 과 같고, 연속 실패로는 세지 않는다.
+
+        다만 같은 사람을 연달아 MAX_SAME_SKIP 번 건너뛰면(목록 끝) 멈춘다(v1.56)."""
         self.ui.add_log(f"⏭ {stamp(self.env.now())} → 건너뜀: {reason}", "skip")
         self.skip_count += 1
+        if self._same_skip_stop(name):
+            return
         if not self.goto_next_room():
             return
         self.advance_and_check_end()
 
-    def skip_step(self, reason: str) -> None:
+    def skip_step(self, reason: str, name: str = "") -> None:
         self.ui.add_log(f"⏭ {stamp(self.env.now())} → 건너뜀: {reason}", "skip")
         self.skip_count += 1
         self.consecutive_fail += 1
         if self.consecutive_fail >= MAX_CONSECUTIVE_FAIL:
             self.fatal_stop(f"연속 {self.consecutive_fail}회 실패 — 안전 중단")
+            return
+        if self._same_skip_stop(name):
             return
         if not self.goto_next_room():
             return
