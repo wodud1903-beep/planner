@@ -62,7 +62,8 @@ new_remote = {"settings": {"textsleep": 1100, "nextsleep": 800, "imagesleep": 14
                            "at": "2026-12-01T00:00:00.000000Z"}}
 out, _push = km.merge(p.data, new_remote)
 ok("나중에 다른 PC 에서 고친 값이 이긴다", out["settings"]["textsleep"] == 1100)
-ok("수정로그 맨 위", km.CHANGE_LOG[0][0] == "2026-11-30" and "v1.43.0" in km.CHANGE_LOG[0][1])
+ok("수정로그에 v1.43 절(새것이 위라 맨 위가 아닐 수 있다)",
+   any(d == "2026-11-30" and "v1.43.0" in v for d, v, _l in km.CHANGE_LOG))
 _view = (SRC / "kakao_macro_view.py").read_text(encoding="utf-8")
 ok("매크로 화면이 켤 때 맞춘다(jy.ini 보다 먼저)",
    _view.index("self.prefs.apply_preset()") < _view.index("self.prefs.seed_from_ini()"))
