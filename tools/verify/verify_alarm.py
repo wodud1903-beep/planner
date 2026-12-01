@@ -183,6 +183,24 @@ ok("단추 네 개가 모두 화면 안",
 alarm_window.close_all()
 pump()
 
+print("\n[10] v1.55 — [다시 알림 ▾] 화살표 하나 · 메뉴가 알람 창 뒤로 숨지 않게")
+w = alarm_window.popup("다시 알림", MEMO)
+pump()
+ok("글자의 ▾ 하나만(Qt 가 따로 그리는 메뉴 화살표는 지운다)", w.btn_snooze.text() == "다시 알림 ▾"
+   and "::menu-indicator{image:none;width:0px;}" in w.btn_snooze.styleSheet()
+   and w.btn_snooze.menu() is w.snooze_menu)
+ok("메뉴도 맨 위 창(알람 창이 맨 위라서 — 안 그러면 '5분 뒤' 가 뒤로 숨었다)",
+   bool(w.snooze_menu.windowFlags() & Qt.WindowStaysOnTopHint)
+   and bool(w.windowFlags() & Qt.WindowStaysOnTopHint))
+ok("메뉴 줄은 그대로(5분 · 10분 · 30분 · 내일 아침)", [a.text() for a in w.snooze_menu.actions()]
+   == ["5분 뒤", "10분 뒤", "30분 뒤", "내일 아침 9시"], [a.text() for a in w.snooze_menu.actions()])
+w.snooze_menu.popup(w.btn_snooze.mapToGlobal(QPoint(0, w.btn_snooze.height())))
+pump()
+ok("펼치면 메뉴가 보인다", w.snooze_menu.isVisible())
+w.snooze_menu.hide()
+alarm_window.close_all()
+pump()
+
 print()
 if FAIL:
     print(f"{len(FAIL)}건 실패")

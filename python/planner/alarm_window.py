@@ -177,6 +177,10 @@ class AlarmWindow(QWidget):
         for label, mins in SNOOZE_CHOICES:
             act = self.snooze_menu.addAction(label)
             act.triggered.connect(lambda _c=False, m=mins: self._snooze(m))
+        # 알람 창은 늘 맨 위(Tool + StaysOnTop)인데 메뉴는 아니어서, 펼치면 첫 줄(5분 뒤)이 알람 창 뒤로
+        # 숨었다(v1.55 수정) — 메뉴도 맨 위로 띄운다.
+        self.snooze_menu.setWindowFlags(self.snooze_menu.windowFlags() | Qt.WindowStaysOnTopHint)
+        self.snooze_menu.aboutToShow.connect(self.snooze_menu.raise_)
         self.btn_snooze.setMenu(self.snooze_menu)
         self.btn_ok = QPushButton("확인")
         self.btn_ok.clicked.connect(self._dismiss)
@@ -187,6 +191,8 @@ class AlarmWindow(QWidget):
         for b in (self.btn_copy, self.btn_snooze, self.btn_ok, self.btn_act):
             b.setFixedHeight(38)
             b.setStyleSheet(btn_css)
+        # 메뉴 단추에 Qt 가 따로 그리는 작은 화살표를 없앤다 — 글자에 '▾' 가 있어 화살표가 두 개였다(v1.55 수정)
+        self.btn_snooze.setStyleSheet(btn_css + " QPushButton::menu-indicator{image:none;width:0px;}")
         if ment.strip():
             btns.addWidget(self.btn_copy)
         else:

@@ -9,6 +9,17 @@
 const s = require("../_session.js");
 const p = require("../_push.js");
 
+// 숨은 오목(v1.49) 서버 — Supabase 무료 프로젝트는 한 주쯤 아무도 안 부르면 잠든다.
+// 아침 예약 작업이 돌 때마다 한 번 깨워 둔다(로그인 없이 부르는 'ping' — 표를 한 줄 읽을 뿐).
+const OMOK_PING = "https://tviswxsnhmsgwbujrlbk.supabase.co/functions/v1/omok";
+const OMOK_KEY = "sb_publishable_RYwAEsQlsiGhAgy_rAnOOA_4e6K24un";
+async function pingOmok() {
+  try {
+    await fetch(OMOK_PING, { method: "POST", headers: { apikey: OMOK_KEY, "Content-Type": "application/json" },
+                             body: JSON.stringify({ action: "ping" }), signal: AbortSignal.timeout(8000) });
+  } catch (e) { /* 못 깨워도 아침 알림은 보낸다 */ }
+}
+
 function allowed(req) {
   const secret = process.env.CRON_SECRET || "";
   if (secret) return (req.headers.authorization || "") === `Bearer ${secret}`;
@@ -24,6 +35,7 @@ const KINDS = {
 
 async function run(req, res, kind = "brief") {
   if (!allowed(req)) { s.send(res, 403, { error: "cron" }); return; }
+  await pingOmok();
   if (!s.configured() || !p.storeReady()) { s.send(res, 503, { error: "not_configured" }); return; }
   // ?check=1 — 저장소(비공개 Blob)에 실제로 닿는지만 본다(보내지 않는다). 설정 확인용.
   if (/[?&]check=1\b/.test(req.url || "")) {

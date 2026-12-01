@@ -9,6 +9,8 @@ block_cipher = None
 _hidden = collect_submodules('holidays')
 # PDF 병합(v1.37, 고객정보) — pypdf 는 필터 · 암호 처리 부품을 그때그때 불러오므로 모두 넣는다
 _hidden += collect_submodules('pypdf')
+# 숨은 오목(v1.49) 실시간 연결 — 웹소켓(TLS 는 QtNetwork 플러그인)
+_hidden += ['PySide6.QtWebSockets', 'PySide6.QtNetwork']
 
 a = Analysis(
     ['main.py'],

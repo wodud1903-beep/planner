@@ -9,6 +9,8 @@
 //        → 200 {ok}        서버가 그 토큰으로 구글에 '누구냐' 를 직접 물어 이메일을 정한다(앱이 보낸 이메일은 믿지 않는다)
 //   GET  /api/members                                Authorization: Bearer <지점장 계정 토큰>
 //        → 200 {owner, members: [{email, apps: {planner|kb: {first, last, ver, n}}, blocked, admin}]}  아니면 403
+//   GET  /api/members?emails=1                       Authorization: Bearer <아무 로그인 토큰>(제한된 계정은 403)
+//        → 200 {emails: [...]}  일정관리기를 쓰는 회원 이메일(나 · 제한된 계정 빼고) — 숨은 오목 초대 고르기(v1.50)
 //   GET  /api/members?me=1                           Authorization: Bearer <아무 로그인 토큰>
 //        → 200 {email, owner, admin, blocked}       PC 앱이 켤 때 · 30분마다 묻는다(v1.40)
 //   POST /api/members  {action: block|unblock|admin|unadmin, email}   지점장만(v1.40)
@@ -162,10 +164,24 @@ module.exports = async (req, res) => {
     s.send(res, 200, { ok: true, ...statusOf(await readRoles(st), email) });
     return;
   }
+  if (query(req).get("emails")) {
+    // 숨은 오목(v1.50) 초대 고르기 — 로그인한 회원이면 누구나, 일정관리기를 쓰는 회원 이메일만(제한된 계정 · 나는 뺀다)
+    const rl0 = await readRoles(st);
+    if (statusOf(rl0, email).blocked) { s.send(res, 403, { error: "blocked" }); return; }
+    const all = await allMembers(st, rl0);
+    const emails = all.filter((m) => m.apps.planner && !m.blocked && m.email !== email).map((m) => m.email);
+    s.send(res, 200, { emails });
+    return;
+  }
   if (email !== OWNER) { s.send(res, 403, { error: "admin" }); return; }
+  const rl = await readRoles(st);
+  s.send(res, 200, { owner: OWNER, members: await allMembers(st, rl) });
+};
+
+/** 회원 기록 전부 → [{email, apps, owner, admin, blocked}] (최근 쓴 사람 먼저). */
+async function allMembers(st, rl) {
   const ids = (await st.list()).filter((id) => !id.startsWith("_"));
   const recs = (await Promise.all(ids.map((id) => st.get(id).catch(() => null)))).filter((r) => r && r.email);
-  const rl = await readRoles(st);
   // 이메일마다 하나로 — 앱마다 파일(v1.38)과 예전 묶음 파일(v1.37)을 합친다(같은 앱이면 나중에 알린 것)
   const by = new Map();
   const add = (email, app, x) => {
@@ -188,8 +204,8 @@ module.exports = async (req, res) => {
   const out = [...by.values()].map((m) => ({ ...m, ...statusOf(rl, m.email), email: m.email }));
   const last = (r) => Object.values(r.apps || {}).map((x) => x.last || "").sort().pop() || "";
   out.sort((x, y) => (last(y) > last(x) ? 1 : last(y) < last(x) ? -1 : 0));
-  s.send(res, 200, { owner: OWNER, members: out });
-};
+  return out;
+}
 
 module.exports.check = check;
 module.exports.who = who;            // 폰 알림(_notify.js)도 같은 방법으로 계정을 확인한다

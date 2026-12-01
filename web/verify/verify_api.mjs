@@ -351,6 +351,7 @@ const J = (o) => ({ ok: true, status: 200, headers: new Map([["content-type", "a
                     json: async () => o, text: async () => JSON.stringify(o) });
 const T = (t) => ({ ok: true, status: 200, headers: new Map([["content-type", "text/plain"]]),
                     json: async () => ({}), text: async () => t });
+const omokPings = [];
 globalThis.fetch = async (url, init = {}) => {
   const u = decodeURIComponent(String(url));
   if (u.startsWith("https://oauth2.googleapis.com/token")) {
@@ -377,6 +378,7 @@ globalThis.fetch = async (url, init = {}) => {
   if (u.includes("/values/'미출고차량'!U1:U")) return J({ values: UIDS });
   if (u.includes("fields=modifiedTime")) return J({ modifiedTime: "2026-11-01T23:40:00Z" });   // 한국 08:40
   if (u.includes("/export?mimeType=text/plain")) return T(NEWS);
+  if (u.includes("/functions/v1/omok")) { omokPings.push(String(init.body || "")); return J({ ok: true }); }
   return { ok: false, status: 404, headers: new Map(), json: async () => ({}), text: async () => "" };
 };
 
@@ -389,6 +391,8 @@ ok("?check=1 — 저장소에 닿는지만 본다(보내지 않음)", r.statusCo
 r = res();
 await cron({ ...req({ method: "GET" }), headers: { "user-agent": "curl" } }, r);
 ok("예약 작업이 아니면 거절(403)", r.statusCode === 403);
+ok("예약 작업이 돌면 오목 서버를 깨운다(ping · 남이 부르면 안 함)", omokPings.length === 1
+   && JSON.parse(omokPings[0]).action === "ping", JSON.stringify(omokPings));
 PU._setClock(() => new Date("2026-11-01T23:30:00Z"));      // 한국 08:30 — 아직
 r = res();
 await cron(cronReq(), r);
@@ -693,6 +697,18 @@ console.log("\n[회원] v1.37 — PC 앱에 로그인한 계정 목록 · 관리
      r.json().owner === "wodud1903@gmail.com" && ml.some((x) => x.email === "staff@example.com" && x.blocked)
      && ml.some((x) => x.email === "never@example.com" && x.blocked && JSON.stringify(x.apps) === "{}")
      && !ml.some((x) => !x.email || x.email.startsWith("_")), JSON.stringify(ml).slice(0, 300));
+  // 숨은 오목(v1.50) 초대 고르기 — 로그인한 회원 누구나 · 일정관리기 회원만 · 나 · 제한된 계정은 뺀다
+  await call2("POST", "T-admin", { app: "planner", ver: "1.50.0" });
+  await call2("POST", "T-other", { app: "kb", ver: "1.18.0" });
+  r = await call2("GET", "T-other", undefined, "?emails=1");
+  ok("회원 이메일(?emails=1) — 지점장이 아니어도 · 일정관리기 회원만 · 제한된 계정 빼고", r.statusCode === 200
+     && JSON.stringify(r.json()) === JSON.stringify({ emails: ["wodud1903@gmail.com"] }), r.body);
+  r = await call2("GET", "T-admin", undefined, "?emails=1");
+  ok("…나는 목록에 없다", r.statusCode === 200 && !r.json().emails.includes("wodud1903@gmail.com"), r.body);
+  r = await call2("GET", "T-staff", undefined, "?emails=1");
+  ok("…제한된 계정은 못 받는다(403)", r.statusCode === 403, r.body);
+  r = await call2("GET", "", undefined, "?emails=1");
+  ok("…로그인 없이는 401", r.statusCode === 401);
   ok("check() — 웹 로그인 서버가 쓰는 판단", (await M.check("STAFF@example.com")).blocked === true
      && (await M.check("kim@example.com")).blocked === false && (await M.check("wodud1903@gmail.com")).owner === true);
   // 웹 토큰 — 제한된 계정은 토큰을 받지 못한다(구글에 묻기 전에 막는다)

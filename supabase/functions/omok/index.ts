@@ -1,0 +1,301 @@
+// 숨은 오목(v1.49) — 일정관리기에 로그인한 사람끼리 두는 오목의 서버.
+//
+// Supabase 'jaeyoung2' 프로젝트의 Edge Function(omok). 배포: Supabase MCP deploy_edge_function(verify_jwt=false —
+// 이 함수가 구글 토큰으로 스스로 사람을 확인한다). 이 파일이 원본이다(저장소의 supabase/functions/omok).
+//
+//   POST {action, ...}   머리: x-google-token: <일정관리기의 구글 접근 토큰>
+//     hello                → {email, inbox, rooms}      inbox = 내 초대함 실시간 채널(이메일을 서버 열쇠로 잠근 이름)
+//     list                 → {rooms}
+//     create {invite:[…]}  → {room}                      방을 만들고 초대(초대받은 사람 초대함으로 바로 알림)
+//     invite {room,email}  → {room}                      방장만 · 아직 상대가 없을 때
+//     accept {room}        → {room}                      초대받은 사람 — 흑백은 무작위, 흑이 먼저
+//     decline {room}       → {ok}
+//     move {room,x,y}      → {room}                      차례 · 빈칸 · 15×15 를 서버가 확인하고 다섯(이상)이면 승
+//     resign {room} · rematch {room} · leave {room} · state {room}
+//     trophy               → {type, image(base64)}       승리 화면 사진(v1.53, 로그인한 사람만)
+//     ping                 → {ok}                        (로그인 없이) 프로젝트가 잠들지 않게 — 하루 한 번
+//   전적(v1.54): 판이 끝날 때마다 omok_results 에 한 줄(두 사람 · 이긴 사람/무승부). 방을 보낼 때
+//     record = {wins: {이메일: 승 수, ...}, draws} 를 붙인다(두 사람 사이의 모든 판).
+//   실시간: 판이 바뀌면 방 채널(omok-room-<방 id>)과 상대 초대함으로 'room' 을 보낸다(Realtime 브로드캐스트).
+//   승리 사진: 비공개 저장소(Storage 'omok' 통 · win.jpg — 공개 저장소에는 넣지 않는다)를 이 함수만 읽어 준다.
+//   방 id(무작위 uuid)와 초대함 이름은 이 함수가 확인한 사람에게만 알려 준다. 표는 RLS 로 막아 이 함수만 읽고 쓴다.
+import { createClient } from "npm:@supabase/supabase-js@2";
+
+const SB_URL = Deno.env.get("SUPABASE_URL")!;
+const KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
+const db = createClient(SB_URL, KEY, { auth: { persistSession: false } });
+const SIZE = 15;
+const KEEP_DAYS = 7;
+const USERINFO = "https://www.googleapis.com/oauth2/v3/userinfo";
+
+const CORS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers": "authorization, apikey, content-type, x-google-token",
+  "Access-Control-Allow-Methods": "POST, OPTIONS",
+};
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { ...CORS, "Content-Type": "application/json" } });
+const looksEmail = (e: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e) && e.length <= 200;
+
+async function who(token: string): Promise<string> {
+  if (!token) return "";
+  try {
+    const r = await fetch(USERINFO, { headers: { Authorization: "Bearer " + token } });
+    if (!r.ok) return "";
+    const j = await r.json();
+    if (j.email_verified === false) return "";
+    return String(j.email || "").trim().toLowerCase();
+  } catch (_e) {
+    return "";
+  }
+}
+
+async function inbox(email: string): Promise<string> {
+  const k = await crypto.subtle.importKey("raw", new TextEncoder().encode(KEY), { name: "HMAC", hash: "SHA-256" },
+    false, ["sign"]);
+  const sig = new Uint8Array(await crypto.subtle.sign("HMAC", k, new TextEncoder().encode("omok:" + email)));
+  return "omok-inbox-" + [...sig].map((b) => b.toString(16).padStart(2, "0")).join("").slice(0, 32);
+}
+const roomTopic = (id: string) => "omok-room-" + id;
+
+async function broadcast(messages: { topic: string; event: string; payload: unknown }[]) {
+  if (!messages.length) return;
+  try {
+    await fetch(`${SB_URL}/realtime/v1/api/broadcast`, {
+      method: "POST",
+      headers: { apikey: KEY, Authorization: "Bearer " + KEY, "Content-Type": "application/json" },
+      body: JSON.stringify({ messages }),
+    });
+  } catch (_e) { /* 실시간을 못 보내도 판은 저장됐다 — 상대는 다시 불러오면 본다 */ }
+}
+
+// deno-lint-ignore no-explicit-any
+type Row = Record<string, any>;
+
+function view(r: Row) {
+  return {
+    id: r.id, host: r.host, guest: r.guest, invited: r.invited || [], status: r.status,
+    black: r.black, white: r.white, moves: r.moves || [], turn: r.turn, winner: r.winner,
+    round: r.round, updated_at: r.updated_at, created_at: r.created_at, topic: roomTopic(r.id),
+  };
+}
+
+/** 마지막 수로 다섯(이상)이 되었나 — 자유룰. */
+function five(moves: { x: number; y: number; c: string }[], x: number, y: number, c: string): boolean {
+  const g = new Set(moves.filter((m) => m.c === c).map((m) => m.x * 100 + m.y));
+  for (const [dx, dy] of [[1, 0], [0, 1], [1, 1], [1, -1]]) {
+    let n = 1;
+    for (const s of [1, -1]) {
+      let i = 1;
+      while (g.has((x + dx * i * s) * 100 + (y + dy * i * s))) { n++; i++; }
+    }
+    if (n >= 5) return true;
+  }
+  return false;
+}
+
+const pairKey = (a: string, b: string) => [a, b].sort().join("|");
+
+/** 두 사람 사이 전적 — 여러 방이면 한 번에 묻는다. pair → {wins, draws} */
+async function records(pairs: string[]) {
+  const out = new Map<string, { wins: Record<string, number>; draws: number }>();
+  const uniq = [...new Set(pairs)];
+  if (!uniq.length) return out;
+  const { data } = await db.from("omok_results").select("pair, winner").in("pair", uniq);
+  for (const k of uniq) {
+    const [a, b] = k.split("|");
+    out.set(k, { wins: { [a]: 0, [b]: 0 }, draws: 0 });
+  }
+  for (const x of data || []) {
+    const rec = out.get(x.pair);
+    if (!rec) continue;
+    if (x.winner === "draw") rec.draws++;
+    else if (x.winner in rec.wins) rec.wins[x.winner]++;
+  }
+  return out;
+}
+
+async function viewAll(rows: Row[]) {
+  const recs = await records(rows.filter((r) => r.guest).map((r) => pairKey(r.host, r.guest)));
+  return rows.map((r) => ({ ...view(r), record: r.guest ? recs.get(pairKey(r.host, r.guest)) || null : null }));
+}
+const viewOne = async (r: Row) => (await viewAll([r]))[0];
+
+/** 판이 끝났다 — 전적에 한 줄(같은 방 · 같은 판은 한 번만). */
+async function finish(r: Row) {
+  if (!r.guest || !r.winner) return;
+  await db.from("omok_results").upsert(
+    { pair: pairKey(r.host, r.guest), winner: r.winner, room: r.id, round: r.round || 1 },
+    { onConflict: "room,round", ignoreDuplicates: true });
+}
+
+let _trophy: { type: string; image: string } | null = null;
+/** 승리 화면 사진 — 비공개 통에서 한 번 읽어 base64 로 들고 있는다. */
+async function trophy() {
+  if (_trophy) return _trophy;
+  const { data, error } = await db.storage.from("omok").download("win.jpg");
+  if (error || !data) return null;
+  const bytes = new Uint8Array(await data.arrayBuffer());
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  _trophy = { type: data.type || "image/jpeg", image: btoa(bin) };
+  return _trophy;
+}
+
+async function getRoom(id: string): Promise<Row | null> {
+  if (!/^[0-9a-f-]{36}$/.test(id || "")) return null;
+  const { data } = await db.from("omok_rooms").select("*").eq("id", id).maybeSingle();
+  return data;
+}
+
+async function myRooms(me: string) {
+  const since = new Date(Date.now() - KEEP_DAYS * 86400e3).toISOString();
+  const q = () => db.from("omok_rooms").select("*").neq("status", "closed").gte("updated_at", since)
+    .order("updated_at", { ascending: false }).limit(30);
+  const [a, b, c] = await Promise.all([q().eq("host", me), q().eq("guest", me), q().contains("invited", [me])]);
+  const seen = new Map<string, Row>();
+  for (const r of [...(a.data || []), ...(b.data || []), ...(c.data || [])]) seen.set(r.id, r);
+  return await viewAll([...seen.values()].sort((x, y) => String(y.updated_at).localeCompare(String(x.updated_at))));
+}
+
+/** 판을 저장한다 — 그사이 다른 쪽이 먼저 바꿨으면(같은 updated_at 이 아니면) null. */
+async function save(r: Row, patch: Row): Promise<Row | null> {
+  const { data } = await db.from("omok_rooms").update({ ...patch, updated_at: new Date().toISOString() })
+    .eq("id", r.id).eq("updated_at", r.updated_at).select("*");
+  return data && data.length ? data[0] : null;
+}
+
+async function announce(r: Row, also: string[] = []) {
+  const v = await viewOne(r);
+  const people = [...new Set([r.host, r.guest, ...also].filter(Boolean))];
+  const msgs = [{ topic: roomTopic(r.id), event: "room", payload: v }];
+  for (const p of people) msgs.push({ topic: await inbox(p), event: "room", payload: v });
+  await broadcast(msgs);
+}
+
+Deno.serve(async (req) => {
+  if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
+  if (req.method !== "POST") return json({ error: "method" }, 405);
+  // deno-lint-ignore no-explicit-any
+  let b: any = {};
+  try { b = await req.json(); } catch (_e) { b = {}; }
+  const act = String(b.action || "");
+  if (act === "ping") {
+    await db.from("omok_rooms").select("id").limit(1);
+    return json({ ok: true });
+  }
+  const me = await who(req.headers.get("x-google-token") || "");
+  if (!me) return json({ error: "auth" }, 401);
+
+  if (act === "hello") return json({ email: me, inbox: await inbox(me), rooms: await myRooms(me) });
+  if (act === "list") return json({ rooms: await myRooms(me) });
+  if (act === "trophy") {
+    const t = await trophy();
+    return t ? json(t) : json({ error: "trophy" }, 404);
+  }
+
+  if (act === "create") {
+    const inv = [...new Set((Array.isArray(b.invite) ? b.invite : []).map((e: unknown) =>
+      String(e || "").trim().toLowerCase()).filter((e: string) => looksEmail(e) && e !== me))].slice(0, 10);
+    const { data, error } = await db.from("omok_rooms").insert({ host: me, invited: inv, status: "waiting" })
+      .select("*").single();
+    if (error || !data) return json({ error: "create" }, 500);
+    await announce(data, inv);
+    return json({ room: await viewOne(data) });
+  }
+
+  const r = await getRoom(String(b.room || ""));
+  if (!r) return json({ error: "no_room" }, 404);
+  const isPlayer = me === r.host || me === r.guest;
+  const isInvited = (r.invited || []).includes(me);
+  if (!isPlayer && !isInvited) return json({ error: "not_yours" }, 403);
+
+  if (act === "state") return json({ room: await viewOne(r) });
+
+  if (act === "invite") {
+    const e = String(b.email || "").trim().toLowerCase();
+    if (me !== r.host) return json({ error: "host_only" }, 403);
+    if (r.guest || r.status !== "waiting") return json({ error: "full" }, 409);
+    if (!looksEmail(e) || e === me) return json({ error: "email" }, 400);
+    const inv = [...new Set([...(r.invited || []), e])].slice(0, 10);
+    const n = await save(r, { invited: inv });
+    if (!n) return json({ error: "conflict" }, 409);
+    await announce(n, inv);
+    return json({ room: await viewOne(n) });
+  }
+
+  if (act === "accept") {
+    if (r.guest && r.guest !== me) return json({ error: "taken" }, 409);
+    if (r.status !== "waiting" || !isInvited) return json({ error: "not_invited" }, 409);
+    const hostBlack = Math.random() < 0.5;
+    const others = (r.invited || []).filter((e: string) => e !== me);
+    const n = await save(r, {
+      guest: me, invited: [], status: "playing", black: hostBlack ? r.host : me, white: hostBlack ? me : r.host,
+      moves: [], turn: "b", winner: null, round: 1,
+    });
+    if (!n) return json({ error: "conflict" }, 409);
+    await announce(n, others);                // 다른 초대받은 사람들 목록에서도 사라지게
+    return json({ room: await viewOne(n) });
+  }
+
+  if (act === "decline") {
+    if (!isInvited) return json({ ok: true });
+    const n = await save(r, { invited: (r.invited || []).filter((e: string) => e !== me) });
+    if (n) await announce(n, [me]);
+    return json({ ok: true });
+  }
+
+  if (act === "leave") {
+    if (!isPlayer) return json({ error: "not_yours" }, 403);
+    const n = await save(r, { status: "closed", invited: [] });
+    if (n) await announce(n, r.invited || []);
+    return json({ ok: true });
+  }
+
+  if (!isPlayer) return json({ error: "not_yours" }, 403);
+
+  if (act === "move") {
+    const x = Number(b.x), y = Number(b.y);
+    if (r.status !== "playing") return json({ error: "not_playing" }, 409);
+    const c = me === r.black ? "b" : me === r.white ? "w" : "";
+    if (c !== r.turn) return json({ error: "turn" }, 409);
+    if (!Number.isInteger(x) || !Number.isInteger(y) || x < 0 || y < 0 || x >= SIZE || y >= SIZE) {
+      return json({ error: "cell" }, 400);
+    }
+    const moves = [...(r.moves || [])];
+    if (moves.some((m: Row) => m.x === x && m.y === y)) return json({ error: "taken_cell" }, 409);
+    moves.push({ x, y, c });
+    const win = five(moves, x, y, c);
+    const full = moves.length >= SIZE * SIZE;
+    const n = await save(r, {
+      moves, turn: c === "b" ? "w" : "b",
+      status: win || full ? "done" : "playing", winner: win ? me : full ? "draw" : null,
+    });
+    if (!n) return json({ error: "conflict" }, 409);
+    if (n.status === "done") await finish(n);
+    await announce(n);
+    return json({ room: await viewOne(n) });
+  }
+
+  if (act === "resign") {
+    if (r.status !== "playing") return json({ error: "not_playing" }, 409);
+    const n = await save(r, { status: "done", winner: me === r.host ? r.guest : r.host });
+    if (!n) return json({ error: "conflict" }, 409);
+    await finish(n);
+    await announce(n);
+    return json({ room: await viewOne(n) });
+  }
+
+  if (act === "rematch") {
+    if (r.status !== "done" || !r.guest) return json({ error: "not_done" }, 409);
+    const n = await save(r, {
+      status: "playing", black: r.white, white: r.black, moves: [], turn: "b", winner: null,
+      round: (r.round || 1) + 1,
+    });
+    if (!n) return json({ error: "conflict" }, 409);
+    await announce(n);
+    return json({ room: await viewOne(n) });
+  }
+
+  return json({ error: "action" }, 400);
+});

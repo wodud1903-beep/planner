@@ -45,6 +45,7 @@ class World:
 
     def __init__(self, email):
         self.email = email
+        _no_websocket()
         self.appdata = {}        # name -> {"id", "content"}
         self.sheets = {}         # sheet_id -> {tab: [[...]]}
         self.deny_sheets = set() # 403 을 줄 시트
@@ -225,6 +226,13 @@ class World:
             return Resp(403, {"error": {"message": "The caller does not have permission", "status": "PERMISSION_DENIED"}})
         if "api.github.com" in u:
             return Resp(404, {})
+        if "/api/members" in u and pdict.get("emails"):   # 오목 초대 고르기(v1.50)
+            return Resp(200, {"emails": []})
+        if "/functions/v1/omok" in u:                 # 숨은 오목(v1.49) — 로그인하면 초대함을 듣는다(v1.50)
+            act = (json_body or {}).get("action")
+            if act == "hello":
+                return Resp(200, {"email": self.email, "inbox": "omok-inbox-test", "rooms": []})
+            return Resp(200, {"rooms": []} if act == "list" else {"ok": True})
         UNKNOWN.append((method, u))
         return Resp(404, {"error": {"message": "unknown in fake"}})
 
@@ -296,6 +304,36 @@ class World:
         while out and not any(str(c).strip() for c in out[-1]):
             out.pop()
         return out
+
+
+class _NoSocket:
+    """오목 실시간 웹소켓 대신 — 검사가 진짜 서버에 붙지 않게(열지 않고, 연결 신호도 없다)."""
+
+    def __init__(self):
+        from PySide6.QtCore import QObject, Signal
+
+        class S(QObject):
+            connected = Signal()
+            disconnected = Signal()
+            textMessageReceived = Signal(str)
+
+            def open(self, url):
+                LOG.append(("WS", url.toString(), None))
+
+            def sendTextMessage(self, t):
+                pass
+
+            def close(self):
+                pass
+        self.sock = S()
+
+
+def _no_websocket():
+    try:
+        from planner import omok
+    except Exception:
+        return
+    omok.RealtimeLink._new_socket = lambda self: (self._factory() if self._factory else _NoSocket().sock)
 
 
 class Session:

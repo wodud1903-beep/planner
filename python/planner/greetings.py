@@ -91,3 +91,26 @@ def save(items: list) -> None:
     data = tombs.stamp(FILE, _saved(), data)
     config.atomic_write(config.data_file(FILE),
                         json.dumps(data, ensure_ascii=False, indent=2))
+
+
+# 멘트 복사 화면 배치(v1.52) — 한 줄에 카드 1개 / 2개. 화면 크기에 따라 PC 마다 다르게 고르므로
+# 계정 폴더(동기화)가 아니라 이 PC 에 둔다.
+LAYOUT_FILE = "greeting_layout.json"
+COL_CHOICES = (1, 2)
+
+
+def load_cols() -> int:
+    try:
+        n = int(json.loads((config.base_dir() / LAYOUT_FILE).read_text(encoding="utf-8")).get("cols", 2))
+    except Exception:
+        n = 2
+    return n if n in COL_CHOICES else 2
+
+
+def save_cols(n: int) -> None:
+    if n not in COL_CHOICES:
+        return
+    try:
+        config.atomic_write(config.base_dir() / LAYOUT_FILE, json.dumps({"cols": n}))
+    except Exception:
+        pass
