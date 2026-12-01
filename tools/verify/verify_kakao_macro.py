@@ -226,6 +226,8 @@ class KakaoSim:
         elif name == "DOWN":
             if fg == MAIN:
                 self.sel += 1
+                if getattr(self, "clamp", False):           # 진짜 카톡처럼 목록 끝에서 더 내려가지 않게(v1.56 검사)
+                    self.sel = min(self.sel, len(self.friends) - 1)
 
     def _open(self, f):
         h = 200 + self.sel
@@ -957,6 +959,47 @@ old = km._clean_settings({"textsleep": 700})
 ok("예전 판이 쓴 설정(칸 없음)이면 기본값", old["skipsame"] == 0 and old["notify"] == 1 and old["textsleep"] == 700)
 ok("발송 간격 기본값 · jy.ini 칸은 그대로", km.DEFAULTS == {"textsleep": 950, "nextsleep": 800, "imagesleep": 1400,
                                                     "dupdays": 1})
+
+print("[18] v1.56 — 목록 끝: 같은 사람을 연달아 3번 건너뛰면 멈춘다(끝없이 건너뛰지 않게)")
+env, win, sim, ui, eng = make(friends("김민", "김민수", "이영희"), count="0")
+sim.clamp = True
+ui.already_got = lambda n: n in ("김민", "이영희")
+eng.button1_click()
+run(env, eng, limit_ms=300_000)
+skips = [t for k, t in ui.logs if k == "skip"]
+ok("끝(이영희)에서 3번째 건너뛸 때 멈춘다", not eng.running and len(skips) == 4
+   and [t.rsplit(": ", 1)[1] for t in skips] == ["김민", "이영희", "이영희", "이영희"], skips)
+ok("중단 까닭 — '같은 사람 연속 3번 건너뜀(이름) — 목록 끝으로 보고 중지'",
+   ui.logs[-1][1].endswith("→ 중단: 같은 사람 연속 3번 건너뜀(이영희) — 목록 끝으로 보고 중지"), ui.logs[-1])
+ok("…가운데 사람에게는 보냈다 · 끝난 뒤 키를 더 보내지 않는다", sim.sent == [("김민수", "text", MSG)]
+   and seq(win)[-1] == "ENTER", (sim.sent, seq(win)[-4:]))
+ok("폰 알림 · 풍선은 다른 중단과 같이(멈춘 까닭 그대로)", ui.balloons and "같은 사람 연속 3번 건너뜀" in ui.balloons[-1][0],
+   ui.balloons)
+env, win, sim, ui, eng = make(friends("가", "나", "가", "나", "가", "나", "다"), count="7")
+ui.already_got = lambda n: n in ("가", "나")
+eng.button1_click()
+run(env, eng)
+ok("다른 사람이 번갈아 나오면 멈추지 않는다(같은 사람이 '연달아' 일 때만)", sim.sent == [("다", "text", MSG)]
+   and ui.logs[-1][1].endswith("정상 종료"), ui.logs[-1])
+env, win, sim, ui, eng = make(friends("가", "가", "나", "가", "가"), count="5")
+ui.already_got = lambda n: n == "가"
+eng.button1_click()
+run(env, eng)
+ok("사이에 다른 사람이 끼면 처음부터 다시 센다", ui.logs[-1][1].endswith("정상 종료")
+   and sim.sent == [("나", "text", MSG)], ui.logs[-1])
+pre2 = km.Prefs(TMP / "same_dup0.json")
+pre2.set_intervals(700, 700, 1200, dupdays=0)
+env, win, sim, ui, eng = make(friends("하나", "끝사람"), count="0", prefs=pre2)
+sim.clamp = True
+ui.already_got = lambda n: n in got_names
+got_names = set()
+ui.got_it = lambda n: got_names.add(n)
+eng.button1_click()
+run(env, eng, limit_ms=300_000)
+ok("같은 문구 기억을 켜고 '끝까지(0)' 로 돌려도 — 끝사람에게 한 번만 보내고 멈춘다",
+   sim.sent == [("하나", "text", MSG), ("끝사람", "text", MSG)] and not eng.running
+   and "같은 사람 연속 3번 건너뜀(끝사람)" in ui.logs[-1][1], (sim.sent, ui.logs[-1]))
+ok("엔진 기준 3번", km.MAX_SAME_SKIP == 3)
 
 print()
 print(f"{len(FAIL)}건 실패" if FAIL else "전부 통과", flush=True)
