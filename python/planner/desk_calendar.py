@@ -350,7 +350,9 @@ def build_body(v: dict, new: bool = True) -> dict:
         body["attendees"] = [{"email": a} for a in att]
     rem = v.get("reminders")
     if rem is None:
-        body["reminders"] = {"useDefault": True}
+        # 고칠 때(PATCH)는 구글이 원래 일정과 '합친다' — 원래 사용자 지정 알림이 남아 '기본 알림과 함께는 안 된다'
+        # 로 HTTP 400 이 났다(v1.57). 고칠 때는 사용자 지정 알림을 비운다고 함께 보낸다.
+        body["reminders"] = {"useDefault": True} if new else {"useDefault": True, "overrides": []}
     else:
         mins = sorted({max(0, min(MAX_REMIND, int(m))) for m in rem})[:5]
         body["reminders"] = {"useDefault": False,
@@ -358,6 +360,26 @@ def build_body(v: dict, new: bool = True) -> dict:
     if new:
         body = {k: v2 for k, v2 in body.items() if v2 is not None}
     return body
+
+
+# 고칠 때 비교하는 칸(v1.57) — 편집 창이 여는 순간 값(base)과 견줘 바뀐 칸만 구글에 보낸다.
+BASE_KEYS = ("title", "description", "location", "d0", "d1", "all_day", "t0", "t1", "color_id",
+             "transparent", "visibility", "attendees", "reminders")
+
+
+def patch_body(v: dict) -> dict:
+    """고치기 — 바뀐 칸만 담은 본문(v1.57).
+
+    전에는 일정 전체(색 · 공개 · 알림 · 참석자 · 시작/끝 …)를 매번 다시 보냈다. 제목만 고쳐도 그중 한 칸을
+    구글이 받아 주지 않으면(다른 앱이 만든 일정 · 특수 일정 등) '일정 저장 실패 (HTTP 400)' 로 통째로 거절됐다.
+    편집 창이 열 때의 값(base)이 없으면 예전처럼 전부 보낸다.
+    """
+    full = build_body(v, new=False)
+    base_v = v.get("base")
+    if not isinstance(base_v, dict):
+        return full
+    base = build_body(dict(base_v), new=False)
+    return {k: val for k, val in full.items() if base.get(k) != val}
 
 
 def split_emails(text: str) -> list[str]:
@@ -1225,7 +1247,11 @@ class QuickPanel(_EditorBase):
                   self.cb_vis, self.btn_expand):
             w.setVisible(not task)
         if not task:
+            # 보이기만 다시 맞춘다 — '바쁨' · 알림을 기본값으로 되돌리지 않게(v1.57 수정: 빠른 창을 열기만 해도
+            # 시각 일정이 '바쁨' · '기본 알림' 으로 바뀌어 저장됐다). 기본값은 사람이 [시간 추가] 를 누를 때만.
+            was, self._init = getattr(self, "_init", False), True
             self._time_toggled(self.btn_time.isChecked())
+            self._init = was
         self.ed_desc.setPlaceholderText("메모" if task else "설명")
         self.adjustSize()
 
@@ -2519,6 +2545,7 @@ class DeskCalendar(QWidget):
              "attendees": list(ev.get("attendees") or []), "location": ev.get("location", ""),
              "reminders": None if ev.get("rem_default", True) else list(ev.get("reminders") or []),
              "ev": ev}
+        v["base"] = {k: (list(v[k]) if isinstance(v[k], list) else v[k]) for k in BASE_KEYS}   # 바뀐 칸만 보내려고(v1.57)
         return v
 
     def open_item(self, it: DeskItem, at: QPoint):
@@ -2553,10 +2580,12 @@ class DeskCalendar(QWidget):
             google_client.delete_event(self.auth, old["cal_id"], old["id"])
             return
         if old:
-            body = build_body(v, new=False)
+            body = patch_body(v)                 # 바뀐 칸만(v1.57 — 제목만 고쳤는데 HTTP 400 이던 것)
             if set(v.get("attendees") or []) == set(old.get("attendees") or []):
                 # 참석자를 그대로 다시 보내면 구글이 그 사람들의 '수락 · 거절' 을 지운다
                 body.pop("attendees", None)
+            if not body:
+                return                           # 바뀐 것이 없다
             google_client.save_event(self.auth, old["cal_id"], body,
                                      event_id=old["id"], notify=notify)
         else:

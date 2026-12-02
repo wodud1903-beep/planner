@@ -319,8 +319,79 @@ try:
     w._write_event(dict(mv, cal_id="other"))
     ok("캘린더 옮기기 = 새로 넣고 옛것 지우기", calls[-2][0] == "save" and calls[-2][1] == "other"
        and calls[-1] == ("del", "me", "옮김"))
+    # v1.57 — 고칠 때는 바뀐 칸만(제목만 고쳤는데 '일정 저장 실패 (HTTP 400)' 이던 것)
+    rich = ev("me", "원래 제목", datetime(2026, 12, 9, 14), datetime(2026, 12, 9, 15), False)
+    rich.update(color_id="5", location="본사", description="메모", visibility="private", transparent=True,
+                rem_default=False, reminders=[30, 1440], attendees=["kim@example.com"])
+    rv = w.values_of(dc.make_items([rich], [], {})[0])
+    ok("편집을 열 때 원래 값을 함께 둔다(base)", rv["base"]["title"] == "원래 제목" and rv["base"]["reminders"] == [30, 1440])
+    w._write_event(dict(rv, title="고친 제목"))
+    ok("제목만 고치면 제목만 보낸다", calls[-1][:3] == ("save", "me", rich["id"]) and calls[-1][3] == {"summary": "고친 제목"},
+       calls[-1][3])
+    qp = dc.QuickPanel(w, rv, QPoint(0, 0))
+    qp.ed_title.setText("빠른 창에서 고침")
+    w._write_event(qp.values())
+    ok("빠른 창 — 제목만 고쳐도 제목만(열기만 해도 '바쁨' · 기본 알림으로 바뀌던 것)",
+       calls[-1][3] == {"summary": "빠른 창에서 고침"}, calls[-1][3])
+    ok("빠른 창 — 원래 한가함 · 알림 그대로 보인다", qp.cb_busy.currentData() is True
+       and qp.cb_rem.currentData() == [30, 1440], (qp.cb_busy.currentData(), qp.cb_rem.currentData()))
+    qp2 = dc.QuickPanel(w, rv, QPoint(0, 0))
+    qp2.btn_time.setChecked(False)
+    qp2.btn_time.setChecked(True)
+    ok("빠른 창 — 사람이 [시간 추가] 를 누르면 그때는 '바쁨' · 기본 알림", qp2.cb_busy.currentData() is False
+       and qp2.cb_rem.currentData() is None)
+    fe = dc.EventEditor(w, rv)
+    fe.ed_title.setText("큰 창에서 고침")
+    w._write_event(fe.values())
+    ok("큰 편집 창 — 제목만 고쳐도 제목만", calls[-1][3] == {"summary": "큰 창에서 고침"}, calls[-1][3])
+    w._write_event(dict(rv, title="고친 제목", t0=time(16, 0), t1=time(17, 0)))
+    ok("시각도 고치면 시작 · 끝도 함께", set(calls[-1][3]) == {"summary", "start", "end"}
+       and calls[-1][3]["start"]["dateTime"].startswith("2026-12-09T16:00"), calls[-1][3])
+    w._write_event(dict(rv, color_id=""))
+    ok("색을 빼면 색 칸만(null 로 지운다)", calls[-1][3] == {"colorId": None}, calls[-1][3])
+    w._write_event(dict(rv, reminders=None))
+    ok("알림을 기본으로 바꾸면 알림 칸만 — 원래 사용자 지정 알림도 비운다(구글이 합치면 400 이었다)",
+       calls[-1][3] == {"reminders": {"useDefault": True, "overrides": []}}, calls[-1][3])
+    ok("새 일정은 기본 알림만", dc.build_body(dict(rv, reminders=None), new=True)["reminders"] == {"useDefault": True})
+    n = len(calls)
+    w._write_event(dict(rv))
+    ok("아무것도 안 바꾸면 보내지 않는다", len(calls) == n)
+    w._write_event({k: val for k, val in rv.items() if k != "base"} | {"title": "옛 방식"})
+    ok("원래 값이 없으면(예전 창) 예전처럼 전부", {"summary", "start", "end", "reminders"} <= set(calls[-1][3]))
 finally:
     gc.save_event, gc.delete_event = gc_save, gc_del
+
+
+class _R:
+    def __init__(self, code, j):
+        self.status_code, self._j = code, j
+
+    def json(self):
+        return self._j
+
+
+class _H:
+    def patch(self, *a, **k):
+        return _R(400, {"error": {"code": 400, "message": "Invalid start time."}})
+
+    post = patch
+
+
+class _A:
+    def _headers(self):
+        return {"Authorization": "Bearer x"}
+
+
+_gh = gc._http
+gc._http = lambda: _H()
+try:
+    gc.save_event(_A(), "me", {"summary": "x"}, event_id="e1")
+    ok("저장 실패 글에 구글이 말한 까닭", False)
+except gc.GoogleError as e:
+    ok("저장 실패 글에 구글이 말한 까닭(HTTP 400 만으로는 알 수 없었다)",
+       str(e) == "일정 저장 실패 (HTTP 400)\n구글: Invalid start time.", str(e))
+finally:
+    gc._http = _gh
 
 src = (SRC / "desk_calendar.py").read_text(encoding="utf-8")
 ok("Win+D 에도 남게 바탕화면 창을 주인으로", '"Progman"' in src and "-8, prog" in src)

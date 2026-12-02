@@ -902,6 +902,16 @@ def fetch_range_events(auth: GoogleAuth, cal_ids: list, start: date, end: date,
     return events
 
 
+def _google_reason(r) -> str:
+    """구글이 거절한 까닭(error.message) — 'HTTP 400' 만으로는 무엇이 문제인지 알 수 없었다(v1.57)."""
+    try:
+        e = (r.json() or {}).get("error") or {}
+        msg = str(e.get("message") or "").strip()
+        return msg[:200]
+    except Exception:
+        return ""
+
+
 def save_event(auth: GoogleAuth, calendar_id: str, body: dict,
                event_id: str = "", notify: bool = False) -> dict:
     """일정 넣기(event_id 없음) · 고치기(있음 — 보낸 칸만 바뀐다). 저장된 일정(API 모양)을 돌려준다.
@@ -923,7 +933,8 @@ def save_event(auth: GoogleAuth, calendar_id: str, body: dict,
             raise GoogleError("이 캘린더에는 일정을 쓸 권한이 없습니다 (HTTP 403).")
         if r.status_code == 404:
             raise GoogleError("일정을 찾을 수 없습니다. 새로고침 뒤 다시 해 주세요.")
-        raise GoogleError(f"일정 저장 실패 (HTTP {r.status_code})")
+        why = _google_reason(r)
+        raise GoogleError(f"일정 저장 실패 (HTTP {r.status_code})" + (f"\n구글: {why}" if why else ""))
     try:
         return r.json() or {}
     except Exception:
