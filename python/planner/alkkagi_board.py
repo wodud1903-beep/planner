@@ -161,6 +161,53 @@ class AlkBoard(QWidget):
         self.shot.emit(sid, a[1], a[2])
 
     # ---- 그리기
+    def _ghost(self, p, x: float, y: float, r: float, color: QColor, fill: bool = False):
+        c = self.to_screen(x, y)
+        col = QColor(color)
+        col.setAlpha(200)
+        p.setPen(QPen(col, 2, Qt.DashLine))
+        fc = QColor(color)
+        fc.setAlpha(70)
+        p.setBrush(fc if fill else Qt.NoBrush)
+        p.drawEllipse(c, r, r)
+        if not (0 <= x <= ak.BOARD and 0 <= y <= ak.BOARD):
+            f = QFont(self.font())
+            f.setBold(True)
+            f.setPixelSize(max(12, int(r * 0.8)))
+            p.setFont(f)
+            e = self.to_screen(min(max(x, 0.0), ak.BOARD), min(max(y, 0.0), ak.BOARD))
+            p.setPen(QColor(pal.OMOK_LAST))
+            p.drawText(QRectF(e.x() - 50, e.y() - r * 2.2, 100, r * 1.6), Qt.AlignCenter, "떨어짐")
+
+    def _paint_guide(self, p, s: dict, vx: float, vy: float, r: float):
+        """겨누는 동안 — 친 알이 갈 길 · 처음 닿는 자리(흐린 알) · 부딪힌 뒤 두 알이 멈출 곳(예상)."""
+        pr = ak.predict(self.stones, s["id"], vx, vy)
+        me_col = QColor(pal.OMOK_FX_GOLD)
+        it_col = QColor(pal.OMOK_ONLINE)              # 맞은 알이 갈 쪽 — 초록(세기 화살표 빨강과 다르게)
+        start = self.to_screen(s["x"], s["y"])
+        if pr.get("hit") is None:
+            end = pr.get("end")
+            if end:
+                p.setPen(QPen(me_col, 2, Qt.DotLine))
+                p.drawLine(start, self.to_screen(*end))
+                self._ghost(p, end[0], end[1], r, me_col)
+            return
+        cx, cy = pr["contact"]
+        p.setPen(QPen(me_col, 2, Qt.DotLine))
+        p.drawLine(start, self.to_screen(cx, cy))
+        self._ghost(p, cx, cy, r, me_col, fill=True)                  # 닿는 순간 내 알 자리
+        tgt = next((t for t in self.stones if t["id"] == pr["hit"]), None)
+        if tgt is not None:
+            ia = pr["it_after"]
+            p.setPen(QPen(it_col, 3, Qt.SolidLine, Qt.RoundCap))
+            p.drawLine(self.to_screen(tgt["x"], tgt["y"]), self.to_screen(*ia))   # 맞은 알이 갈 쪽 · 거리
+            self._ghost(p, ia[0], ia[1], r, it_col)
+        ma = pr["me_after"]
+        if abs(ma[0] - cx) + abs(ma[1] - cy) > 2:
+            p.setPen(QPen(me_col, 2, Qt.DotLine))
+            p.drawLine(self.to_screen(cx, cy), self.to_screen(*ma))         # 내 알이 튕겨 갈 쪽
+            self._ghost(p, ma[0], ma[1], r, me_col)
+
     def paintEvent(self, ev):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
@@ -191,6 +238,8 @@ class AlkBoard(QWidget):
                 p.setPen(Qt.NoPen)
                 p.drawEllipse(c, r * 0.25, r * 0.25)
         a = self.aim()
+        if a is not None and a[3] >= ak.MIN_POWER:
+            self._paint_guide(p, a[0], a[1], a[2], r)        # 예상 — 닿는 자리 · 부딪힌 뒤 갈 곳(v1.60)
         if a is not None:
             s, vx, vy, power = a
             c = self.to_screen(s["x"], s["y"])
@@ -199,7 +248,7 @@ class AlkBoard(QWidget):
             p.setPen(pen)
             p.drawLine(c, m)                       # 당긴 줄
             sp = math.hypot(vx, vy) or 1.0
-            ln = (60 + 260 * power) * k            # 화살표 길이 = 세기(판 단위 → 화면)
+            ln = (34 + 110 * power) * k            # 짧은 세기 화살표 — 갈 길은 예상 선이 보여 준다
             ux, uy = vx / sp, vy / sp
             if self.flip:
                 ux, uy = -ux, -uy
@@ -218,11 +267,11 @@ class AlkBoard(QWidget):
             f.setPixelSize(max(14, int(r * 0.9)))
             p.setFont(f)
             p.setPen(QColor(pal.OMOK_LINE))
-            lab = QPointF(tip.x() + ux * r * 1.6, tip.y() + uy * r * 1.6)     # 화살표 끝 너머에
-            box = QRectF(lab.x() - 60, lab.y() - r * 0.9, 120, r * 1.8)
+            side = 1 if c.x() < self.width() - 140 else -1                  # 내 알 옆(오른쪽, 끝이면 왼쪽)
+            box = QRectF(c.x() + side * (r * 1.4 + 60) - 60, c.y() - r * 0.9, 120, r * 1.8)
             p.setBrush(QColor(pal.OMOK_BOARD))
             p.setPen(Qt.NoPen)
-            p.drawRoundedRect(box.adjusted(18, 2, -18, -2), 6, 6)
+            p.drawRoundedRect(box.adjusted(4, 2, -4, -2), 6, 6)
             p.setPen(QColor(pal.OMOK_LINE))
             p.drawText(box, Qt.AlignCenter, f"세기 {int(round(power * 100))}%")
         p.end()

@@ -16,10 +16,15 @@ import math
 BOARD = 1000.0
 N = 7                     # 한 사람 돌 수
 R = 24.0                  # 돌 반지름
-MAXV = 1500.0             # 가장 세게 튕길 때 처음 빠르기(판 단위/초) — 혼자 미끄러지면 판 1.6개쯤
+MAXV = 1000.0             # 가장 세게 튕길 때 처음 빠르기(판 단위/초) — v1.60 에 2/3 로(너무 셌다).
+#                           서버(rules.ts ALK_MAXV)는 1500 까지 받는다(옛 판 PC 와도 같이 두게)
 MAXDRAG = 300.0           # 이만큼 당기면 100%
 DECEL = 700.0             # 바닥 마찰 — 빠르기가 초마다 이만큼 준다
 REST = 0.9                # 부딪힘 탄성(1 = 완전 탄성)
+# 맞는 알은 판에 붙어 있어(바닥 마찰) 세게 맞을수록 잠깐 더 무겁게 군다(v1.60) — 그래서 가까이서 세게 치면
+# 친 알이 뒤로 밀려난다. 빗맞으면 친 알은 옆으로 튕긴다(맞은 방향과 직각 쪽 빠르기는 그대로 남는다).
+RECOIL = 0.8              # 가장 세게 맞을 때 맞는 알이 1 + RECOIL 배 무겁게
+RECOIL_V = 900.0          # 이 빠르기(판 단위/초)로 맞으면 RECOIL 을 다 쓴다(약하게 맞으면 덜)
 DT = 1.0 / 240.0          # 셈 한 걸음
 FRAME_EVERY = 4           # 그림 한 장 = 4 걸음(60장/초)
 MAX_SEC = 12.0            # 아무리 길어도 이 시간이면 끝
@@ -53,6 +58,73 @@ def shot_from_drag(dx: float, dy: float):
     return -dx / d * sp, -dy / d * sp, power
 
 
+def _collide(va: list, vb: list, nx: float, ny: float) -> bool:
+    """두 알 부딪힘 — n 은 a → b 방향. 다가오는 중이면 빠르기를 바꾸고 True(simulate · predict 공용)."""
+    rel = (va[0] - vb[0]) * nx + (va[1] - vb[1]) * ny
+    if rel <= 0:
+        return False
+    ma = mb = 1.0
+    heavy = 1.0 + RECOIL * min(1.0, rel / RECOIL_V)
+    if vb[0] == 0.0 and vb[1] == 0.0:
+        mb = heavy                # b 가 서 있다 — 판에 붙어 버틴다
+    elif va[0] == 0.0 and va[1] == 0.0:
+        ma = heavy
+    imp = (1 + REST) * rel / (1.0 / ma + 1.0 / mb)
+    va[0] -= imp / ma * nx
+    va[1] -= imp / ma * ny
+    vb[0] += imp / mb * nx
+    vb[1] += imp / mb * ny
+    return True
+
+
+def _slide(x: float, y: float, vx: float, vy: float):
+    """혼자 미끄러져 멈출 자리(마찰만)."""
+    sp = math.hypot(vx, vy)
+    if sp <= 0:
+        return x, y
+    d = sp * sp / (2 * DECEL)
+    return x + vx / sp * d, y + vy / sp * d
+
+
+def predict(stones: list, shot_id: int, vx: float, vy: float) -> dict:
+    """겨누는 동안 보여 줄 예상(v1.60) — 처음 부딪히는 알 · 닿는 자리 · 부딪힌 뒤 두 알이 갈 곳.
+
+    처음 한 번 부딪힘까지만 본다(그 뒤 다른 알과 또 부딪히는 것은 모른다 — '예상').
+    → {"end": 친 알이 멈출 자리(안 부딪히면), "hit": 맞을 알 id | None, "contact": 닿는 순간 친 알 자리,
+       "me_after": 친 알이 멈출 자리, "it_after": 맞은 알이 멈출 자리}
+    """
+    me = next((s for s in stones if s.get("id") == shot_id and s.get("a")), None)
+    sp = math.hypot(vx, vy)
+    if me is None or sp <= 0:
+        return {"end": None, "hit": None}
+    ux, uy = vx / sp, vy / sp
+    reach = sp * sp / (2 * DECEL)
+    best = None
+    for s in stones:
+        if not s.get("a") or s.get("id") == shot_id:
+            continue
+        ox, oy = s["x"] - me["x"], s["y"] - me["y"]
+        along = ox * ux + oy * uy
+        if along <= 0:
+            continue
+        side2 = (ox * ox + oy * oy) - along * along
+        if side2 >= (2 * R) ** 2:
+            continue
+        t = along - math.sqrt((2 * R) ** 2 - side2)          # 닿을 때까지 갈 거리
+        if 0 <= t <= reach and (best is None or t < best[0]):
+            best = (t, s)
+    if best is None:
+        return {"end": _slide(me["x"], me["y"], vx, vy), "hit": None}
+    t, s = best
+    cx, cy = me["x"] + ux * t, me["y"] + uy * t
+    v_at = math.sqrt(max(0.0, sp * sp - 2 * DECEL * t))
+    va, vb = [ux * v_at, uy * v_at], [0.0, 0.0]
+    d = math.hypot(s["x"] - cx, s["y"] - cy) or 1.0
+    _collide(va, vb, (s["x"] - cx) / d, (s["y"] - cy) / d)
+    return {"end": None, "hit": s["id"], "contact": (cx, cy),
+            "me_after": _slide(cx, cy, va[0], va[1]), "it_after": _slide(s["x"], s["y"], vb[0], vb[1])}
+
+
 def simulate(stones: list, shot_id: int, vx: float, vy: float, frames: bool = True):
     """튕기기 → (그림들, 끝 자리). 그림 = [{id: (x, y, a)}] 60장/초. 끝 자리 = stones 와 같은 꼴(소수 한 자리)."""
     st = [dict(s, x=float(s["x"]), y=float(s["y"])) for s in stones]
@@ -80,14 +152,7 @@ def simulate(stones: list, shot_id: int, vx: float, vy: float, frames: bool = Tr
                     continue
                 d = math.sqrt(d2)
                 nx, ny = ddx / d, ddy / d
-                va, vb = vel[a["id"]], vel[b["id"]]
-                rel = (va[0] - vb[0]) * nx + (va[1] - vb[1]) * ny
-                if rel > 0:
-                    imp = (1 + REST) / 2 * rel
-                    va[0] -= imp * nx
-                    va[1] -= imp * ny
-                    vb[0] += imp * nx
-                    vb[1] += imp * ny
+                _collide(vel[a["id"]], vel[b["id"]], nx, ny)
                 push = (2 * R - d) / 2
                 a["x"] -= nx * push
                 a["y"] -= ny * push

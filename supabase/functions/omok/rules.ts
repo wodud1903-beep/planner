@@ -61,7 +61,7 @@ export function doubleThree(moves: Mv[], x: number, y: number, c: string): boole
 // ---------------------------------------------------------------------------
 export const ALK_N = 7;
 export const ALK_R = 24;
-export const ALK_MAXV = 1500;
+export const ALK_MAXV = 1500;            // 받아 주는 가장 센 빠르기 — PC(v1.60~)는 1000 까지만 쏜다(옛 판은 1500)
 export type Stone = { id: number; c: string; x: number; y: number; a: boolean };
 
 export function alkInit(): Stone[] {
