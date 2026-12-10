@@ -24,12 +24,16 @@
 //     당구 4구(v1.61) — bil_shot {room, vx, vy, result:[{id,x,y}], hits:[맞힌 공 id]} : 같은 방식(쏜 사람 PC 가 셈).
 //       state = {balls, score:{b,w}, shot, seq, last:{by, kind, pts}}. 득점(빨강 둘)이면 차례 유지, 파울(상대 수구) −1,
 //       BIL_TARGET 점 먼저 내면 승. spin:[sx, sy](v1.62 당점)을 shot 에 같이 둔다 — 상대 PC 가 같은 회전으로 다시 그린다.
+//   닉네임(v1.63): nick_set {nick} → {nick}(빈 글이면 지움 · 다른 사람이 쓰면 'nick_taken' · 못 쓰는 글 'nick_bad')
+//     · nicks {emails:[…]} → {nicks:{이메일: 닉네임}}(초대 고르기 — 이미 아는 이메일만 묻는다)
+//     · hello 에 내 nick · 방마다 nicks(방장 · 상대 · 초대받은 사람). 바꾸면 내 방들에 다시 알린다.
 //   실시간: 판이 바뀌면 방 채널(omok-room-<방 id>)과 상대 초대함으로 'room' 을 보낸다(Realtime 브로드캐스트).
 //   승리 사진: 비공개 저장소(Storage 'omok' 통 · win.jpg — 공개 저장소에는 넣지 않는다)를 이 함수만 읽어 준다.
 //   방 id(무작위 uuid)와 초대함 이름은 이 함수가 확인한 사람에게만 알려 준다. 표는 RLS 로 막아 이 함수만 읽고 쓴다.
 import { createClient } from "npm:@supabase/supabase-js@2";
-import { alive, alkCheck, alkInit, BIL_CUE, BIL_TARGET, bilCheck, bilInit, bilJudge, bilSpin, doubleThree, five, SIZE }
-  from "./rules.ts";
+import {
+  alive, alkCheck, alkInit, BIL_CUE, BIL_TARGET, bilCheck, bilInit, bilJudge, bilSpin, cleanNick, doubleThree, five, SIZE,
+} from "./rules.ts";
 
 const SB_URL = Deno.env.get("SUPABASE_URL")!;
 const KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
@@ -85,13 +89,26 @@ const GAMES = new Set(["omok", "alkkagi", "carom"]);
 const fresh = (game: string) => game === "alkkagi" ? { stones: alkInit(), shot: null, seq: 0 }
   : game === "carom" ? { balls: bilInit(), score: { b: 0, w: 0 }, shot: null, seq: 0, last: null } : null;
 
-function view(r: Row) {
+function view(r: Row, nicks: Record<string, string> = {}) {
+  const who = [r.host, r.guest, ...(r.invited || [])].filter(Boolean);
+  const nk: Record<string, string> = {};
+  for (const e of who) if (nicks[e]) nk[e] = nicks[e];
   return {
     id: r.id, host: r.host, guest: r.guest, invited: r.invited || [], status: r.status,
     black: r.black, white: r.white, moves: r.moves || [], turn: r.turn, winner: r.winner,
     round: r.round, updated_at: r.updated_at, created_at: r.created_at, topic: roomTopic(r.id),
-    game: r.game || "omok", state: r.state || null,
+    game: r.game || "omok", state: r.state || null, nicks: nk,
   };
+}
+
+/** 닉네임 — 묻는 이메일 것만(v1.63). */
+async function nicksFor(emails: string[]): Promise<Record<string, string>> {
+  const es = [...new Set(emails.filter((e) => typeof e === "string" && e))].slice(0, 300);
+  const out: Record<string, string> = {};
+  if (!es.length) return out;
+  const { data } = await db.from("omok_nicks").select("email, nick").in("email", es);
+  for (const x of data || []) out[x.email] = x.nick;
+  return out;
 }
 
 const pairKey = (a: string, b: string) => [a, b].sort().join("|");
@@ -118,8 +135,9 @@ async function records(rows: Row[]) {
 }
 
 async function viewAll(rows: Row[]) {
-  const recs = await records(rows.filter((r) => r.guest));
-  return rows.map((r) => ({ ...view(r), record: r.guest ? recs.get(recKey(r)) || null : null }));
+  const [recs, nicks] = await Promise.all([records(rows.filter((r) => r.guest)),
+    nicksFor(rows.flatMap((r) => [r.host, r.guest, ...(r.invited || [])]))]);
+  return rows.map((r) => ({ ...view(r, nicks), record: r.guest ? recs.get(recKey(r)) || null : null }));
 }
 const viewOne = async (r: Row) => (await viewAll([r]))[0];
 
@@ -189,7 +207,43 @@ Deno.serve(async (req) => {
   const me = await who(req.headers.get("x-google-token") || "");
   if (!me) return json({ error: "auth" }, 401);
 
-  if (act === "hello") return json({ email: me, inbox: await inbox(me), rooms: await myRooms(me) });
+  if (act === "hello") {
+    const [ib, rooms, mine] = await Promise.all([inbox(me), myRooms(me), nicksFor([me])]);
+    return json({ email: me, inbox: ib, rooms, nick: mine[me] || "" });
+  }
+  if (act === "nicks") {
+    const es = (Array.isArray(b.emails) ? b.emails : []).map((e: unknown) => String(e || "").trim().toLowerCase())
+      .filter(looksEmail);
+    return json({ nicks: await nicksFor(es) });
+  }
+  if (act === "nick_set") {
+    const nk = cleanNick(b.nick);
+    if (nk === null) return json({ error: "nick_bad" }, 400);
+    if (!nk) {
+      await db.from("omok_nicks").delete().eq("email", me);
+    } else {
+      const { error } = await db.from("omok_nicks").upsert({ email: me, nick: nk, updated_at: new Date().toISOString() },
+        { onConflict: "email" });
+      if (error) return json({ error: (error as { code?: string }).code === "23505" ? "nick_taken" : "nick" }, 409);
+    }
+    // 내가 들어 있는 방들에 다시 알린다 — 상대 화면의 이름도 바로 바뀌게
+    const since = new Date(Date.now() - KEEP_DAYS * 86400e3).toISOString();
+    const q = () => db.from("omok_rooms").select("*").in("status", ["waiting", "playing", "done"])
+      .gte("updated_at", since).limit(30);
+    const [a, c] = await Promise.all([q().eq("host", me), q().eq("guest", me)]);
+    const rows = [...new Map([...(a.data || []), ...(c.data || [])].map((r) => [r.id, r])).values()];
+    const views = await viewAll(rows);
+    const msgs: { topic: string; event: string; payload: unknown }[] = [];
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i];
+      msgs.push({ topic: roomTopic(r.id), event: "room", payload: views[i] });
+      for (const pp of [...new Set([r.host, r.guest, ...(r.invited || [])].filter(Boolean))]) {
+        msgs.push({ topic: await inbox(pp), event: "room", payload: views[i] });
+      }
+    }
+    await broadcast(msgs);
+    return json({ nick: nk });
+  }
   if (act === "list") return json({ rooms: await myRooms(me) });
   if (act === "trophy") {
     const t = await trophy();
