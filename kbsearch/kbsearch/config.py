@@ -11,7 +11,7 @@ from pathlib import Path
 
 APP_NAME = "업무자료검색"
 APP_ID = "KbSearch"
-APP_VERSION = "1.19.0"
+APP_VERSION = "1.20.0"
 
 # ---------------------------------------------------------------------------
 # 서비스 스위치 — **자동 업데이트로 끄고 켠다.**
@@ -81,6 +81,13 @@ SCOPE_LABELS = {
 AUTH_ENDPOINT = "https://accounts.google.com/o/oauth2/v2/auth"
 TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token"
 USERINFO_URL = "https://www.googleapis.com/oauth2/v3/userinfo"
+
+# 숨은 게임(오목 · 알까기 — kb-v1.20, 일정관리기 v1.49~ 와 같은 서버) — Supabase 'jaeyoung2' 의 Edge Function ·
+# 실시간 주소. 열쇠는 '공개용(publishable)' 이다(표는 RLS 로 막혀 이 열쇠로는 못 읽는다). 일정관리기 config 와 같다.
+OMOK_URL = "https://tviswxsnhmsgwbujrlbk.supabase.co/functions/v1/omok"
+OMOK_KEY = "sb_publishable_RYwAEsQlsiGhAgy_rAnOOA_4e6K24un"
+OMOK_RT_URL = ("wss://tviswxsnhmsgwbujrlbk.supabase.co/realtime/v1/websocket?apikey=" + OMOK_KEY
+               + "&vsn=1.0.0")
 # 일정관리기와 같은 범위 — 동시에 로그인해도 비어 있는 다음 포트를 쓴다
 REDIRECT_PORT_RANGE = range(49200, 49231)
 

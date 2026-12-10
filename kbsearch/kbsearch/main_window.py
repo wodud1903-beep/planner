@@ -32,7 +32,7 @@ from . import config, hotkey, kb, kb_files, otp, otp_popup, sheets_kb, switch, s
 from . import google_auth
 from .google_auth import GoogleAuth, LoginCancelled
 from .kakao_macro_view import KakaoMacroWindow
-from . import members
+from . import members, omok
 from .member_lock import LockDialog
 from .icon import make_icon
 from .kb_view import KbEditDialog, KbView, MeInfoDialog, QuickSearch
@@ -200,6 +200,8 @@ class MainWindow(QMainWindow):
         tb.setContentsMargins(14, 9, 14, 9)
         self.lbl_title = QLabel("🔎 업무자료검색")
         tb.addWidget(self.lbl_title)
+        # 숨은 게임(kb-v1.20) — 왼쪽 위 '🔎 업무자료검색' 을 빠르게 세 번 누르면 열린다(일정관리기는 날짜 글자)
+        self._omok_click = omok.TripleClick(self.lbl_title, self.open_omok)
         self.lbl_hint = QLabel("전자약정·심사서류를 쳐서 바로 찾아 쓰세요 — 초성만 쳐도 됩니다.")
         tb.addWidget(self.lbl_hint)
         tb.addStretch()
@@ -284,6 +286,7 @@ class MainWindow(QMainWindow):
         if self.gauth.is_connected():
             # 회원 목록 — 이 계정이 업무자료검색을 쓴다고 서버에 알린다(하루 한 번 · 조용히)
             members.report_async(self.gauth, self.gauth.email, "kb", config.APP_VERSION)
+            self._omok_account(self.gauth.email)    # 숨은 게임 — 초대가 오면 화면 맨 위에 묻는다
             who = self.gauth.email or "구글 계정"
             role = " (관리자)" if config.is_admin(who) else ""
             self.lbl_account.setText(
@@ -291,6 +294,7 @@ class MainWindow(QMainWindow):
                 + f"  ·  {shared}")
             self.btn_logout.setVisible(not self._busy and self._login_cancel is None)
         else:
+            self._omok_account("")
             self.lbl_account.setText(f"로그인 안 함  ·  {shared}  ·  내 메모는 이 PC 에만 저장 "
                                      "([동기화] 로 구글 계정과 맞춤)")
             self.btn_logout.hide()
@@ -429,6 +433,109 @@ class MainWindow(QMainWindow):
         if reason in (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick):
             self.show_window()
 
+    # ------------------------------------------------------------ 숨은 게임(kb-v1.20 — 일정관리기 v1.49~ 와 같은 것)
+    def _omok_new_hub(self):
+        hub = omok.Hub(self.gauth, self)
+        hub.invited.connect(self._omok_popup)
+        hub.ready.connect(self._omok_pending_popups)
+        hub.rooms_changed.connect(self._omok_prune_popups)
+        hub.my_turn.connect(lambda r: self._omok_toast(f"{omok.opponent(r, hub.me)} 님이 두었습니다 — 내 차례"))
+        return hub
+
+    def _omok_toast(self, text: str):
+        w = getattr(self, "_omok_win", None)
+        if w is not None and w.isVisible() and w.isActiveWindow():
+            return
+        self._toast(text)
+
+    def _omok_popup(self, room: dict):
+        """초대 알림 창(맨 위 · 가운데). 같은 방은 하나만, [나중에] 한 방은 이번 실행 동안 다시 안 띄운다."""
+        rid = (room or {}).get("id") or ""
+        pops = self.__dict__.setdefault("_omok_pops", {})
+        if not rid or rid in pops or rid in self.__dict__.setdefault("_omok_later", set()):
+            return
+        from .omok_window import InvitePopup
+        pop = InvitePopup(room, slot=len(pops))
+        pop.answered.connect(self._omok_answer)
+        pop.destroyed.connect(lambda *_a, r=rid: self._omok_pop_gone(r))
+        pops[rid] = pop
+        pop.show()
+        pop.raise_()
+        QApplication.beep()
+
+    def _omok_pop_gone(self, rid: str):
+        pops = self.__dict__.get("_omok_pops", {})
+        pops.pop(rid, None)
+        for i, p in enumerate(pops.values()):
+            p.place(i)
+
+    def _omok_pending_popups(self):
+        hub = getattr(self, "_omok_hub", None)
+        for r in (hub.invites() if hub is not None else []):
+            self._omok_popup(r)
+
+    def _omok_prune_popups(self):
+        hub = getattr(self, "_omok_hub", None)
+        live = {r["id"] for r in (hub.invites() if hub is not None else [])}
+        for rid, pop in list(self.__dict__.get("_omok_pops", {}).items()):
+            if rid not in live:
+                pop.close()
+
+    def _omok_answer(self, rid: str, ans: str):
+        hub = getattr(self, "_omok_hub", None)
+        if hub is None or not rid:
+            return
+        if ans == "accept":
+            self.open_omok()
+            if getattr(self, "_omok_win", None) is not None:
+                self._omok_win.select(rid)
+            hub.act("accept", room=rid)
+        elif ans == "decline":
+            hub.act("decline", room=rid)
+            hub.drop(rid)
+        else:
+            self.__dict__.setdefault("_omok_later", set()).add(rid)
+
+    def _omok_close_popups(self):
+        for pop in list(self.__dict__.get("_omok_pops", {}).values()):
+            pop.close()
+
+    def _omok_account(self, email: str):
+        """로그인 · 로그아웃 — 로그인한 PC 는 모두 초대함을 듣는다. 다른 사람이면 새로."""
+        email = (email or "").strip().lower()
+        hub = getattr(self, "_omok_hub", None)
+        if hub is not None and (not email or (hub.me and hub.me != email)):
+            hub.stop()
+            self._omok_close_popups()
+            w = getattr(self, "_omok_win", None)
+            if w is not None:
+                w.close()
+                w.deleteLater()
+            self._omok_win = None
+            hub.deleteLater()
+            self._omok_hub = None
+            hub = None
+        if email and hub is None:
+            self._omok_hub = self._omok_new_hub()
+            QTimer.singleShot(3000, self._omok_hub.start)
+
+    def open_omok(self):
+        if not self.gauth.is_connected():
+            QMessageBox.information(self, config.APP_NAME, "구글 로그인([동기화])을 한 뒤에 열 수 있습니다.")
+            return
+        if getattr(self, "_omok_hub", None) is None:
+            self._omok_hub = self._omok_new_hub()
+        hub = self._omok_hub
+        hub.mark_seen()
+        hub.start()
+        if getattr(self, "_omok_win", None) is None:
+            from .omok_window import OmokWindow
+            self._omok_win = OmokWindow(hub, self)
+        w = self._omok_win
+        w.show()
+        w.raise_()
+        w.activateWindow()
+
     def _toast(self, text: str) -> None:
         if self.tray.isVisible():
             self.tray.showMessage(config.APP_NAME, text, self._icon, 6000)
@@ -484,6 +591,9 @@ class MainWindow(QMainWindow):
             pass
         if self._login_cancel is not None:
             self._login_cancel.set()
+        if getattr(self, "_omok_hub", None) is not None:
+            self._omok_hub.stop()
+        self._omok_close_popups()
         self.tray.hide()
 
     # ------------------------------------------------------------ 창 크기 기억

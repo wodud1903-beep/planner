@@ -11,7 +11,8 @@ a = Analysis(
     pathex=[],
     binaries=[],
     datas=[('kbsearch.ico', '.')],
-    hiddenimports=[],
+    # 숨은 게임(kb-v1.20) 실시간 연결 — 웹소켓(TLS 는 QtNetwork 플러그인)
+    hiddenimports=['PySide6.QtWebSockets', 'PySide6.QtNetwork'],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

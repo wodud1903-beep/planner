@@ -77,6 +77,7 @@ class FakeGoogle:
     def install(self):
         for m in (google_auth, sheets_kb, kb_files):
             m._http = lambda: self
+        _quiet_games(self)
         return self
 
     # ---- requests.Session 흉내 ----
@@ -214,3 +215,34 @@ class FakeGoogle:
         if method == "POST" and params.get("uploadType") == "resumable":
             return Resp(200, {}, headers={"Location": "upload://x"})
         return Resp(400, {"error": {"message": "?"}})
+
+
+def _quiet_games(fake):
+    """숨은 게임(kb-v1.20) — 검사 중에는 진짜 게임 서버 · 웹소켓에 붙지 않게(로그인하면 초대함을 듣는다)."""
+    from PySide6.QtCore import QObject, Signal
+    from kbsearch import omok
+
+    class _Sock(QObject):
+        connected = Signal()
+        disconnected = Signal()
+        textMessageReceived = Signal(str)
+
+        def open(self, url):
+            fake.calls.append(("WS", url.toString()))
+
+        def sendTextMessage(self, t):
+            pass
+
+        def close(self):
+            pass
+
+    def _call(auth, action, post=None, **kw):
+        fake.calls.append(("POST", "omok:" + action))
+        if action == "hello":
+            return {"email": getattr(auth, "email", "") or "me@example.com", "inbox": "omok-inbox-test", "rooms": []}
+        return {"rooms": []} if action == "list" else {"ok": True}
+
+    omok.call = _call
+    omok.member_emails = lambda auth, get=None: []
+    omok.fetch_trophy = lambda auth, post=None: b""
+    omok.RealtimeLink._new_socket = lambda self: (self._factory() if self._factory else _Sock())
