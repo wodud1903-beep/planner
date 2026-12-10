@@ -41,7 +41,48 @@ NETWORK_ERRORS = {
     "trophy": "승리 사진을 받지 못했습니다.",
     "double_three": "쌍삼(3·3)은 둘 수 없습니다.",
     "shot": "알까기 결과를 서버가 받아 주지 않았습니다 — 판을 다시 불러옵니다.",
+    "nick_taken": "다른 사람이 쓰는 닉네임입니다 — 다른 이름을 골라 주세요.",
+    "nick_bad": "닉네임은 12자까지, '@' · '<' · '>' 없이 써 주세요.",
+    "nick": "닉네임을 저장하지 못했습니다.",
 }
+
+
+# ---------------------------------------------------------------------------
+# 닉네임(v1.63) — 게임 화면에는 이메일 대신 닉네임을 보인다(정하지 않은 사람은 이메일)
+# ---------------------------------------------------------------------------
+NICK_MAX = 12
+NICKS: dict = {}                     # 이메일 → 닉네임(서버가 알려 준 것)
+
+
+def clean_nick(v):
+    """닉네임 정리 — 서버 rules.ts cleanNick 과 같다. 빈 글이면 ""(지우기), 쓸 수 없으면 None."""
+    if not isinstance(v, str):
+        return None
+    s = " ".join(v.split())
+    if not s:
+        return ""
+    if len(s) > NICK_MAX or any(ch in s for ch in "@<>") or any(ord(ch) < 32 or ord(ch) == 127 for ch in s):
+        return None
+    return s
+
+
+def name(email: str) -> str:
+    """화면에 보일 이름 — 닉네임, 없으면 이메일."""
+    e = (email or "").strip().lower()
+    return NICKS.get(e) or email or ""
+
+
+def note_nicks(m) -> bool:
+    """서버가 준 {이메일: 닉네임} 을 기억한다 → 바뀐 게 있으면 True."""
+    changed = False
+    if isinstance(m, dict):
+        for e, n in m.items():
+            e = str(e or "").strip().lower()
+            n = clean_nick(n) if isinstance(n, str) else None
+            if e and n and NICKS.get(e) != n:
+                NICKS[e] = n
+                changed = True
+    return changed
 
 
 # ---------------------------------------------------------------------------
@@ -139,8 +180,8 @@ def status_text(room: dict, me: str) -> str:
     if st == "waiting":
         if me == room.get("host"):
             inv = room.get("invited") or []
-            return "상대를 기다리는 중" + (f" — {', '.join(inv)} 초대함" if inv else " — 아직 초대 안 함")
-        return f"{room.get('host')} 님이 초대했습니다"
+            return "상대를 기다리는 중" + (f" — {', '.join(name(e) for e in inv)} 초대함" if inv else " — 아직 초대 안 함")
+        return f"{name(room.get('host'))} 님이 초대했습니다"
     if st == "playing":
         mine = my_color(room, me)
         if not mine:
@@ -533,6 +574,7 @@ class Hub(QObject):
     link_state = Signal(bool)
     created = Signal(object)
     members_ready = Signal(str)              # 회원 목록을 받았다(오류면 그 글)
+    nicks_changed = Signal()                 # 닉네임을 새로 알았다(v1.63) — 이름을 다시 그린다
     trophy_ready = Signal()                  # 승리 사진을 받았다(v1.53)
     ONLINE_SEC = 25
 
@@ -540,6 +582,7 @@ class Hub(QObject):
         super().__init__(parent)
         self.auth = auth
         self.me = ""
+        self.nick = ""                         # 내 닉네임(v1.63)
         self.inbox = ""
         self.rooms: dict = {}
         self.members: list = []                # 일정관리기 회원 이메일(초대 고르기, v1.50 — 누구나)
@@ -581,6 +624,19 @@ class Hub(QObject):
     def refresh(self):
         self.caller.run("hello", "hello")
 
+    def set_nick(self, nick: str):
+        """내 닉네임을 정한다(빈 글이면 지운다) → 서버 답이 오면 nicks_changed. 못 쓰는 글이면 OmokError 를 바로."""
+        n = clean_nick(nick)
+        if n is None:
+            raise OmokError("nick_bad")
+        self.caller.run("nick", "nick_set", nick=n)
+
+    def load_nicks(self, emails=None):
+        """초대 고르기에 보일 사람들의 닉네임을 묻는다(이미 아는 이메일만)."""
+        es = [e for e in (emails if emails is not None else self.candidates()) if looks_email(e)][:300]
+        if es:
+            self.caller.run("nicks", "nicks", emails=es)
+
     # ---- 목록
     def sorted_rooms(self) -> list:
         def rank(r):
@@ -610,6 +666,8 @@ class Hub(QObject):
                 err = error_text("members")
             self._members_busy = False
             self.members_ready.emit(err)
+            if not err:
+                self.load_nicks()
         threading.Thread(target=work, daemon=True).start()
 
     def trophy(self) -> bytes:
@@ -677,6 +735,8 @@ class Hub(QObject):
                 self.rooms_changed.emit()
             return
         self.rooms[rid] = room
+        if note_nicks(room.get("nicks")):
+            self.nicks_changed.emit()
         if self._plays(room):
             self.link.join(room.get("topic") or "")
             opp = opponent(room, self.me)
@@ -718,8 +778,27 @@ class Hub(QObject):
         if err:
             self.failed.emit(tag, err, str(res.get("code") or ""))
             return
+        if tag == "nick":
+            n = clean_nick(res.get("nick")) or ""
+            self.nick = n
+            if n:
+                NICKS[self.me] = n
+            else:
+                NICKS.pop(self.me, None)
+            self.nicks_changed.emit()
+            self.rooms_changed.emit()
+            return
+        if tag == "nicks":
+            if note_nicks(res.get("nicks")):
+                self.nicks_changed.emit()
+            return
         if tag == "hello":
             self.me = str(res.get("email") or "").lower()
+            self.nick = clean_nick(res.get("nick")) or ""
+            if self.nick:
+                NICKS[self.me] = self.nick
+            else:
+                NICKS.pop(self.me, None)
             self.inbox = str(res.get("inbox") or "")
             fresh = {r["id"]: r for r in (res.get("rooms") or []) if isinstance(r, dict) and r.get("id")}
             for rid in [k for k in self.rooms if k not in fresh]:

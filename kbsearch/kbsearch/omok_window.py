@@ -9,10 +9,12 @@
 
 from __future__ import annotations
 
+import html as _html
+
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
-    QButtonGroup, QComboBox, QDialog, QDialogButtonBox, QFrame, QHBoxLayout, QLabel, QListWidget,
+    QButtonGroup, QComboBox, QDialog, QDialogButtonBox, QFrame, QHBoxLayout, QInputDialog, QLabel, QListWidget,
     QListWidgetItem, QMessageBox, QPushButton, QRadioButton, QSizePolicy, QSlider, QSplitter, QStackedWidget,
     QVBoxLayout, QWidget,
 )
@@ -220,7 +222,7 @@ class InviteDialog(QDialog):
         self.btn_reload.clicked.connect(lambda: self._load(force=True))
         row.addWidget(self.btn_reload)
         v.addLayout(row)
-        hint = QLabel("일정관리기 · 업무자료검색에 로그인한 적 있는 회원이 보입니다. "
+        hint = QLabel("일정관리기 · 업무자료검색에 로그인한 적 있는 회원이 보입니다(닉네임을 정한 사람은 닉네임으로). "
                       "고른 사람 화면 맨 위에 참여 여부를 묻는 창이 뜹니다.")
         hint.setObjectName("hint")
         hint.setWordWrap(True)
@@ -237,9 +239,12 @@ class InviteDialog(QDialog):
         v.addWidget(bb)
         self.emails: list = []
         hub.members_ready.connect(self._on_members)
+        hub.nicks_changed.connect(self._fill)              # 닉네임을 알게 되면 이름을 바꿔 보인다(v1.63)
         self._fill()
         if not hub.members:
             self._load()
+        else:
+            hub.load_nicks()                                 # 그사이 닉네임을 정한 사람이 있을 수 있다
 
     def _load(self, force: bool = False):
         self.lbl_err.setText("")
@@ -260,7 +265,7 @@ class InviteDialog(QDialog):
         self.cmb.blockSignals(True)
         self.cmb.clear()
         for e in people:
-            self.cmb.addItem(e, e)
+            self.cmb.addItem(omok.name(e), e)               # 닉네임(없으면 이메일) — 고르면 이메일로 초대
         if not people:
             self.cmb.addItem(self.LOADING if self.hub._members_busy else "초대할 수 있는 회원이 없습니다", "")
         i = self.cmb.findData(keep) if keep else -1
@@ -447,7 +452,8 @@ class InvitePopup(QWidget):
         f.setPointSize(f.pointSize() + 2)
         t.setFont(f)
         v.addWidget(t)
-        self.lbl = QLabel(f"<b>{self.host}</b> 님이 {GAME_NAME[game_of(room)]} 한 판 하자고 합니다.<br>참여하시겠어요?")
+        self.lbl = QLabel(f"<b>{_html.escape(omok.name(self.host))}</b> 님이 {GAME_NAME[game_of(room)]} 한 판 하자고 합니다."
+                          "<br>참여하시겠어요?")
         self.lbl.setWordWrap(True)
         v.addWidget(self.lbl)
         row = QHBoxLayout()
@@ -492,8 +498,10 @@ class OmokWindow(QWidget):
         self.resize(900, 640)
         self.current = ""
         self._ask_invite = ask_invite          # 검사용 — 초대 창 대신
+        self._ask_nick = None                  # 검사용 — 닉네임 묻는 창 대신(v1.63)
         self._build()
         hub.rooms_changed.connect(self._fill_list)
+        hub.nicks_changed.connect(self._fill_list)
         hub.room_changed.connect(self._on_room)
         hub.failed.connect(self._on_failed)
         hub.ready.connect(self._on_ready)
@@ -533,6 +541,10 @@ class OmokWindow(QWidget):
         t.setFont(f)
         top.addWidget(t)
         top.addStretch(1)
+        self.btn_nick = QPushButton("닉네임 설정")             # v1.63 — 게임에서 이메일 대신 보일 이름
+        self.btn_nick.setToolTip("게임에서 이메일 대신 보일 이름을 정합니다(12자까지)")
+        self.btn_nick.clicked.connect(self.on_nick)
+        top.addWidget(self.btn_nick)
         self.btn_refresh = QPushButton("새로고침")
         self.btn_refresh.clicked.connect(self.hub.refresh)
         top.addWidget(self.btn_refresh)
@@ -672,12 +684,12 @@ class OmokWindow(QWidget):
         me = self.hub.me
         tag = "" if game_of(r) == "omok" else f"[{GAME_NAME[game_of(r)]}] "
         if r.get("status") == "waiting" and me in (r.get("invited") or []):
-            return f"{tag}{r.get('host') or ''}\n{GAME_NAME[game_of(r)]} 초대가 왔습니다 — [들어가기]"
+            return f"{tag}{omok.name(r.get('host') or '')}\n{GAME_NAME[game_of(r)]} 초대가 왔습니다 — [들어가기]"
         if r.get("status") == "waiting":
             inv = r.get("invited") or []
-            who = (inv[0] + (f" 외 {len(inv) - 1}명" if len(inv) > 1 else "")) if inv else "초대 전"
+            who = (omok.name(inv[0]) + (f" 외 {len(inv) - 1}명" if len(inv) > 1 else "")) if inv else "초대 전"
         else:
-            who = omok.opponent(r, me)
+            who = omok.name(omok.opponent(r, me))
         rt = omok.record_text(r, me)
         return f"{tag}{who}\n{omok.status_text(r, me)}" + (f"  ·  {rt}" if rt else "")
 
@@ -706,7 +718,12 @@ class OmokWindow(QWidget):
             self.current = pick.data(Qt.UserRole)
         elif keep and keep not in self.hub.rooms:
             self.current = ""
-        self.lbl_me.setText(f"나: {self.hub.me}" if self.hub.me else "서버에 연결하는 중…")
+        if self.hub.me:
+            self.lbl_me.setText(f"나: {self.hub.nick}" if self.hub.nick
+                                else f"나: {self.hub.me}  (닉네임을 정하면 상대에게 이메일 대신 보입니다)")
+            self.lbl_me.setToolTip(self.hub.me)
+        else:
+            self.lbl_me.setText("서버에 연결하는 중…")
         self._show_room()
 
     def _pick(self, item):
@@ -752,7 +769,7 @@ class OmokWindow(QWidget):
         game = game_of(r)
         alk = game in PHYS
         if r.get("black"):
-            who = lambda e: "나" if e == me else e  # noqa: E731
+            who = lambda e: "나" if e == me else omok.name(e)  # noqa: E731
             if game == "carom":
                 sc = cm.score_of(r)
                 last = ((r.get("state") or {}).get("last") or {}) if isinstance(r.get("state"), dict) else {}
@@ -772,7 +789,7 @@ class OmokWindow(QWidget):
         else:
             self.lbl_players.setText("")
         rt = omok.record_text(r, me)
-        self.lbl_record.setText(f"vs {omok.opponent(r, me)}  ·  {rt}" if rt else "")
+        self.lbl_record.setText(f"vs {omok.name(omok.opponent(r, me))}  ·  {rt}" if rt else "")
         win = omok.win_line(r.get("moves") or []) if st == "done" and r.get("winner") not in (None, "draw") else []
         can = st == "playing" and bool(mine) and r.get("turn") == mine
         if alk:
@@ -888,7 +905,7 @@ class OmokWindow(QWidget):
 
     def celebrate(self, winner: str):
         """승리 화면을 띄운다(사진이 아직 없으면 받으면서 글씨부터)."""
-        self.fx.play(winner, self.hub.trophy())
+        self.fx.play(omok.name(winner), self.hub.trophy())
 
     def resizeEvent(self, ev):
         super().resizeEvent(ev)
@@ -926,6 +943,22 @@ class OmokWindow(QWidget):
         self.lbl_err.setText("⚠ " + err)
 
     # ---- 단추
+    def on_nick(self):
+        """[닉네임 설정] — 게임에서 이메일 대신 보일 이름(v1.63). 비우면 이메일로 돌아간다."""
+        if self._ask_nick is not None:
+            text, ok = self._ask_nick(self.hub.nick)
+        else:
+            text, ok = QInputDialog.getText(
+                self, "닉네임 설정", f"게임에서 보일 이름({omok.NICK_MAX}자까지 · 비우면 이메일로 보입니다)",
+                text=self.hub.nick)
+        if not ok:
+            return
+        self.lbl_err.setText("")
+        try:
+            self.hub.set_nick(text)
+        except omok.OmokError as e:
+            self.lbl_err.setText("⚠ " + str(e))
+
     def _room_act(self, action: str, **kw):
         if self.current:
             self.lbl_err.setText("")
