@@ -136,3 +136,13 @@ OMOK_FX_SHADE = "#0E0F14"      # 막(반투명으로 깐다)
 OMOK_FX_TEXT = "#FFFFFF"
 OMOK_FX_GOLD = "#FFD54A"       # '이겼습니다' 강조 · 사진 테두리
 OMOK_FX_CONFETTI = ("#FF5A5F", "#FFD54A", "#3DDC97", "#4EA8FF", "#B07CFF", "#FF9F43")
+
+# 당구 4구(v1.61) — 초록 천 · 나무 쿠션 · 흰 점(다이아몬드) · 공 셋 색
+BIL_CLOTH = "#1F7A4D"
+BIL_CLOTH_EDGE = "#17603C"
+BIL_RAIL = "#6B4226"
+BIL_DIAMOND = "#F4EBD0"
+BIL_WHITE = "#FBFBF7"
+BIL_YELLOW = "#F5C518"
+BIL_RED = "#D7263D"
+BIL_BALL_EDGE = "#3A3A3A"

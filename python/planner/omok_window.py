@@ -19,10 +19,14 @@ from PySide6.QtWidgets import (
 
 from . import desk_palette as pal
 from . import alkkagi as ak
+from . import carom as cm
 from . import omok, searchcombo, theme
 from .alkkagi_board import AlkBoard
+from .carom_board import CaromBoard
 
-GAMES = (("omok", "오목"), ("alkkagi", "알까기"))           # v1.58 — 방을 만들 때 고른다
+GAMES = (("omok", "오목"), ("alkkagi", "알까기"), ("carom", "당구 4구"))   # v1.58 · v1.61 — 방을 만들 때 고른다
+PHYS = ("alkkagi", "carom")                                # 끌어서 치는 게임 — 쏜 사람 PC 가 셈하고 상대는 같은 움직임
+SHOT_ACT = {"alkkagi": "alk_shot", "carom": "bil_shot"}
 GAME_NAME = dict(GAMES)
 
 
@@ -614,9 +618,13 @@ class OmokWindow(QWidget):
         self.alk = AlkBoard()
         self.alk.shot.connect(self.on_shot)
         self.alk.finished.connect(self._alk_done)
+        self.car = CaromBoard()                                    # 당구 4구(v1.61)
+        self.car.shot.connect(self.on_shot)
+        self.car.finished.connect(self._alk_done)
         self.stack = QStackedWidget()
         self.stack.addWidget(self.board)
         self.stack.addWidget(self.alk)
+        self.stack.addWidget(self.car)
         rv.addWidget(self.stack, 1)
         bottom = QHBoxLayout()
         self.lbl_online = QLabel("")
@@ -741,10 +749,20 @@ class OmokWindow(QWidget):
         mine = omok.my_color(r, me)
         rnd = int(r.get("round") or 0)
         self.lbl_status.setText(omok.status_text(r, me) + (f"  ·  {rnd}판째" if rnd > 1 else ""))
-        alk = game_of(r) == "alkkagi"
+        game = game_of(r)
+        alk = game in PHYS
         if r.get("black"):
             who = lambda e: "나" if e == me else e  # noqa: E731
-            if alk:
+            if game == "carom":
+                sc = cm.score_of(r)
+                last = ((r.get("state") or {}).get("last") or {}) if isinstance(r.get("state"), dict) else {}
+                said = {"score": "득점! +1 · 한 번 더", "foul": "파울(상대 공) −1", "miss": "공타 — 차례 넘김"}
+                tail = ""
+                if isinstance(last, dict) and last.get("kind") in said:
+                    tail = f"    ·  {'나' if last.get('by') == mine else '상대'}: {said[last['kind']]}"
+                self.lbl_players.setText(f"○ 흰 공 {who(r.get('black'))} {sc['b']}점    "
+                                         f"● 노란 공 {who(r.get('white'))} {sc['w']}점    ·  {cm.TARGET}점 먼저" + tail)
+            elif alk:
                 stn = ak.stones_of(r)
                 self.lbl_players.setText(f"● 흑 {who(r.get('black'))} {ak.alive(stn, 'b')}알    "
                                          f"○ 백 {who(r.get('white'))} {ak.alive(stn, 'w')}알")
@@ -758,15 +776,16 @@ class OmokWindow(QWidget):
         win = omok.win_line(r.get("moves") or []) if st == "done" and r.get("winner") not in (None, "draw") else []
         can = st == "playing" and bool(mine) and r.get("turn") == mine
         if alk:
-            self.stack.setCurrentWidget(self.alk)
+            bd = self._pboard(game)
+            self.stack.setCurrentWidget(bd)
             self._alk_seq.setdefault(r["id"], self._seq(r))
-            stones = ak.stones_of(r)
+            stones = self._stones(game, r)
             local = self._alk_local.get(r["id"])
             if local and self._seq(r) < local[0]:
                 stones, can = local[1], False           # 내가 친 결과 — 서버가 돌려줄 때까지 이것을 보여 준다
             else:
                 self._alk_local.pop(r["id"], None)
-            self.alk.set_state(stones, can and not self.alk.animating, mine or "b")
+            bd.set_state(stones, can and not bd.animating, mine or "b")
         else:
             self.stack.setCurrentWidget(self.board)
             self.board.set_state(r.get("moves") or [], can, mine or "b", win)
@@ -800,21 +819,23 @@ class OmokWindow(QWidget):
         rid = r.get("id") or ""
         was = self._status_seen.get(rid)
         self._status_seen[rid] = r.get("status")
-        if rid == self.current and game_of(r) == "alkkagi":
+        if rid == self.current and game_of(r) in PHYS:
+            game = game_of(r)
+            bd = self._pboard(game)
             seq, seen = self._seq(r), self._alk_seq.get(rid)
             shot = (r.get("state") or {}).get("shot") or {}
             if seen is not None and seq > seen and isinstance(shot, dict) and shot.get("from"):
                 # 상대가 쳤다 — 같은 셈으로 움직임을 그리고 끝에 서버 자리로 맞춘다
                 try:
-                    frames, _f = ak.simulate(shot["from"], int(shot["id"]), float(shot["vx"]), float(shot["vy"]))
+                    frames, _f, _h = self._sim(game, shot["from"], int(shot["id"]), float(shot["vx"]), float(shot["vy"]))
                 except Exception:
                     frames = []
-                self.alk.stones = [dict(s) for s in shot["from"]]
-                self.alk.play(frames, ak.stones_of(r), shot.get("id"))
+                bd.stones = [dict(s) for s in shot["from"]]
+                bd.play(frames, self._stones(game, r), shot.get("id"))
             self._alk_seq[rid] = max(seq, seen or 0)
         if (rid == self.current and was == "playing" and r.get("status") == "done"
                 and r.get("winner") not in (None, "", "draw")):
-            if game_of(r) == "alkkagi" and self.alk.animating:
+            if game_of(r) in PHYS and self._pboard(game_of(r)).animating:
                 self._pending_win = r.get("winner")          # 움직임이 끝난 뒤에
             else:
                 self.celebrate(r.get("winner"))
@@ -824,17 +845,36 @@ class OmokWindow(QWidget):
                 self.lbl_err.setText("방이 닫혔습니다(상대가 나갔거나 다른 사람이 먼저 들어왔습니다).")
             self._show_room()
 
-    def on_shot(self, sid: int, vx: float, vy: float):
-        """내가 알을 튕겼다 — 바로 셈해 보여 주고, 끝 자리를 서버에 보낸다."""
-        r = self.room()
-        if not r or game_of(r) != "alkkagi":
-            return
-        stones = ak.stones_of(r)
+    def _pboard(self, game: str):
+        return self.car if game == "carom" else self.alk
+
+    @staticmethod
+    def _stones(game: str, r: dict) -> list:
+        return cm.balls_of(r) if game == "carom" else ak.stones_of(r)
+
+    @staticmethod
+    def _sim(game: str, stones: list, sid: int, vx: float, vy: float):
+        """→ (그림들, 끝 자리, 맞힌 공) — 알까기는 맞힌 공을 쓰지 않는다."""
+        if game == "carom":
+            return cm.simulate(stones, sid, vx, vy)
         frames, final = ak.simulate(stones, sid, vx, vy)
+        return frames, final, []
+
+    def on_shot(self, sid: int, vx: float, vy: float):
+        """내가 쳤다(알까기 · 당구) — 바로 셈해 보여 주고, 끝 자리를 서버에 보낸다."""
+        r = self.room()
+        game = game_of(r) if r else ""
+        if not r or game not in PHYS:
+            return
+        stones = self._stones(game, r)
+        frames, final, hits = self._sim(game, stones, sid, vx, vy)
         self._alk_seq[r["id"]] = self._seq(r) + 1          # 서버가 돌려줄 같은 판 — 다시 그리지 않게
         self._alk_local[r["id"]] = (self._seq(r) + 1, final)
-        self.alk.play(frames, final, sid)
-        self._room_act("alk_shot", stone=sid, vx=round(vx, 3), vy=round(vy, 3), result=final)
+        self._pboard(game).play(frames, final, sid)
+        if game == "carom":
+            self._room_act("bil_shot", vx=round(vx, 3), vy=round(vy, 3), result=final, hits=hits)
+        else:
+            self._room_act("alk_shot", stone=sid, vx=round(vx, 3), vy=round(vy, 3), result=final)
 
     def _alk_done(self):
         self._show_room()
@@ -870,7 +910,7 @@ class OmokWindow(QWidget):
         if tag == "act:move":
             self.board.pending = None
             self.board.update()
-        if tag == "act:alk_shot" and self.current:
+        if tag in ("act:alk_shot", "act:bil_shot") and self.current:
             self._alk_seq.pop(self.current, None)          # 서버 판으로 다시 맞춘다
             self._alk_local.pop(self.current, None)
             self.hub.act("state", room=self.current)

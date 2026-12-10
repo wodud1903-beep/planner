@@ -702,8 +702,8 @@ ok("끝난 판에서는 기권 단추를 감춘다", not win8.btn_resign.isVisib
 win8.fx.dismiss()
 win8.close()
 fn3 = (_ROOT / "supabase/functions/omok/index.ts").read_text(encoding="utf-8")
-ok("서버 — 판이 끝나면(이김 · 무승부 · 기권 · 알까기) 전적 표에 한 번", fn3.count("await finish(n);") == 3
-   and fn3.count('if (n.status === "done") await finish(n);') == 2 and 'onConflict: "room,round"' in fn3)
+ok("서버 — 판이 끝나면(이김 · 무승부 · 기권 · 알까기 · 당구) 전적 표에 한 번", fn3.count("await finish(n);") == 4
+   and fn3.count('if (n.status === "done") await finish(n);') == 3 and 'onConflict: "room,round"' in fn3)
 ok("서버 — 방을 보낼 때 두 사람 전적을 붙인다", "record: r.guest ?" in fn3 and "await viewOne(n)" in fn3
    and "return await viewAll(" in fn3)
 
@@ -931,7 +931,7 @@ ok("서버가 결과를 안 받으면 판을 다시 받는다", ("act:state", "s
 winA.close()
 
 dlg_g = InviteDialog(hub2, "게임 — 새 방 만들기", with_game=True)
-ok("새 방 창 — 게임 고르기(오목 · 알까기, 처음엔 오목)", set(dlg_g.rb_game) == {"omok", "alkkagi"}
+ok("새 방 창 — 게임 고르기(오목 · 알까기 · 당구 4구, 처음엔 오목)", set(dlg_g.rb_game) == {"omok", "alkkagi", "carom"}
    and dlg_g.rb_game["omok"].isChecked())
 dlg_g.rb_game["alkkagi"].setChecked(True)
 dlg_g.cmb.setCurrentIndex(0)
@@ -951,6 +951,134 @@ ok("알까기도 상대가 치면 '내 차례' 알림", turns == ["k1"])
 fnA = (_ROOT / "supabase/functions/omok/index.ts").read_text(encoding="utf-8")
 ok("서버 — 알까기 결과 검사(alkCheck) · 끝나면 전적(게임마다 따로)", "alkCheck(st, c, stone, vx, vy, b.result)" in fnA
    and 'game: r.game || "omok"' in fnA and "recKey(r)" in fnA)
+
+print("\n[15] v1.61 — 당구 4구")
+from planner import carom as cm  # noqa: E402
+from planner.carom_board import CaromBoard  # noqa: E402
+b0 = cm.initial_balls()
+ok("공 넷 — 흰(먼저 하는 사람) · 노랑 · 빨강 둘", [t["c"] for t in b0] == ["white", "yellow", "red", "red"]
+   and cm.CUE == {"b": 0, "w": 1})
+ok("득점 · 파울 · 공타", cm.judge([2, 3], "b") == ("score", 1) and cm.judge([3, 2], "w") == ("score", 1)
+   and cm.judge([2, 1, 3], "b") == ("foul", -1) and cm.judge([0], "w") == ("foul", -1)
+   and cm.judge([2], "b") == ("miss", 0) and cm.judge([], "b") == ("miss", 0))
+def _aim(frm, to, power):
+    dx, dy = to[0] - frm[0], to[1] - frm[1]
+    d = _m.hypot(dx, dy)
+    return dx / d * cm.MAXV * power, dy / d * cm.MAXV * power
+_fr, _fin, _hits = cm.simulate(b0, 0, *_aim((180, 330), (300, 250), 0.6))
+ok("흰 공으로 빨간 공을 맞히면 맞힌 공에 그 빨간 공", _hits[:1] == [2] and len(_fr) > 10)
+ok("같은 수는 같은 결과", cm.simulate(b0, 0, *_aim((180, 330), (300, 250), 0.6), frames=False)[1:] == (_fin, _hits))
+_, _fw, _hw = cm.simulate(b0, 0, 0.0, -cm.MAXV * 0.5)
+_wb = next(t for t in _fw if t["id"] == 0)
+ok("쿠션에 맞으면 튕겨 테이블 안에 남는다", _hw == [] and cm.R <= _wb["y"] <= cm.H - cm.R and _wb["y"] > 100, _wb)
+ok("모든 공은 늘 테이블 안", all(cm.R - 0.5 <= t["x"] <= cm.W - cm.R + 0.5 and cm.R - 0.5 <= t["y"] <= cm.H - cm.R + 0.5
+                              for t in _fin))
+two = [{"id": 0, "c": "white", "x": 200.0, "y": 250.0, "a": True}, {"id": 1, "c": "yellow", "x": 950.0, "y": 450.0, "a": True},
+       {"id": 2, "c": "red", "x": 400.0, "y": 250.0, "a": True}, {"id": 3, "c": "red", "x": 600.0, "y": 262.0, "a": True}]
+lay = [{"id": 0, "c": "white", "x": 200.0, "y": 300.0, "a": True}, {"id": 1, "c": "yellow", "x": 950.0, "y": 450.0, "a": True},
+       {"id": 2, "c": "red", "x": 420.0, "y": 250.0, "a": True}, {"id": 3, "c": "red", "x": 470.0, "y": 110.0, "a": True}]
+_score_shot = None
+for _deg10 in range(-600, 601, 5):                    # 빨간 공을 비껴 맞혀 옆의 빨간 공으로(각도 찾기)
+    _a = _m.radians(_deg10 / 10)
+    _sv = (cm.MAXV * 0.7 * _m.cos(_a), cm.MAXV * 0.7 * _m.sin(_a))
+    if cm.judge(cm.simulate(lay, 0, *_sv, frames=False)[2], "b")[0] == "score":
+        _score_shot = _sv
+        break
+_f2, _fin2, _h2 = cm.simulate(lay, 0, *(_score_shot or (cm.MAXV * 0.7, 0.0)))
+ok("빨간 공 둘을 이어 맞히면 득점(비껴 맞히는 각도가 있다)", _score_shot is not None and cm.judge(_h2, "b") == ("score", 1), _h2)
+_hd = cm.simulate(two, 0, cm.MAXV * 0.8, 0.0, frames=False)[2]
+ok("정면으로 맞히면 흰 공이 멈춰 둘째 빨간 공에 못 간다(공타)", cm.judge(_hd, "b") == ("miss", 0), _hd)
+_pr = cm.predict(two, 0, cm.MAXV * 0.8, 0.0)
+ok("예상 — 처음 맞는 공 · 닿는 자리 · 두 공이 갈 길", _pr["hit"] == 2 and abs(_pr["contact"][0] - (400 - 2 * cm.R)) < 1
+   and len(_pr["it_after"]) >= 2)
+_pb = cm.predict(b0, 0, 0.0, -cm.MAXV * 0.6)
+ok("예상 — 쿠션에서 꺾이는 길(위 쿠션에 맞고 내려온다)", _pb["hit"] is None and len(_pb["path"]) >= 3
+   and abs(_pb["path"][1][1] - cm.R) < 1, _pb["path"][:3])
+
+cb = CaromBoard()
+cb.resize(700, 400)
+cb.show()
+cb.set_state(b0, True, "b")
+cshots = []
+cb.shot.connect(lambda i, x_, y_: cshots.append((i, x_, y_)))
+ok("테이블은 가로로 길다 · 판을 돌리지 않는다", cb.to_screen(cm.W, cm.H).x() - cb.to_screen(0, 0).x()
+   > 1.8 * (cb.to_screen(cm.W, cm.H).y() - cb.to_screen(0, 0).y()) and not cb.flip)
+pa, pb_ = cb.to_screen(600, 100).toPoint(), cb.to_screen(500, 100).toPoint()
+QTest.mousePress(cb, Qt.LeftButton, Qt.NoModifier, pa)
+QTest.mouseMove(cb, pb_)
+ok("테이블 어디를 눌러도 내 수구(흰 공)를 겨눈다", cb.aim() is not None and cb.aim()[0]["id"] == 0
+   and not cb.grab().isNull())
+QTest.mouseRelease(cb, Qt.LeftButton, Qt.NoModifier, pb_)
+ok("…놓으면 끈 반대쪽(오른쪽)으로 · 끈 만큼", len(cshots) == 1 and cshots[0][0] == 0 and cshots[0][1] > 0
+   and abs(cshots[0][1] - cm.MAXV * 100 / cm.MAXDRAG) < cm.MAXV * 0.03, cshots)
+cb.set_state(b0, True, "w")
+cshots.clear()
+QTest.mousePress(cb, Qt.LeftButton, Qt.NoModifier, pa)
+QTest.mouseRelease(cb, Qt.LeftButton, Qt.NoModifier, pb_)
+ok("백이면 노란 공이 내 수구", cshots and cshots[0][0] == 1)
+cb.close()
+
+fcc, flc = FakeCaller(), FakeLink()
+hubC = omok.Hub(Auth(), link=flc, caller=fcc)
+hubC.member_fetch = lambda auth: []
+hubC.trophy_fetch = lambda auth: None
+gc_ = dict(room, id="c1", topic="omok-room-c1", game="carom", black=A, white=B, turn="b", moves=[],
+           state={"balls": lay, "score": {"b": 9, "w": 3}, "shot": None, "seq": 4, "last": None},
+           updated_at="2026-12-10T06:00:00Z", record={"wins": {A: 0, B: 0}, "draws": 0})
+fcc.done.emit("hello", {"email": A, "inbox": "omok-inbox-ac", "rooms": [gc_]}, "")
+winC = OmokWindow(hubC)
+winC.resize(900, 640)
+winC.show()
+winC.list.setCurrentRow(0)
+app.processEvents()
+ok("당구 방 — 테이블 · 점수 · 목표 점수", winC.stack.currentWidget() is winC.car and "9점" in winC.lbl_players.text()
+   and f"{cm.TARGET}점 먼저" in winC.lbl_players.text() and winC.car.can_play and "[당구 4구]" in winC.list.item(0).text())
+fcc.calls.clear()
+winC.on_shot(0, *_score_shot)
+callC = fcc.calls[-1]
+ok("치면 바로 움직이고 · 끝 자리 · 맞힌 공을 서버에", winC.car.animating and callC[1] == "bil_shot"
+   and len(callC[2]["result"]) == 4 and set(callC[2]["hits"]) >= {2, 3}, callC[2].get("hits"))
+winC.car.skip()
+app.processEvents()
+flc.message.emit("omok-room-c1", "room", dict(gc_, status="done", winner=A, turn="b",
+                 state={"balls": callC[2]["result"], "score": {"b": 10, "w": 3}, "seq": 5,
+                        "last": {"by": "b", "kind": "score", "pts": 1},
+                        "shot": {"id": 0, "vx": _score_shot[0], "vy": _score_shot[1], "by": "b", "from": lay}},
+                 updated_at="2026-12-10T06:01:00Z", record={"wins": {A: 1, B: 0}, "draws": 0}))
+app.processEvents()
+ok("10점이면 끝 — 승리 화면 · 마지막 공 '득점'", winC.fx.isVisible() and "득점" in winC.lbl_players.text()
+   and "10점" in winC.lbl_players.text(), winC.lbl_players.text())
+winC.fx.dismiss()
+opp_from = callC[2]["result"]
+flc.message.emit("omok-room-c1", "room", dict(gc_, status="playing", winner=None, turn="b",
+                 state={"balls": opp_from, "score": {"b": 0, "w": 1}, "seq": 7,
+                        "last": {"by": "w", "kind": "miss", "pts": 0},
+                        "shot": {"id": 1, "vx": -cm.MAXV * 0.5, "vy": 0.0, "by": "w", "from": opp_from}},
+                 updated_at="2026-12-10T06:05:00Z"))
+ok("상대가 치면 같은 움직임을 보여 준다", winC.car.animating)
+winC.car.skip()
+winC.close()
+fnC = (_ROOT / "supabase/functions/omok/index.ts").read_text(encoding="utf-8")
+ok("서버 — 당구 결과 검사 · 득점이면 차례 유지 · 10점이면 승", "bilCheck(balls, c, vx, vy, b.result, b.hits)" in fnC
+   and 'turn: j.kind === "score" && !won ? c : o' in fnC and "BIL_TARGET" in fnC)
+if _npx and _node and os.path.exists(_rules_js):
+    _b2 = _sp2.run([_npx, "-y", "esbuild@0.24.0", str(_ROOT / "supabase/functions/omok/rules.ts"), "--format=esm",
+                    "--log-level=warning", "--outfile=" + _rules_js], capture_output=True, text=True, timeout=120)
+    js2 = ("import {bilInit, bilJudge, BIL_R, BIL_W, BIL_H, BIL_TARGET, BIL_MAXV, bilCheck} from "
+           + json.dumps("file://" + _rules_js) + "; const hs=[[2,3],[3,2],[2,1,3],[0],[2],[]];"
+           " console.log(JSON.stringify({init: bilInit(), b: hs.map(h=>bilJudge(h,'b')), w: hs.map(h=>bilJudge(h,'w')),"
+           " r: BIL_R, w_: BIL_W, h: BIL_H, t: BIL_TARGET, mv: BIL_MAXV,"
+           " bad: bilCheck(bilInit(),'b',100,0,[{id:0,x:5000,y:1},{id:1,x:1,y:1},{id:2,x:1,y:1},{id:3,x:1,y:1}],[]),"
+           " cue: bilCheck(bilInit(),'b',100,0,bilInit(),[0])}));")
+    _o2 = _sp2.run([_node, "--input-type=module", "-e", js2], capture_output=True, text=True, timeout=60)
+    rc = json.loads(_o2.stdout or "{}")
+    hs_ = [[2, 3], [3, 2], [2, 1, 3], [0], [2], []]
+    ok("서버 rules.ts 와 PC 의 당구 배치 · 판정 · 크기가 같다",
+       [dict(t, x=float(t["x"]), y=float(t["y"])) for t in rc["init"]] == cm.initial_balls()
+       and [(d["kind"], d["pts"]) for d in rc["b"]] == [cm.judge(h, "b") for h in hs_]
+       and [(d["kind"], d["pts"]) for d in rc["w"]] == [cm.judge(h, "w") for h in hs_]
+       and rc["r"] == cm.R and rc["w_"] == cm.W and rc["h"] == cm.H and rc["t"] == cm.TARGET and rc["mv"] >= cm.MAXV)
+    ok("서버 — 테이블 밖 자리 · 내 수구를 맞혔다는 결과는 받지 않는다", rc["bad"] is None and rc["cue"] is None)
 
 print("\n[7] 서버 · 지킬 것")
 fn = (_ROOT / "supabase/functions/omok/index.ts").read_text(encoding="utf-8")

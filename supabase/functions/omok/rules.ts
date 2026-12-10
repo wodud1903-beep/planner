@@ -96,3 +96,62 @@ export function alkCheck(old: Stone[], mine: string, stone: number, vx: number, 
 }
 
 export const alive = (st: Stone[], c: string) => st.filter((t) => t.a && t.c === c).length;
+
+// ---------------------------------------------------------------------------
+// 당구 4구(v1.61) — 테이블 1000×500, 공 넷(0 흰 · 1 노랑 · 2·3 빨강). 흑(먼저 하는 사람) 수구 = 흰 공.
+// PC: python/planner/carom.py(initial_balls · judge) 와 같다.
+// ---------------------------------------------------------------------------
+export const BIL_W = 1000;
+export const BIL_H = 500;
+export const BIL_R = 14;
+export const BIL_MAXV = 1650;            // 받아 주는 가장 센 빠르기(PC 는 1100 — 앞으로 바꿔도 받게 여유)
+export const BIL_TARGET = 10;
+export const BIL_CUE: Record<string, number> = { b: 0, w: 1 };
+export type Ball = { id: number; c: string; x: number; y: number; a: boolean };
+
+export function bilInit(): Ball[] {
+  return [
+    { id: 0, c: "white", x: 180, y: 330, a: true },
+    { id: 1, c: "yellow", x: 870, y: 250, a: true },
+    { id: 2, c: "red", x: 300, y: 250, a: true },
+    { id: 3, c: "red", x: 750, y: 250, a: true },
+  ];
+}
+
+/** 맞힌 공(수구 빼고) → 득점 +1 · 파울 −1(상대 수구) · 공타 0. */
+export function bilJudge(hits: number[], mine: string): { kind: string; pts: number } {
+  const opp = BIL_CUE[mine === "b" ? "w" : "b"];
+  const hs = new Set(hits);
+  if (hs.has(opp)) return { kind: "foul", pts: -1 };
+  if (hs.has(2) && hs.has(3)) return { kind: "score", pts: 1 };
+  return { kind: "miss", pts: 0 };
+}
+
+/** 한 번 친 결과 검사 — 끝 자리(테이블 안) · 맞힌 공(수구 아닌 공, 겹침 없이). 맞으면 {balls, hits}, 아니면 null. */
+export function bilCheck(old: Ball[], mine: string, vx: number, vy: number, result: unknown, hits: unknown):
+  { balls: Ball[]; hits: number[] } | null {
+  const cue = BIL_CUE[mine];
+  if (cue === undefined) return null;
+  if (!Number.isFinite(vx) || !Number.isFinite(vy)) return null;
+  const sp = Math.hypot(vx, vy);
+  if (sp < 1 || sp > BIL_MAXV) return null;
+  if (!Array.isArray(result) || result.length !== 4 || !Array.isArray(hits) || hits.length > 3) return null;
+  const by = new Map<number, Ball>(old.map((t) => [t.id, t]));
+  const out: Ball[] = [];
+  const seen = new Set<number>();
+  for (const r of result as Record<string, unknown>[]) {
+    const id = Number(r?.id), x = Number(r?.x), y = Number(r?.y);
+    const o = by.get(id);
+    if (!o || seen.has(id) || !Number.isFinite(x) || !Number.isFinite(y)) return null;
+    if (x < BIL_R - 2 || x > BIL_W - BIL_R + 2 || y < BIL_R - 2 || y > BIL_H - BIL_R + 2) return null;
+    seen.add(id);
+    out.push({ id, c: o.c, x: Math.round(x * 10) / 10, y: Math.round(y * 10) / 10, a: true });
+  }
+  const hs: number[] = [];
+  for (const h of hits as unknown[]) {
+    const n = Number(h);
+    if (!Number.isInteger(n) || n < 0 || n > 3 || n === cue || hs.includes(n)) return null;
+    hs.push(n);
+  }
+  return { balls: out.sort((p, q) => p.id - q.id), hits: hs };
+}
