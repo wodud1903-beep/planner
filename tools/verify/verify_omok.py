@@ -995,6 +995,39 @@ _pb = cm.predict(b0, 0, 0.0, -cm.MAXV * 0.6)
 ok("예상 — 쿠션에서 꺾이는 길(위 쿠션에 맞고 내려온다)", _pb["hit"] is None and len(_pb["path"]) >= 3
    and abs(_pb["path"][1][1] - cm.R) < 1, _pb["path"][:3])
 
+print("  · v1.62 당점")
+ok("당점 — 원 밖은 원 위로 · 소수 둘째 자리 · 이상한 값은 가운데", cm.clamp_spin(3, 4) == (0.6, 0.8)
+   and cm.clamp_spin(0.123, -0.456) == (0.12, -0.46) and cm.clamp_spin(float("nan"), 1) == (0.0, 0.0)
+   and cm.clamp_spin("x", 1) == (0.0, 0.0))
+ok("당점 이름", cm.spin_text(0, 0) == "가운데" and cm.spin_text(0, 0.8) == "밀어치기"
+   and cm.spin_text(0.5, -0.5) == "끌어치기 · 오른쪽 회전" and cm.spin_text(-0.6, 0) == "왼쪽 회전")
+_fd = [{"id": 0, "c": "white", "x": 200.0, "y": 250.0, "a": True}, {"id": 1, "c": "yellow", "x": 950.0, "y": 450.0, "a": True},
+       {"id": 2, "c": "red", "x": 500.0, "y": 250.0, "a": True}, {"id": 3, "c": "red", "x": 900.0, "y": 60.0, "a": True}]
+def _cue_x_after_hit(spin):
+    fr, _f, _h = cm.simulate(_fd, 0, cm.MAXV * 0.5, 0.0, spin=spin)
+    i = next(i for i, f in enumerate(fr) if f[2][0] > 520)              # 빨간 공이 맞아 나간 뒤
+    return fr[min(i + 20, len(fr) - 1)][0][0]
+_xc, _xf, _xd = _cue_x_after_hit((0, 0)), _cue_x_after_hit((0, 1)), _cue_x_after_hit((0, -1))
+ok("정면 — 가운데는 그 자리 · 밀어치기는 따라가고 · 끌어치기는 되돌아온다", _xf > _xc + 60 and _xd < _xc - 60
+   and abs(_xc - 472) < 15, (_xc, _xf, _xd))
+_pf = cm.predict(_fd, 0, cm.MAXV * 0.5, 0.0, spin=(0, -1))
+ok("예상 — 끌어치기면 맞은 뒤 수구가 뒤로 오는 길", _pf["me_after"][-1][0] < _pf["contact"][0] - 150, _pf["me_after"][-1])
+_tb = [{"id": 0, "c": "white", "x": 500.0, "y": 400.0, "a": True}, {"id": 1, "c": "yellow", "x": 950.0, "y": 450.0, "a": True},
+       {"id": 2, "c": "red", "x": 60.0, "y": 60.0, "a": True}, {"id": 3, "c": "red", "x": 60.0, "y": 440.0, "a": True}]
+_r0 = cm.simulate(_tb, 0, 0.0, -cm.MAXV * 0.4, frames=False, spin=(0, 0))[1][0]
+_rr = cm.simulate(_tb, 0, 0.0, -cm.MAXV * 0.4, frames=False, spin=(1, 0))[1][0]
+_rl = cm.simulate(_tb, 0, 0.0, -cm.MAXV * 0.4, frames=False, spin=(-1, 0))[1][0]
+ok("쿠션 — 오른쪽 회전은 오른쪽으로 · 왼쪽 회전은 왼쪽으로 더 꺾인다(가운데는 곧게)", abs(_r0["x"] - 500) < 1
+   and _rr["x"] > 600 and _rl["x"] < 400 and abs((_rr["x"] - 500) + (_rl["x"] - 500)) < 1, (_r0, _rr, _rl))
+_pp = cm.predict(_tb, 0, 0.0, -cm.MAXV * 0.4, spin=(1, 0))["path"]
+ok("예상 길도 회전만큼 꺾인다(움직임과 거의 같은 자리)", len(_pp) >= 3 and abs(_pp[2][0] - _rr["x"]) < 15, _pp[:3])
+ok("회전은 같은 수면 같은 결과", cm.simulate(_tb, 0, 30.0, -cm.MAXV * 0.9, frames=False, spin=(0.4, -0.7))
+   == cm.simulate(_tb, 0, 30.0, -cm.MAXV * 0.9, frames=False, spin=(0.4, -0.7)))
+_lk = [cm.simulate(_tb, 0, vx_, -cm.MAXV, frames=False, spin=sp_)[1] for vx_ in (0.0, 700.0, -900.0)
+       for sp_ in ((1, 0), (-1, 0), (0.7, 0.7), (-0.7, -0.7))]
+ok("세게 회전을 줘도 공은 테이블 안", all(cm.R - 0.01 <= t["x"] <= cm.W - cm.R + 0.01 and cm.R - 0.01 <= t["y"]
+                                     <= cm.H - cm.R + 0.01 for f_ in _lk for t in f_))
+
 cb = CaromBoard()
 cb.resize(700, 400)
 cb.show()
@@ -1016,6 +1049,25 @@ cshots.clear()
 QTest.mousePress(cb, Qt.LeftButton, Qt.NoModifier, pa)
 QTest.mouseRelease(cb, Qt.LeftButton, Qt.NoModifier, pb_)
 ok("백이면 노란 공이 내 수구", cshots and cshots[0][0] == 1)
+_tc, _trr, _tbtn = cb._tip_geom()
+cshots.clear()
+_reach = _trr * cb.TIP_REACH
+QTest.mousePress(cb, Qt.LeftButton, Qt.NoModifier, QPoint(int(_tc.x()), int(_tc.y() - _reach)))
+QTest.mouseRelease(cb, Qt.LeftButton, Qt.NoModifier, QPoint(int(_tc.x()), int(_tc.y() - _reach)))
+ok("당점 — 오른쪽 큰 공 위쪽을 누르면 밀어치기(치지는 않는다)", cb.spin[1] > 0.9 and abs(cb.spin[0]) < 0.1
+   and not cshots and cb.aim() is None, cb.spin)
+QTest.mousePress(cb, Qt.LeftButton, Qt.NoModifier, QPoint(int(_tc.x()), int(_tc.y())))
+QTest.mouseMove(cb, QPoint(int(_tc.x() + _reach), int(_tc.y() + _reach)))
+QTest.mouseRelease(cb, Qt.LeftButton, Qt.NoModifier, QPoint(int(_tc.x() + _reach), int(_tc.y() + _reach)))
+ok("…끌면 따라가고 원 밖은 원 위로(오른쪽 아래 = 끌어치기 · 오른쪽 회전)", cb.spin[0] > 0.6 and cb.spin[1] < -0.6
+   and abs(_m.hypot(*cb.spin) - 1) < 0.02 and cm.spin_text(*cb.spin) == "끌어치기 · 오른쪽 회전", cb.spin)
+_img = cb.grab()
+QTest.mouseClick(cb, Qt.LeftButton, Qt.NoModifier, _tbtn.center().toPoint())
+ok("[가운데] 를 누르면 가운데로 · 그림이 그려진다", cb.spin == (0.0, 0.0) and not _img.isNull())
+cb.set_spin(0.5, 0.5)
+QTest.mouseDClick(cb, Qt.LeftButton, Qt.NoModifier, QPoint(int(_tc.x()), int(_tc.y())))
+ok("…큰 공을 두 번 눌러도 가운데로", cb.spin == (0.0, 0.0), cb.spin)
+ok("테이블은 당점 자리 왼쪽에(겹치지 않는다)", cb.to_screen(cm.W, 0).x() + cb.RAIL < _tc.x() - _trr)
 cb.close()
 
 fcc, flc = FakeCaller(), FakeLink()
@@ -1023,7 +1075,7 @@ hubC = omok.Hub(Auth(), link=flc, caller=fcc)
 hubC.member_fetch = lambda auth: []
 hubC.trophy_fetch = lambda auth: None
 gc_ = dict(room, id="c1", topic="omok-room-c1", game="carom", black=A, white=B, turn="b", moves=[],
-           state={"balls": lay, "score": {"b": 9, "w": 3}, "shot": None, "seq": 4, "last": None},
+           state={"balls": lay, "score": {"b": cm.TARGET - 1, "w": 3}, "shot": None, "seq": 4, "last": None},
            updated_at="2026-12-10T06:00:00Z", record={"wins": {A: 0, B: 0}, "draws": 0})
 fcc.done.emit("hello", {"email": A, "inbox": "omok-inbox-ac", "rooms": [gc_]}, "")
 winC = OmokWindow(hubC)
@@ -1031,23 +1083,26 @@ winC.resize(900, 640)
 winC.show()
 winC.list.setCurrentRow(0)
 app.processEvents()
-ok("당구 방 — 테이블 · 점수 · 목표 점수", winC.stack.currentWidget() is winC.car and "9점" in winC.lbl_players.text()
+ok("당구 방 — 테이블 · 점수 · 목표 점수", winC.stack.currentWidget() is winC.car and f"{cm.TARGET - 1}점" in winC.lbl_players.text()
    and f"{cm.TARGET}점 먼저" in winC.lbl_players.text() and winC.car.can_play and "[당구 4구]" in winC.list.item(0).text())
 fcc.calls.clear()
+winC.car.set_spin(0.0, 0.0)
 winC.on_shot(0, *_score_shot)
 callC = fcc.calls[-1]
+ok("v1.62 — 칠 때 당점도 서버에(가운데 = [0, 0])", callC[2].get("spin") == [0.0, 0.0], callC[2].get("spin"))
 ok("치면 바로 움직이고 · 끝 자리 · 맞힌 공을 서버에", winC.car.animating and callC[1] == "bil_shot"
    and len(callC[2]["result"]) == 4 and set(callC[2]["hits"]) >= {2, 3}, callC[2].get("hits"))
 winC.car.skip()
 app.processEvents()
 flc.message.emit("omok-room-c1", "room", dict(gc_, status="done", winner=A, turn="b",
-                 state={"balls": callC[2]["result"], "score": {"b": 10, "w": 3}, "seq": 5,
+                 state={"balls": callC[2]["result"], "score": {"b": cm.TARGET, "w": 3}, "seq": 5,
                         "last": {"by": "b", "kind": "score", "pts": 1},
                         "shot": {"id": 0, "vx": _score_shot[0], "vy": _score_shot[1], "by": "b", "from": lay}},
                  updated_at="2026-12-10T06:01:00Z", record={"wins": {A: 1, B: 0}, "draws": 0}))
 app.processEvents()
-ok("10점이면 끝 — 승리 화면 · 마지막 공 '득점'", winC.fx.isVisible() and "득점" in winC.lbl_players.text()
-   and "10점" in winC.lbl_players.text(), winC.lbl_players.text())
+ok(f"{cm.TARGET}점이면 끝 — 승리 화면 · 마지막 공 '득점'", winC.fx.isVisible() and "득점" in winC.lbl_players.text()
+   and f"{cm.TARGET}점" in winC.lbl_players.text(), winC.lbl_players.text())
+ok("v1.62 — 세기 최대 1650(+50%) · 5점 먼저", cm.MAXV == 1650.0 and cm.TARGET == 5)
 winC.fx.dismiss()
 opp_from = callC[2]["result"]
 flc.message.emit("omok-room-c1", "room", dict(gc_, status="playing", winner=None, turn="b",
@@ -1059,17 +1114,18 @@ ok("상대가 치면 같은 움직임을 보여 준다", winC.car.animating)
 winC.car.skip()
 winC.close()
 fnC = (_ROOT / "supabase/functions/omok/index.ts").read_text(encoding="utf-8")
-ok("서버 — 당구 결과 검사 · 득점이면 차례 유지 · 10점이면 승", "bilCheck(balls, c, vx, vy, b.result, b.hits)" in fnC
+ok("서버 — 당구 결과 검사 · 득점이면 차례 유지 · 목표 점수면 승", "bilCheck(balls, c, vx, vy, b.result, b.hits)" in fnC
    and 'turn: j.kind === "score" && !won ? c : o' in fnC and "BIL_TARGET" in fnC)
 if _npx and _node and os.path.exists(_rules_js):
     _b2 = _sp2.run([_npx, "-y", "esbuild@0.24.0", str(_ROOT / "supabase/functions/omok/rules.ts"), "--format=esm",
                     "--log-level=warning", "--outfile=" + _rules_js], capture_output=True, text=True, timeout=120)
-    js2 = ("import {bilInit, bilJudge, BIL_R, BIL_W, BIL_H, BIL_TARGET, BIL_MAXV, bilCheck} from "
+    js2 = ("import {bilInit, bilJudge, BIL_R, BIL_W, BIL_H, BIL_TARGET, BIL_MAXV, bilCheck, bilSpin} from "
            + json.dumps("file://" + _rules_js) + "; const hs=[[2,3],[3,2],[2,1,3],[0],[2],[]];"
            " console.log(JSON.stringify({init: bilInit(), b: hs.map(h=>bilJudge(h,'b')), w: hs.map(h=>bilJudge(h,'w')),"
            " r: BIL_R, w_: BIL_W, h: BIL_H, t: BIL_TARGET, mv: BIL_MAXV,"
            " bad: bilCheck(bilInit(),'b',100,0,[{id:0,x:5000,y:1},{id:1,x:1,y:1},{id:2,x:1,y:1},{id:3,x:1,y:1}],[]),"
-           " cue: bilCheck(bilInit(),'b',100,0,bilInit(),[0])}));")
+           " cue: bilCheck(bilInit(),'b',100,0,bilInit(),[0]),"
+           " sp: [[3,4],[0.123,-0.456],[0.71,0.71],['x',1],[1],null,[-0.004,0.996]].map(bilSpin)}));")
     _o2 = _sp2.run([_node, "--input-type=module", "-e", js2], capture_output=True, text=True, timeout=60)
     rc = json.loads(_o2.stdout or "{}")
     hs_ = [[2, 3], [3, 2], [2, 1, 3], [0], [2], []]
@@ -1079,6 +1135,10 @@ if _npx and _node and os.path.exists(_rules_js):
        and [(d["kind"], d["pts"]) for d in rc["w"]] == [cm.judge(h, "w") for h in hs_]
        and rc["r"] == cm.R and rc["w_"] == cm.W and rc["h"] == cm.H and rc["t"] == cm.TARGET and rc["mv"] >= cm.MAXV)
     ok("서버 — 테이블 밖 자리 · 내 수구를 맞혔다는 결과는 받지 않는다", rc["bad"] is None and rc["cue"] is None)
+    _spc = [cm.clamp_spin(*v) for v in ((3, 4), (0.123, -0.456), (0.71, 0.71), ("x", 1))] + [(0.0, 0.0), (0.0, 0.0),
+                                                                                          cm.clamp_spin(-0.004, 0.996)]
+    ok("v1.62 — 서버 당점 정리(bilSpin)가 PC(clamp_spin)와 같다", [tuple(v) for v in rc["sp"]] == _spc, (rc["sp"], _spc))
+ok("v1.62 — 서버가 당점을 shot 에 둔다(상대 PC 가 같은 회전으로 다시 그린다)", "spin: bilSpin(b.spin)" in fnC)
 
 print("\n[7] 서버 · 지킬 것")
 fn = (_ROOT / "supabase/functions/omok/index.ts").read_text(encoding="utf-8")
