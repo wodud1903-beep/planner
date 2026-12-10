@@ -701,8 +701,11 @@ console.log("\n[회원] v1.37 — PC 앱에 로그인한 계정 목록 · 관리
   await call2("POST", "T-admin", { app: "planner", ver: "1.50.0" });
   await call2("POST", "T-other", { app: "kb", ver: "1.18.0" });
   r = await call2("GET", "T-other", undefined, "?emails=1");
-  ok("회원 이메일(?emails=1) — 지점장이 아니어도 · 일정관리기 회원만 · 제한된 계정 빼고", r.statusCode === 200
+  ok("회원 이메일(?emails=1) — 지점장이 아니어도 · 제한된 계정 빼고", r.statusCode === 200
      && JSON.stringify(r.json()) === JSON.stringify({ emails: ["wodud1903@gmail.com"] }), r.body);
+  r = await call2("GET", "T-admin", undefined, "?emails=1");
+  ok("…업무자료검색만 쓰는 회원도 초대할 수 있다(두 앱 모두 숨은 게임, v1.59)", r.statusCode === 200
+     && r.json().emails.includes("kim@example.com"), r.body);
   r = await call2("GET", "T-admin", undefined, "?emails=1");
   ok("…나는 목록에 없다", r.statusCode === 200 && !r.json().emails.includes("wodud1903@gmail.com"), r.body);
   r = await call2("GET", "T-staff", undefined, "?emails=1");

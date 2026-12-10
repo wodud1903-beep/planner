@@ -12,12 +12,23 @@ from __future__ import annotations
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
-    QComboBox, QDialog, QDialogButtonBox, QFrame, QHBoxLayout, QLabel, QListWidget,
-    QListWidgetItem, QMessageBox, QPushButton, QSizePolicy, QSlider, QSplitter, QVBoxLayout, QWidget,
+    QButtonGroup, QComboBox, QDialog, QDialogButtonBox, QFrame, QHBoxLayout, QLabel, QListWidget,
+    QListWidgetItem, QMessageBox, QPushButton, QRadioButton, QSizePolicy, QSlider, QSplitter, QStackedWidget,
+    QVBoxLayout, QWidget,
 )
 
 from . import desk_palette as pal
+from . import alkkagi as ak
 from . import omok, searchcombo, theme
+from .alkkagi_board import AlkBoard
+
+GAMES = (("omok", "오목"), ("alkkagi", "알까기"))           # v1.58 — 방을 만들 때 고른다
+GAME_NAME = dict(GAMES)
+
+
+def game_of(room: dict) -> str:
+    g = (room or {}).get("game") or "omok"
+    return g if g in GAME_NAME else "omok"
 
 STARS = ((3, 3), (3, 11), (11, 3), (11, 11), (7, 7))
 
@@ -26,6 +37,7 @@ class Board(QWidget):
     """15×15 판 — 놓을 수 있을 때만 마우스 자리에 흐린 돌, 마지막 수에 점, 이긴 줄에 테두리."""
 
     clicked = Signal(int, int)
+    blocked = Signal(int, int)               # 쌍삼(3·3) 자리에 두려 했다(v1.58)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -101,6 +113,10 @@ class Board(QWidget):
         if c is None or c in omok.grid(self.moves):
             self.update()                    # 판 밖이나 돌 위에서 떼면 두지 않는다
             return
+        if omok.forbidden_33(self.moves, c[0], c[1], self.color):
+            self.update()
+            self.blocked.emit(*c)            # 쌍삼 — 두지 않고 알린다(서버도 막는다)
+            return
         self.pending = c
         self.update()
         self.clicked.emit(*c)
@@ -141,7 +157,14 @@ class Board(QWidget):
             p.setPen(QPen(QColor(pal.OMOK_WIN), max(2.0, cell * 0.08)))
             for x, y in self.win:
                 p.drawEllipse(self.center(x, y), r * 1.05, r * 1.05)
-        if self.can_play and not self.pending and self.hover and self.hover not in g:
+        if (self.can_play and not self.pending and self.hover and self.hover not in g
+                and omok.forbidden_33(self.moves, self.hover[0], self.hover[1], self.color)):
+            ctr = self.center(*self.hover)                        # 쌍삼 자리 — 빨간 ✕(v1.58)
+            d = r * 0.6
+            p.setPen(QPen(QColor(pal.OMOK_LAST), max(2.5, r * 0.22), Qt.SolidLine, Qt.RoundCap))
+            p.drawLine(QPointF(ctr.x() - d, ctr.y() - d), QPointF(ctr.x() + d, ctr.y() + d))
+            p.drawLine(QPointF(ctr.x() - d, ctr.y() + d), QPointF(ctr.x() + d, ctr.y() - d))
+        elif self.can_play and not self.pending and self.hover and self.hover not in g:
             p.setOpacity(0.75 if self.pressing else 0.45)          # 누르고 있으면 더 진하게 — 떼면 여기
             self._stone(p, self.center(*self.hover), r, self.color)
             p.setOpacity(1.0)
@@ -163,11 +186,25 @@ class InviteDialog(QDialog):
 
     LOADING = "회원 목록을 불러오는 중…"
 
-    def __init__(self, hub, title="오목 — 새 방 만들기", parent=None):
+    def __init__(self, hub, title="오목 — 새 방 만들기", parent=None, with_game: bool = False):
         super().__init__(parent)
         self.hub = hub
         self.setWindowTitle(title)
         v = QVBoxLayout(self)
+        self.game = "omok"
+        self.rb_game = {}
+        if with_game:                                   # 새 방 — 어떤 게임(v1.58)
+            grow = QHBoxLayout()
+            grow.addWidget(QLabel("게임"))
+            self.game_group = QButtonGroup(self)
+            for k, (key, name) in enumerate(GAMES):
+                rb = QRadioButton(name)
+                self.game_group.addButton(rb, k)
+                self.rb_game[key] = rb
+                grow.addWidget(rb)
+            grow.addStretch(1)
+            self.rb_game["omok"].setChecked(True)
+            v.addLayout(grow)
         v.addWidget(QLabel("초대할 회원"))
         row = QHBoxLayout()
         self.cmb = QComboBox()
@@ -179,7 +216,8 @@ class InviteDialog(QDialog):
         self.btn_reload.clicked.connect(lambda: self._load(force=True))
         row.addWidget(self.btn_reload)
         v.addLayout(row)
-        hint = QLabel("일정관리기에 로그인한 적 있는 회원만 보입니다. 고른 사람 화면 맨 위에 참여 여부를 묻는 창이 뜹니다.")
+        hint = QLabel("일정관리기 · 업무자료검색에 로그인한 적 있는 회원이 보입니다. "
+                      "고른 사람 화면 맨 위에 참여 여부를 묻는 창이 뜹니다.")
         hint.setObjectName("hint")
         hint.setWordWrap(True)
         v.addWidget(hint)
@@ -233,6 +271,9 @@ class InviteDialog(QDialog):
             self.lbl_err.setText("초대할 회원을 골라 주세요.")
             return
         self.emails = [e]
+        for key, rb in self.rb_game.items():
+            if rb.isChecked():
+                self.game = key
         self.accept()
 
 
@@ -396,13 +437,13 @@ class InvitePopup(QWidget):
         v = QVBoxLayout(box)
         v.setContentsMargins(18, 14, 18, 14)
         v.setSpacing(8)
-        t = QLabel("● ○  오목 초대")
+        t = QLabel(f"● ○  {GAME_NAME[game_of(room)]} 초대")
         f = QFont(t.font())
         f.setBold(True)
         f.setPointSize(f.pointSize() + 2)
         t.setFont(f)
         v.addWidget(t)
-        self.lbl = QLabel(f"<b>{self.host}</b> 님이 오목 한 판 하자고 합니다.<br>참여하시겠어요?")
+        self.lbl = QLabel(f"<b>{self.host}</b> 님이 {GAME_NAME[game_of(room)]} 한 판 하자고 합니다.<br>참여하시겠어요?")
         self.lbl.setWordWrap(True)
         v.addWidget(self.lbl)
         row = QHBoxLayout()
@@ -442,7 +483,7 @@ class OmokWindow(QWidget):
         super().__init__(parent)
         self.hub = hub
         self.setWindowFlag(Qt.Window, True)
-        self.setWindowTitle("오목")
+        self.setWindowTitle("오목 · 알까기")
         self.setObjectName("omokwin")
         self.resize(900, 640)
         self.current = ""
@@ -461,6 +502,10 @@ class OmokWindow(QWidget):
         self._here.timeout.connect(self._here_tick)
         # 승리 화면(v1.53) — 판이 끝나는 순간 두 사람 모두에게
         self._status_seen = {rid: r.get("status") for rid, r in hub.rooms.items()}
+        self._alk_seq: dict = {}                 # 알까기 방마다 본 판 번호(seq) — 새로 친 것만 움직여 보여 준다
+        self._pending_win = None
+        self._alk_local: dict = {}               # 내가 친 결과(서버가 돌려줄 때까지 판에 그대로)
+        self._picked_game = "omok"
         self.fx = WinOverlay(self)
         hub.trophy_ready.connect(lambda: self.fx.set_photo(omok.cached_trophy()))
         self._fill_list()
@@ -477,7 +522,7 @@ class OmokWindow(QWidget):
         lv = QVBoxLayout(left)
         lv.setContentsMargins(0, 0, 8, 0)
         top = QHBoxLayout()
-        t = QLabel("내 오목 방")
+        t = QLabel("내 게임 방")
         f = QFont(t.font())
         f.setBold(True)
         f.setPointSize(f.pointSize() + 2)
@@ -564,7 +609,15 @@ class OmokWindow(QWidget):
         self._paint_resign_style()
         self.board = Board()
         self.board.clicked.connect(self.on_move)
-        rv.addWidget(self.board, 1)
+        self.board.blocked.connect(lambda *_a: self.lbl_err.setText("⚠ " + omok.error_text("double_three")))
+        # 알까기 판(v1.58) — 방의 게임에 따라 바꿔 보여 준다
+        self.alk = AlkBoard()
+        self.alk.shot.connect(self.on_shot)
+        self.alk.finished.connect(self._alk_done)
+        self.stack = QStackedWidget()
+        self.stack.addWidget(self.board)
+        self.stack.addWidget(self.alk)
+        rv.addWidget(self.stack, 1)
         bottom = QHBoxLayout()
         self.lbl_online = QLabel("")
         self.lbl_conn = QLabel("")
@@ -609,15 +662,16 @@ class OmokWindow(QWidget):
     # ---- 목록
     def _label(self, r: dict) -> str:
         me = self.hub.me
+        tag = "" if game_of(r) == "omok" else f"[{GAME_NAME[game_of(r)]}] "
         if r.get("status") == "waiting" and me in (r.get("invited") or []):
-            return f"{r.get('host') or ''}\n오목 초대가 왔습니다 — [들어가기]"
+            return f"{tag}{r.get('host') or ''}\n{GAME_NAME[game_of(r)]} 초대가 왔습니다 — [들어가기]"
         if r.get("status") == "waiting":
             inv = r.get("invited") or []
             who = (inv[0] + (f" 외 {len(inv) - 1}명" if len(inv) > 1 else "")) if inv else "초대 전"
         else:
             who = omok.opponent(r, me)
         rt = omok.record_text(r, me)
-        return f"{who}\n{omok.status_text(r, me)}" + (f"  ·  {rt}" if rt else "")
+        return f"{tag}{who}\n{omok.status_text(r, me)}" + (f"  ·  {rt}" if rt else "")
 
     def _fill_list(self):
         keep = self.current
@@ -672,6 +726,7 @@ class OmokWindow(QWidget):
             self.lbl_players.setText("")
             self.lbl_record.setText("")
             self.lbl_online.setText("")
+            self.stack.setCurrentWidget(self.board)
             self.board.set_state([], False, "b")
             self._paint_conn()
             return
@@ -686,17 +741,35 @@ class OmokWindow(QWidget):
         mine = omok.my_color(r, me)
         rnd = int(r.get("round") or 0)
         self.lbl_status.setText(omok.status_text(r, me) + (f"  ·  {rnd}판째" if rnd > 1 else ""))
+        alk = game_of(r) == "alkkagi"
         if r.get("black"):
             who = lambda e: "나" if e == me else e  # noqa: E731
-            self.lbl_players.setText(f"● 흑 {who(r.get('black'))}    ○ 백 {who(r.get('white'))}"
-                                     + (f"    ·  {len(r.get('moves') or [])}수" if r.get("moves") else ""))
+            if alk:
+                stn = ak.stones_of(r)
+                self.lbl_players.setText(f"● 흑 {who(r.get('black'))} {ak.alive(stn, 'b')}알    "
+                                         f"○ 백 {who(r.get('white'))} {ak.alive(stn, 'w')}알")
+            else:
+                self.lbl_players.setText(f"● 흑 {who(r.get('black'))}    ○ 백 {who(r.get('white'))}"
+                                         + (f"    ·  {len(r.get('moves') or [])}수" if r.get("moves") else ""))
         else:
             self.lbl_players.setText("")
         rt = omok.record_text(r, me)
         self.lbl_record.setText(f"vs {omok.opponent(r, me)}  ·  {rt}" if rt else "")
         win = omok.win_line(r.get("moves") or []) if st == "done" and r.get("winner") not in (None, "draw") else []
         can = st == "playing" and bool(mine) and r.get("turn") == mine
-        self.board.set_state(r.get("moves") or [], can, mine or "b", win)
+        if alk:
+            self.stack.setCurrentWidget(self.alk)
+            self._alk_seq.setdefault(r["id"], self._seq(r))
+            stones = ak.stones_of(r)
+            local = self._alk_local.get(r["id"])
+            if local and self._seq(r) < local[0]:
+                stones, can = local[1], False           # 내가 친 결과 — 서버가 돌려줄 때까지 이것을 보여 준다
+            else:
+                self._alk_local.pop(r["id"], None)
+            self.alk.set_state(stones, can and not self.alk.animating, mine or "b")
+        else:
+            self.stack.setCurrentWidget(self.board)
+            self.board.set_state(r.get("moves") or [], can, mine or "b", win)
         self._paint_online()
         self._paint_conn()
 
@@ -715,18 +788,60 @@ class OmokWindow(QWidget):
             return
         self.lbl_conn.setText("  실시간 연결됨" if self.hub.link.connected else "  다시 연결하는 중… (판은 3초마다 새로 받습니다)")
 
+    @staticmethod
+    def _seq(r: dict) -> int:
+        st = (r or {}).get("state") or {}
+        try:
+            return int(st.get("seq", 0) or 0) if isinstance(st, dict) else 0
+        except Exception:
+            return 0
+
     def _on_room(self, r):
         rid = r.get("id") or ""
         was = self._status_seen.get(rid)
         self._status_seen[rid] = r.get("status")
+        if rid == self.current and game_of(r) == "alkkagi":
+            seq, seen = self._seq(r), self._alk_seq.get(rid)
+            shot = (r.get("state") or {}).get("shot") or {}
+            if seen is not None and seq > seen and isinstance(shot, dict) and shot.get("from"):
+                # 상대가 쳤다 — 같은 셈으로 움직임을 그리고 끝에 서버 자리로 맞춘다
+                try:
+                    frames, _f = ak.simulate(shot["from"], int(shot["id"]), float(shot["vx"]), float(shot["vy"]))
+                except Exception:
+                    frames = []
+                self.alk.stones = [dict(s) for s in shot["from"]]
+                self.alk.play(frames, ak.stones_of(r), shot.get("id"))
+            self._alk_seq[rid] = max(seq, seen or 0)
         if (rid == self.current and was == "playing" and r.get("status") == "done"
                 and r.get("winner") not in (None, "", "draw")):
-            self.celebrate(r.get("winner"))
+            if game_of(r) == "alkkagi" and self.alk.animating:
+                self._pending_win = r.get("winner")          # 움직임이 끝난 뒤에
+            else:
+                self.celebrate(r.get("winner"))
         if r.get("id") == self.current:
             if r.get("status") == "closed":
                 self.current = ""
                 self.lbl_err.setText("방이 닫혔습니다(상대가 나갔거나 다른 사람이 먼저 들어왔습니다).")
             self._show_room()
+
+    def on_shot(self, sid: int, vx: float, vy: float):
+        """내가 알을 튕겼다 — 바로 셈해 보여 주고, 끝 자리를 서버에 보낸다."""
+        r = self.room()
+        if not r or game_of(r) != "alkkagi":
+            return
+        stones = ak.stones_of(r)
+        frames, final = ak.simulate(stones, sid, vx, vy)
+        self._alk_seq[r["id"]] = self._seq(r) + 1          # 서버가 돌려줄 같은 판 — 다시 그리지 않게
+        self._alk_local[r["id"]] = (self._seq(r) + 1, final)
+        self.alk.play(frames, final, sid)
+        self._room_act("alk_shot", stone=sid, vx=round(vx, 3), vy=round(vy, 3), result=final)
+
+    def _alk_done(self):
+        self._show_room()
+        w = self._pending_win
+        self._pending_win = None
+        if w:
+            self.celebrate(w)
 
     def celebrate(self, winner: str):
         """승리 화면을 띄운다(사진이 아직 없으면 받으면서 글씨부터)."""
@@ -755,7 +870,11 @@ class OmokWindow(QWidget):
         if tag == "act:move":
             self.board.pending = None
             self.board.update()
-        if code in ("conflict", "turn", "taken_cell", "not_playing") and self.current:
+        if tag == "act:alk_shot" and self.current:
+            self._alk_seq.pop(self.current, None)          # 서버 판으로 다시 맞춘다
+            self._alk_local.pop(self.current, None)
+            self.hub.act("state", room=self.current)
+        if code in ("conflict", "turn", "taken_cell", "not_playing", "double_three") and self.current:
             self.hub.act("state", room=self.current)
         if code in ("no_room", "not_yours") and self.current:
             self.hub.drop(self.current)
@@ -772,21 +891,25 @@ class OmokWindow(QWidget):
     def _ask(self, title: str):
         if self._ask_invite is not None:
             return self._ask_invite(title)
-        d = InviteDialog(self.hub, title, self)
-        return d.emails if d.exec() == QDialog.Accepted else None
+        d = InviteDialog(self.hub, title, self, with_game=title.endswith("새 방 만들기"))
+        if d.exec() != QDialog.Accepted:
+            return None
+        self._picked_game = d.game
+        return d.emails
 
     def on_new(self):
         if not self.hub.me:
             self.lbl_err.setText("⚠ 아직 서버에 연결 중입니다 — 잠시 뒤 다시 눌러 주세요.")
             return
-        es = self._ask("오목 — 새 방 만들기")
+        self._picked_game = "omok"
+        es = self._ask("게임 — 새 방 만들기")
         if es is None:
             return
         self.lbl_err.setText("")
-        self.hub.act("create", invite=[e for e in es if e != self.hub.me])
+        self.hub.act("create", invite=[e for e in es if e != self.hub.me], game=self._picked_game)
 
     def on_invite(self):
-        es = self._ask("오목 — 초대 더 하기")
+        es = self._ask("게임 — 초대 더 하기")
         for e in es or []:
             self._room_act("invite", email=e)
 
