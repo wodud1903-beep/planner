@@ -10,7 +10,7 @@
 //   GET  /api/members                                Authorization: Bearer <지점장 계정 토큰>
 //        → 200 {owner, members: [{email, apps: {planner|kb: {first, last, ver, n}}, blocked, admin}]}  아니면 403
 //   GET  /api/members?emails=1                       Authorization: Bearer <아무 로그인 토큰>(제한된 계정은 403)
-//        → 200 {emails: [...]}  일정관리기를 쓰는 회원 이메일(나 · 제한된 계정 빼고) — 숨은 오목 초대 고르기(v1.50)
+//        → 200 {emails: [...]}  일정관리기 · 업무자료검색 회원 이메일(나 · 제한된 계정 빼고) — 숨은 게임 초대(v1.50 · v1.59)
 //   GET  /api/members?me=1                           Authorization: Bearer <아무 로그인 토큰>
 //        → 200 {email, owner, admin, blocked}       PC 앱이 켤 때 · 30분마다 묻는다(v1.40)
 //   POST /api/members  {action: block|unblock|admin|unadmin, email}   지점장만(v1.40)
@@ -165,11 +165,13 @@ module.exports = async (req, res) => {
     return;
   }
   if (query(req).get("emails")) {
-    // 숨은 오목(v1.50) 초대 고르기 — 로그인한 회원이면 누구나, 일정관리기를 쓰는 회원 이메일만(제한된 계정 · 나는 뺀다)
+    // 숨은 게임(v1.50 · v1.59) 초대 고르기 — 로그인한 회원이면 누구나. 일정관리기 · 업무자료검색 어느 쪽이든
+    // 로그인한 회원 이메일(제한된 계정 · 나는 뺀다) — 두 앱 모두에 숨은 게임이 있다(kb-v1.20)
     const rl0 = await readRoles(st);
     if (statusOf(rl0, email).blocked) { s.send(res, 403, { error: "blocked" }); return; }
     const all = await allMembers(st, rl0);
-    const emails = all.filter((m) => m.apps.planner && !m.blocked && m.email !== email).map((m) => m.email);
+    const emails = all.filter((m) => (m.apps.planner || m.apps.kb) && !m.blocked && m.email !== email)
+      .map((m) => m.email);
     s.send(res, 200, { emails });
     return;
   }

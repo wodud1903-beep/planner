@@ -216,7 +216,8 @@ class InviteDialog(QDialog):
         self.btn_reload.clicked.connect(lambda: self._load(force=True))
         row.addWidget(self.btn_reload)
         v.addLayout(row)
-        hint = QLabel("일정관리기에 로그인한 적 있는 회원만 보입니다. 고른 사람 화면 맨 위에 참여 여부를 묻는 창이 뜹니다.")
+        hint = QLabel("일정관리기 · 업무자료검색에 로그인한 적 있는 회원이 보입니다. "
+                      "고른 사람 화면 맨 위에 참여 여부를 묻는 창이 뜹니다.")
         hint.setObjectName("hint")
         hint.setWordWrap(True)
         v.addWidget(hint)
