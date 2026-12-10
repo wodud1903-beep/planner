@@ -156,7 +156,7 @@ ok("25초마다 심장박동", ws.out[-1]["topic"] == "phoenix" and ws.out[-1]["
 n = len(ws.out)
 ws.disconnected.emit()
 ok("끊기면 알리고 다시 붙을 준비(1초 남짓)", states[-1] is False and not link.connected
-   and link._retry.isActive() and 1000 <= link._retry.remainingTime() <= 2000)
+   and link._retry.isActive() and 900 <= link._retry.remainingTime() <= 2000)     # 1~2초(검사가 몇 ms 늦게 읽어도)
 link.connect_now()
 ws.connected.emit()
 joined = [m["topic"] for m in ws.out[n:] if m["event"] == "phx_join"]
@@ -778,8 +778,9 @@ if _npx and _node:
         ok("서버 rules.ts 와 PC 의 쌍삼 판단이 같다(무작위 1500판)", res_.get("bad") == 0 and res_.get("pos", 0) > 0,
            (res_.get("bad"), res_.get("pos")))
         from planner import alkkagi as _ak  # noqa: E402
-        ok("알까기 처음 배치 · 세기 · 크기가 서버와 같다", [dict(t, x=float(t["x"]), y=float(t["y"])) for t in res_["init"]]
-           == _ak.initial_stones() and res_["maxv"] == _ak.MAXV and res_["r"] == _ak.R and res_["n"] == _ak.N)
+        ok("알까기 처음 배치 · 크기가 서버와 같다 · 서버는 PC 가 쏘는 세기를 받아 준다(옛 판 1500 도)",
+           [dict(t, x=float(t["x"]), y=float(t["y"])) for t in res_["init"]] == _ak.initial_stones()
+           and res_["maxv"] >= _ak.MAXV and res_["maxv"] >= 1500 and res_["r"] == _ak.R and res_["n"] == _ak.N)
     else:
         print("  (건너뜀) esbuild 를 못 받아 서버 규칙 대조를 못 했습니다:", _b.stderr[:120])
 else:
@@ -794,12 +795,52 @@ ok("처음 배치 — 흑 7알 아래 · 백 7알 위", ak.alive(st0, "b") == 7 
 vx, vy, pw = ak.shot_from_drag(0, 150)
 ok("끌어당긴 반대쪽으로 · 반만 당기면 50%", vx == 0 and vy < 0 and abs(pw - 0.5) < 1e-9 and abs(vy + ak.MAXV / 2) < 1e-6)
 ok("끝까지 당겨도 100% 까지", ak.shot_from_drag(0, 999)[2] == 1.0)
-fr, fin = ak.simulate(st0, 3, *ak.shot_from_drag(0, 300)[:2])
+near = [dict(t, y=300.0) if t["id"] == 3 else dict(t) for t in st0]       # 가운데 흑을 백 바로 앞(100)에
+fr, fin = ak.simulate(near, 3, *ak.shot_from_drag(0, 300)[:2])
 w3 = next(t for t in fin if t["id"] == 10)
-ok("가운데 흑을 세게 쳐 위의 백을 맞히면 — 백이 판 밖으로 떨어진다", not w3["a"] and ak.alive(fin, "w") == 6
+b3 = next(t for t in fin if t["id"] == 3)
+ok("가까이서 세게 쳐 위의 백을 맞히면 — 백이 판 밖으로 떨어진다", not w3["a"] and ak.alive(fin, "w") == 6
    and ak.alive(fin, "b") == 7, w3)
+ok("v1.60 — 가까이서 세게 정면으로 맞히면 친 알이 뒤로 밀린다", b3["a"] and b3["y"] > 300 - 100 + 2 * ak.R, b3)
+fr_far, fin_far = ak.simulate(st0, 3, *ak.shot_from_drag(0, 300)[:2])
+ok("v1.60 — 멀리서(600) 치면 맞힌 백이 조금만 밀린다(세기 2/3)", next(t for t in fin_far if t["id"] == 10)["a"])
+_g, fin_g = ak.simulate([{"id": 0, "c": "b", "x": 500.0, "y": 560.0, "a": True},
+                         {"id": 1, "c": "w", "x": 515.0, "y": 500.0, "a": True}], 0, 0.0, -ak.MAXV, frames=False)
+ok("v1.60 — 빗맞으면 친 알은 옆으로 튕긴다(맞은 알과 반대쪽)", fin_g[0]["x"] < 500 - 40 and fin_g[1]["x"] > 515 + 40,
+   fin_g)
+_w, fin_w = ak.simulate([{"id": 0, "c": "b", "x": 500.0, "y": 560.0, "a": True},
+                         {"id": 1, "c": "w", "x": 500.0, "y": 500.0, "a": True}], 0, 0.0, -ak.MAXV * 0.3, frames=False)
+ok("v1.60 — 약하게 맞히면 거의 그 자리에 멈춘다(뒤로 밀림은 세기에 따라)", abs(fin_w[0]["y"] - (500 + 2 * ak.R)) < 6, fin_w)
+import math as _m  # noqa: E402
+_bad = []
+for _tx, _ty in ((500, 500), (515, 500), (530, 480), (470, 470), (545, 505)):
+    _st = [{"id": 0, "c": "b", "x": 500.0, "y": 650.0, "a": True}, {"id": 1, "c": "w", "x": float(_tx), "y": float(_ty), "a": True}]
+    _pr = ak.predict(_st, 0, 0.0, -ak.MAXV * 0.9)
+    _f, _fin = ak.simulate(_st, 0, 0.0, -ak.MAXV * 0.9, frames=False)
+    if _pr.get("hit") != 1:
+        _bad.append(("no hit", _tx, _ty))
+        continue
+    for _key, _i in (("me_after", 0), ("it_after", 1)):
+        _from = _pr["contact"] if _i == 0 else (_st[1]["x"], _st[1]["y"])
+        _travel = _m.hypot(_fin[_i]["x"] - _from[0], _fin[_i]["y"] - _from[1])
+        if _m.hypot(_pr[_key][0] - _fin[_i]["x"], _pr[_key][1] - _fin[_i]["y"]) > max(15, 0.08 * _travel):
+            _bad.append((_key, _tx, _ty, _pr[_key], (_fin[_i]["x"], _fin[_i]["y"])))
+ok("v1.60 예상 — 부딪힌 뒤 두 알이 멈출 곳이 실제와 가깝다(15 또는 간 거리의 8% 안쪽 · 정면 · 빗맞음)", not _bad, _bad)
+_pn = ak.predict(st0, 0, -ak.MAXV, 0.0)
+ok("v1.60 예상 — 아무것도 안 맞으면 멈출 자리(판 밖이면 떨어짐)", _pn["hit"] is None and _pn["end"][0] < 0)
+_pa = ak.predict(near, 3, *ak.shot_from_drag(0, 300)[:2])
+ok("v1.60 예상 — 정면으로 세게 = 내 알은 뒤로 · 맞은 알은 판 밖", _pa["hit"] == 10 and _pa["me_after"][1] > _pa["contact"][1]
+   and _pa["it_after"][1] < 0)
+abp = AlkBoard()
+abp.resize(500, 500)
+abp.show()
+abp.set_state(near, True, "b")
+abp.aim_id, abp.aim_to = 3, (495.0, 560.0)
+ok("v1.60 — 겨누는 동안 예상 길을 그린다", not abp.grab().isNull())
+abp.close()
+ok("v1.60 — 세기 최대 2/3(혼자 미끄러지면 판 0.7개쯤)", ak.MAXV == 1000.0 and 650 < ak.MAXV ** 2 / (2 * ak.DECEL) < 800)
 ok("그림은 60장/초 · 끝나면 멈춘다", 5 < len(fr) < 60 * ak.MAX_SEC)
-ok("같은 수는 언제나 같은 결과(두 PC 가 같게 본다)", ak.simulate(st0, 3, *ak.shot_from_drag(0, 300)[:2], frames=False)[1]
+ok("같은 수는 언제나 같은 결과(두 PC 가 같게 본다)", ak.simulate(near, 3, *ak.shot_from_drag(0, 300)[:2], frames=False)[1]
    == fin)
 _fr2, fin2 = ak.simulate(st0, 0, *ak.shot_from_drag(300, 0)[:2])
 s0 = next(t for t in fin2 if t["id"] == 0)
