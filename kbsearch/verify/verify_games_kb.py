@@ -34,7 +34,8 @@ KB = _KB / "kbsearch"
 PL = _pl.Path(os.environ.get("PLANNER_SRC") or (_ROOT / "python" / "planner"))     # 견줄 일정관리기 사본
 
 print("[1] 일정관리기와 같은 게임 파일(글자 하나 다르지 않다)")
-for f in ("omok.py", "omok_window.py", "alkkagi.py", "alkkagi_board.py", "desk_palette.py"):
+for f in ("omok.py", "omok_window.py", "alkkagi.py", "alkkagi_board.py", "carom.py", "carom_board.py",
+          "desk_palette.py"):
     a, b = (KB / f).read_text(encoding="utf-8"), (PL / f).read_text(encoding="utf-8")
     ok(f"{f} — 일정관리기와 같다", a == b)
 pc = (PL / "config.py").read_text(encoding="utf-8")
