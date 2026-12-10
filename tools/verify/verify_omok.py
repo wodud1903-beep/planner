@@ -802,8 +802,11 @@ b3 = next(t for t in fin if t["id"] == 3)
 ok("가까이서 세게 쳐 위의 백을 맞히면 — 백이 판 밖으로 떨어진다", not w3["a"] and ak.alive(fin, "w") == 6
    and ak.alive(fin, "b") == 7, w3)
 ok("v1.60 — 가까이서 세게 정면으로 맞히면 친 알이 뒤로 밀린다", b3["a"] and b3["y"] > 300 - 100 + 2 * ak.R, b3)
-fr_far, fin_far = ak.simulate(st0, 3, *ak.shot_from_drag(0, 300)[:2])
-ok("v1.60 — 멀리서(600) 치면 맞힌 백이 조금만 밀린다(세기 2/3)", next(t for t in fin_far if t["id"] == 10)["a"])
+fr_far, fin_far = ak.simulate(st0, 3, *ak.shot_from_drag(0, 250)[:2])       # v1.63 — 옛 최대(1000) = 83% 당김
+ok("v1.60 — 멀리서(600) 옛 최대 세기로 치면 맞힌 백이 조금만 밀린다", next(t for t in fin_far if t["id"] == 10)["a"])
+_fin_full = ak.simulate(st0, 3, *ak.shot_from_drag(0, 300)[:2], frames=False)[1]
+ok("v1.63 — 끝까지 당기면(+20%) 멀리서도 더 세게 민다", next(t for t in _fin_full if t["id"] == 10)["y"]
+   < next(t for t in fin_far if t["id"] == 10)["y"] - 30 or not next(t for t in _fin_full if t["id"] == 10)["a"])
 _g, fin_g = ak.simulate([{"id": 0, "c": "b", "x": 500.0, "y": 560.0, "a": True},
                          {"id": 1, "c": "w", "x": 515.0, "y": 500.0, "a": True}], 0, 0.0, -ak.MAXV, frames=False)
 ok("v1.60 — 빗맞으면 친 알은 옆으로 튕긴다(맞은 알과 반대쪽)", fin_g[0]["x"] < 500 - 40 and fin_g[1]["x"] > 515 + 40,
@@ -815,8 +818,8 @@ import math as _m  # noqa: E402
 _bad = []
 for _tx, _ty in ((500, 500), (515, 500), (530, 480), (470, 470), (545, 505)):
     _st = [{"id": 0, "c": "b", "x": 500.0, "y": 650.0, "a": True}, {"id": 1, "c": "w", "x": float(_tx), "y": float(_ty), "a": True}]
-    _pr = ak.predict(_st, 0, 0.0, -ak.MAXV * 0.9)
-    _f, _fin = ak.simulate(_st, 0, 0.0, -ak.MAXV * 0.9, frames=False)
+    _pr = ak.predict(_st, 0, 0.0, -900.0)                    # v1.60 의 세기 90%(같은 빠르기로 본다)
+    _f, _fin = ak.simulate(_st, 0, 0.0, -900.0, frames=False)
     if _pr.get("hit") != 1:
         _bad.append(("no hit", _tx, _ty))
         continue
@@ -838,7 +841,8 @@ abp.set_state(near, True, "b")
 abp.aim_id, abp.aim_to = 3, (495.0, 560.0)
 ok("v1.60 — 겨누는 동안 예상 길을 그린다", not abp.grab().isNull())
 abp.close()
-ok("v1.60 — 세기 최대 2/3(혼자 미끄러지면 판 0.7개쯤)", ak.MAXV == 1000.0 and 650 < ak.MAXV ** 2 / (2 * ak.DECEL) < 800)
+ok("v1.63 — 알까기 세기 최대 1200(v1.60 의 1000 에서 +20% · 혼자 미끄러지면 판 1개쯤)", ak.MAXV == 1200.0
+   and 950 < ak.MAXV ** 2 / (2 * ak.DECEL) < 1100)
 ok("그림은 60장/초 · 끝나면 멈춘다", 5 < len(fr) < 60 * ak.MAX_SEC)
 ok("같은 수는 언제나 같은 결과(두 PC 가 같게 본다)", ak.simulate(near, 3, *ak.shot_from_drag(0, 300)[:2], frames=False)[1]
    == fin)
@@ -1139,6 +1143,94 @@ if _npx and _node and os.path.exists(_rules_js):
                                                                                           cm.clamp_spin(-0.004, 0.996)]
     ok("v1.62 — 서버 당점 정리(bilSpin)가 PC(clamp_spin)와 같다", [tuple(v) for v in rc["sp"]] == _spc, (rc["sp"], _spc))
 ok("v1.62 — 서버가 당점을 shot 에 둔다(상대 PC 가 같은 회전으로 다시 그린다)", "spin: bilSpin(b.spin)" in fnC)
+
+print("\n[16] v1.63 — 닉네임(이메일 대신)")
+omok.NICKS.clear()
+ok("닉네임 정리 — 빈칸 줄임 · 12자까지 · '@' '<' '>' 안 됨 · 빈 글은 지우기",
+   omok.clean_nick("  길동  짱 ") == "길동 짱" and omok.clean_nick("") == "" and omok.clean_nick("   ") == ""
+   and omok.clean_nick("가" * 12) == "가" * 12 and omok.clean_nick("가" * 13) is None
+   and omok.clean_nick("a@b") is None and omok.clean_nick("<b>x</b>") is None and omok.clean_nick(5) is None)
+ok("이름 — 닉네임이 없으면 이메일", omok.name(B) == B)
+fcn, fln = FakeCaller(), FakeLink()
+hubN = omok.Hub(Auth(), link=fln, caller=fcn)
+hubN.member_fetch = lambda auth: []
+hubN.trophy_fetch = lambda auth: None
+gn = dict(room, id="n1", topic="omok-room-n1", game="omok", black=A, white=B, turn="b", moves=[],
+          updated_at="2026-12-10T07:00:00Z", record={"wins": {A: 2, B: 1}, "draws": 0}, nicks={B: "번개"})
+fcn.done.emit("hello", {"email": A, "inbox": "omok-inbox-an", "rooms": [gn], "nick": ""}, "")
+winN = OmokWindow(hubN)
+winN.show()
+winN.list.setCurrentRow(0)
+app.processEvents()
+ok("방 목록 · 판 · 전적에 상대 닉네임(이메일 안 보임)", "번개" in winN.list.item(0).text()
+   and B not in winN.list.item(0).text() and "번개" in winN.lbl_players.text() and B not in winN.lbl_players.text()
+   and "vs 번개" in winN.lbl_record.text(), (winN.list.item(0).text(), winN.lbl_players.text(), winN.lbl_record.text()))
+ok("[닉네임 설정] 은 [새로고침] 왼쪽", winN.btn_nick.isVisible()
+   and winN.btn_nick.mapTo(winN, winN.btn_nick.rect().topLeft()).x()
+   < winN.btn_refresh.mapTo(winN, winN.btn_refresh.rect().topLeft()).x())
+ok("닉네임을 안 정했으면 — 나: 이메일 + 안내", A in winN.lbl_me.text() and "닉네임" in winN.lbl_me.text())
+fcn.calls.clear()
+winN._ask_nick = lambda cur: ("  달빛  ", True)
+winN.on_nick()
+ok("[닉네임 설정] — 정리한 이름을 서버에", fcn.calls and fcn.calls[-1][1] == "nick_set"
+   and fcn.calls[-1][2] == {"nick": "달빛"}, fcn.calls[-1:])
+fcn.done.emit("nick", {"nick": "달빛"}, "")
+app.processEvents()
+ok("서버가 받으면 — 나: 닉네임", hubN.nick == "달빛" and winN.lbl_me.text() == "나: 달빛" and omok.name(A) == "달빛")
+fcn.calls.clear()
+winN._ask_nick = lambda cur: ("a@b.c", True)
+winN.on_nick()
+ok("못 쓰는 이름은 보내지 않고 까닭을 보여 준다", not fcn.calls and "12자" in winN.lbl_err.text(), winN.lbl_err.text())
+winN._ask_nick = lambda cur: ("아무개", False)
+fcn.calls.clear()
+winN.on_nick()
+ok("[취소] 면 아무것도 안 한다", not fcn.calls)
+fcn.done.emit("act:nick_set", {"code": "nick_taken"}, omok.error_text("nick_taken"))
+hubN.failed.emit("nick", omok.error_text("nick_taken"), "nick_taken")
+app.processEvents()
+ok("다른 사람이 쓰는 이름이면 알려 준다", "다른 사람이 쓰는" in winN.lbl_err.text(), winN.lbl_err.text())
+fln.message.emit("omok-room-n1", "room", dict(gn, nicks={A: "달빛", B: "천둥"}, updated_at="2026-12-10T07:01:00Z"))
+app.processEvents()
+ok("상대가 닉네임을 바꾸면 실시간으로 바뀐다", "천둥" in winN.list.item(0).text() and "천둥" in winN.lbl_players.text())
+hubN.my_turn.emit(gn)
+hubN.members = [C, B]
+fcn.calls.clear()
+dlgN = InviteDialog(hubN)
+names = [dlgN.cmb.itemText(i) for i in range(dlgN.cmb.count())]
+datas = [dlgN.cmb.itemData(i) for i in range(dlgN.cmb.count())]
+ok("초대 고르기 — 닉네임(없으면 이메일)으로 보이고 · 고르면 이메일로 초대", "천둥" in names and C in names
+   and B not in names and set(datas) == {B, C}, (names, datas))
+ok("초대 창을 열면 닉네임을 다시 묻는다(아는 이메일만)", any(c[1] == "nicks" and set(c[2]["emails"]) >= {B, C}
+                                                  for c in fcn.calls), fcn.calls)
+fcn.done.emit("nicks", {"nicks": {C: "별"}}, "")
+app.processEvents()
+ok("…답이 오면 바로 이름이 바뀐다", "별" in [dlgN.cmb.itemText(i) for i in range(dlgN.cmb.count())])
+dlgN.close()
+popN = InvitePopup({"id": "pn", "host": C, "invited": [A], "status": "waiting"})
+ok("초대 알림 — 닉네임으로", "별" in popN.lbl.text() and C not in popN.lbl.text(), popN.lbl.text())
+popN.close()
+omok.NICKS[C] = "<i>x"
+popX = InvitePopup({"id": "px", "host": C, "invited": [A], "status": "waiting"})
+ok("초대 알림 — 이름은 글자 그대로(꾸밈 글이 먹지 않는다)", "&lt;i&gt;" in popX.lbl.text())
+popX.close()
+winN.celebrate(B)
+ok("승리 화면도 닉네임", winN.fx.winner == "천둥")
+winN.fx.dismiss()
+winN.close()
+fnN = (_ROOT / "supabase/functions/omok/index.ts").read_text(encoding="utf-8")
+ok("서버 — nick_set · nicks · 방마다 nicks · 겹치면 nick_taken", 'act === "nick_set"' in fnN and 'act === "nicks"' in fnN
+   and "nicks: nk" in fnN and '"nick_taken"' in fnN and "cleanNick(b.nick)" in fnN)
+if _npx and _node and os.path.exists(_rules_js):
+    _sp2.run([_npx, "-y", "esbuild@0.24.0", str(_ROOT / "supabase/functions/omok/rules.ts"), "--format=esm",
+              "--log-level=warning", "--outfile=" + _rules_js], capture_output=True, text=True, timeout=120)
+    _samples = ["  길동  짱 ", "", "   ", "가" * 12, "가" * 13, "a@b", "<b>x</b>", "탭\t이름", "ab\u0001"]
+    js3 = ("import {cleanNick, NICK_MAX} from " + json.dumps("file://" + _rules_js) + "; console.log(JSON.stringify("
+           "{r: " + json.dumps(_samples) + ".map(cleanNick), n: cleanNick(5), m: NICK_MAX}));")
+    _o3 = _sp2.run([_node, "--input-type=module", "-e", js3], capture_output=True, text=True, timeout=60)
+    r3 = json.loads(_o3.stdout or "{}")
+    ok("서버 cleanNick 과 PC clean_nick 이 같다", r3.get("r") == [omok.clean_nick(x) for x in _samples]
+       and r3.get("n") is None and r3.get("m") == omok.NICK_MAX, (r3, [omok.clean_nick(x) for x in _samples]))
+omok.NICKS.clear()
 
 print("\n[7] 서버 · 지킬 것")
 fn = (_ROOT / "supabase/functions/omok/index.ts").read_text(encoding="utf-8")

@@ -6119,7 +6119,7 @@ class MainWindow(QMainWindow):
         hub.invited.connect(self._omok_popup)
         hub.ready.connect(self._omok_pending_popups)
         hub.rooms_changed.connect(self._omok_prune_popups)
-        hub.my_turn.connect(lambda r: self._omok_toast("오목", f"{omok.opponent(r, hub.me)} 님이 두었습니다 — 내 차례"))
+        hub.my_turn.connect(lambda r: self._omok_toast("오목", f"{omok.name(omok.opponent(r, hub.me))} 님이 두었습니다 — 내 차례"))
         return hub
 
     def _omok_toast(self, title: str, text: str):

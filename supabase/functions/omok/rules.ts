@@ -3,6 +3,22 @@
 // 검사(verify_omok)가 같은 판들을 두 쪽에 돌려 답이 같은지 본다.
 
 export const SIZE = 15;
+
+// ---------------------------------------------------------------------------
+// 닉네임(v1.63) — 게임 화면에 이메일 대신 보인다. PC omok.clean_nick 과 같다.
+// ---------------------------------------------------------------------------
+export const NICK_MAX = 12;
+
+/** 닉네임 정리 — 앞뒤 빈칸 · 겹친 빈칸을 줄인다. 빈 글이면 ""(지우기), 쓸 수 없으면 null
+ *  (12자 넘음 · '@' · '<' '>' · 제어 문자). */
+export function cleanNick(v: unknown): string | null {
+  if (typeof v !== "string") return null;
+  const s = v.replace(/\s+/g, " ").trim();
+  if (!s) return "";
+  if ([...s].length > NICK_MAX) return null;
+  if (/[@<>\u0000-\u001f\u007f]/.test(s)) return null;
+  return s;
+}
 type Mv = { x: number; y: number; c: string };
 
 /** 마지막 수로 다섯(이상)이 되었나 — 자유룰. */
