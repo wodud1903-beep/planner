@@ -827,7 +827,9 @@ class OmokWindow(QWidget):
             if seen is not None and seq > seen and isinstance(shot, dict) and shot.get("from"):
                 # 상대가 쳤다 — 같은 셈으로 움직임을 그리고 끝에 서버 자리로 맞춘다
                 try:
-                    frames, _f, _h = self._sim(game, shot["from"], int(shot["id"]), float(shot["vx"]), float(shot["vy"]))
+                    sp = shot.get("spin") if isinstance(shot.get("spin"), list) and len(shot["spin"]) == 2 else (0, 0)
+                    frames, _f, _h = self._sim(game, shot["from"], int(shot["id"]), float(shot["vx"]), float(shot["vy"]),
+                                               spin=cm.clamp_spin(*sp))
                 except Exception:
                     frames = []
                 bd.stones = [dict(s) for s in shot["from"]]
@@ -853,10 +855,10 @@ class OmokWindow(QWidget):
         return cm.balls_of(r) if game == "carom" else ak.stones_of(r)
 
     @staticmethod
-    def _sim(game: str, stones: list, sid: int, vx: float, vy: float):
-        """→ (그림들, 끝 자리, 맞힌 공) — 알까기는 맞힌 공을 쓰지 않는다."""
+    def _sim(game: str, stones: list, sid: int, vx: float, vy: float, spin=(0.0, 0.0)):
+        """→ (그림들, 끝 자리, 맞힌 공) — 알까기는 맞힌 공을 쓰지 않는다. spin = 당구 당점(v1.62)."""
         if game == "carom":
-            return cm.simulate(stones, sid, vx, vy)
+            return cm.simulate(stones, sid, vx, vy, spin=spin)
         frames, final = ak.simulate(stones, sid, vx, vy)
         return frames, final, []
 
@@ -867,12 +869,13 @@ class OmokWindow(QWidget):
         if not r or game not in PHYS:
             return
         stones = self._stones(game, r)
-        frames, final, hits = self._sim(game, stones, sid, vx, vy)
+        spin = cm.clamp_spin(*self.car.spin) if game == "carom" else (0.0, 0.0)
+        frames, final, hits = self._sim(game, stones, sid, vx, vy, spin=spin)
         self._alk_seq[r["id"]] = self._seq(r) + 1          # 서버가 돌려줄 같은 판 — 다시 그리지 않게
         self._alk_local[r["id"]] = (self._seq(r) + 1, final)
         self._pboard(game).play(frames, final, sid)
         if game == "carom":
-            self._room_act("bil_shot", vx=round(vx, 3), vy=round(vy, 3), result=final, hits=hits)
+            self._room_act("bil_shot", vx=round(vx, 3), vy=round(vy, 3), result=final, hits=hits, spin=list(spin))
         else:
             self._room_act("alk_shot", stone=sid, vx=round(vx, 3), vy=round(vy, 3), result=final)
 
