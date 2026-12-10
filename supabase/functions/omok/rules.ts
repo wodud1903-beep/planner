@@ -104,8 +104,8 @@ export const alive = (st: Stone[], c: string) => st.filter((t) => t.a && t.c ===
 export const BIL_W = 1000;
 export const BIL_H = 500;
 export const BIL_R = 14;
-export const BIL_MAXV = 1650;            // 받아 주는 가장 센 빠르기(PC 는 1100 — 앞으로 바꿔도 받게 여유)
-export const BIL_TARGET = 10;
+export const BIL_MAXV = 2000;            // 받아 주는 가장 센 빠르기(PC 는 v1.62~ 1650 · 옛 판 1100 — 여유를 둔다)
+export const BIL_TARGET = 5;             // v1.62 — 10 → 5
 export const BIL_CUE: Record<string, number> = { b: 0, w: 1 };
 export type Ball = { id: number; c: string; x: number; y: number; a: boolean };
 
@@ -116,6 +116,16 @@ export function bilInit(): Ball[] {
     { id: 2, c: "red", x: 300, y: 250, a: true },
     { id: 3, c: "red", x: 750, y: 250, a: true },
   ];
+}
+
+/** 당점(v1.62) — [sx, sy] 를 반지름 1 원 안 · 소수 둘째 자리로(PC carom.clamp_spin 과 같다). 이상하면 [0, 0]. */
+export function bilSpin(v: unknown): number[] {
+  if (!Array.isArray(v) || v.length !== 2) return [0, 0];
+  let sx = Number(v[0]), sy = Number(v[1]);
+  if (!Number.isFinite(sx) || !Number.isFinite(sy)) return [0, 0];
+  const d = Math.hypot(sx, sy);
+  if (d > 1) { sx /= d; sy /= d; }
+  return [Math.round(sx * 100) / 100 + 0, Math.round(sy * 100) / 100 + 0];
 }
 
 /** 맞힌 공(수구 빼고) → 득점 +1 · 파울 −1(상대 수구) · 공타 0. */

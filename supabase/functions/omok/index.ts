@@ -23,12 +23,12 @@
 //       상대 PC 는 shot(처음 자리 · 세기)으로 같은 움직임을 그리고 끝에 stones 로 맞춘다.
 //     당구 4구(v1.61) — bil_shot {room, vx, vy, result:[{id,x,y}], hits:[맞힌 공 id]} : 같은 방식(쏜 사람 PC 가 셈).
 //       state = {balls, score:{b,w}, shot, seq, last:{by, kind, pts}}. 득점(빨강 둘)이면 차례 유지, 파울(상대 수구) −1,
-//       BIL_TARGET 점 먼저 내면 승.
+//       BIL_TARGET 점 먼저 내면 승. spin:[sx, sy](v1.62 당점)을 shot 에 같이 둔다 — 상대 PC 가 같은 회전으로 다시 그린다.
 //   실시간: 판이 바뀌면 방 채널(omok-room-<방 id>)과 상대 초대함으로 'room' 을 보낸다(Realtime 브로드캐스트).
 //   승리 사진: 비공개 저장소(Storage 'omok' 통 · win.jpg — 공개 저장소에는 넣지 않는다)를 이 함수만 읽어 준다.
 //   방 id(무작위 uuid)와 초대함 이름은 이 함수가 확인한 사람에게만 알려 준다. 표는 RLS 로 막아 이 함수만 읽고 쓴다.
 import { createClient } from "npm:@supabase/supabase-js@2";
-import { alive, alkCheck, alkInit, BIL_CUE, BIL_TARGET, bilCheck, bilInit, bilJudge, doubleThree, five, SIZE }
+import { alive, alkCheck, alkInit, BIL_CUE, BIL_TARGET, bilCheck, bilInit, bilJudge, bilSpin, doubleThree, five, SIZE }
   from "./rules.ts";
 
 const SB_URL = Deno.env.get("SUPABASE_URL")!;
@@ -324,7 +324,7 @@ Deno.serve(async (req) => {
     const o = c === "b" ? "w" : "b";
     const n = await save(r, {
       state: { balls: chk.balls, score, seq: (st0.seq || 0) + 1, last: { by: c, kind: j.kind, pts: j.pts },
-        shot: { id: BIL_CUE[c], vx, vy, by: c, from: balls } },
+        shot: { id: BIL_CUE[c], vx, vy, by: c, from: balls, spin: bilSpin(b.spin) } },
       turn: j.kind === "score" && !won ? c : o, status: won ? "done" : "playing", winner: won ? me : null,
     });
     if (!n) return json({ error: "conflict" }, 409);
