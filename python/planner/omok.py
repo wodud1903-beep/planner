@@ -697,8 +697,8 @@ class Hub(QObject):
 
     @staticmethod
     def _progress(room: dict) -> int:
-        """판이 얼마나 진행됐나 — 오목은 수 개수, 알까기는 친 횟수(state.seq, v1.58)."""
-        if (room or {}).get("game") == "alkkagi":
+        """판이 얼마나 진행됐나 — 오목은 수 개수, 알까기 · 당구는 친 횟수(state.seq, v1.58 · v1.61)."""
+        if (room or {}).get("game") in ("alkkagi", "carom"):
             st = room.get("state") or {}
             return int(st.get("seq", 0) or 0) if isinstance(st, dict) else 0
         return len((room or {}).get("moves") or [])
