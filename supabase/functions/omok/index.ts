@@ -15,16 +15,21 @@
 //     trophy               → {type, image(base64)}       승리 화면 사진(v1.53, 로그인한 사람만)
 //     ping                 → {ok}                        (로그인 없이) 프로젝트가 잠들지 않게 — 하루 한 번
 //   전적(v1.54): 판이 끝날 때마다 omok_results 에 한 줄(두 사람 · 이긴 사람/무승부). 방을 보낼 때
-//     record = {wins: {이메일: 승 수, ...}, draws} 를 붙인다(두 사람 사이의 모든 판).
+//     record = {wins: {이메일: 승 수, ...}, draws} 를 붙인다(두 사람 사이 · 같은 게임의 모든 판).
+//   게임(v1.58): 방마다 game = 'omok' | 'alkkagi'. create {invite, game}.
+//     오목 — 쌍삼(3·3) 금지(흑백 모두 · 다섯이 되는 수는 괜찮다) → error 'double_three'.
+//     알까기 — alk_shot {room, stone, vx, vy, result:[{id,x,y,a}]} : 쏜 사람 PC 가 물리를 셈해 끝 자리를 보낸다.
+//       서버는 차례 · 내 돌 · 세기 · 떨어진 돌이 살아나지 않음을 보고 저장(state = {stones, shot, seq}).
+//       상대 PC 는 shot(처음 자리 · 세기)으로 같은 움직임을 그리고 끝에 stones 로 맞춘다.
 //   실시간: 판이 바뀌면 방 채널(omok-room-<방 id>)과 상대 초대함으로 'room' 을 보낸다(Realtime 브로드캐스트).
 //   승리 사진: 비공개 저장소(Storage 'omok' 통 · win.jpg — 공개 저장소에는 넣지 않는다)를 이 함수만 읽어 준다.
 //   방 id(무작위 uuid)와 초대함 이름은 이 함수가 확인한 사람에게만 알려 준다. 표는 RLS 로 막아 이 함수만 읽고 쓴다.
 import { createClient } from "npm:@supabase/supabase-js@2";
+import { alive, alkCheck, alkInit, doubleThree, five, SIZE } from "./rules.ts";
 
 const SB_URL = Deno.env.get("SUPABASE_URL")!;
 const KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
 const db = createClient(SB_URL, KEY, { auth: { persistSession: false } });
-const SIZE = 15;
 const KEEP_DAYS = 7;
 const USERINFO = "https://www.googleapis.com/oauth2/v3/userinfo";
 
@@ -72,42 +77,33 @@ async function broadcast(messages: { topic: string; event: string; payload: unkn
 // deno-lint-ignore no-explicit-any
 type Row = Record<string, any>;
 
+const GAMES = new Set(["omok", "alkkagi"]);
+
 function view(r: Row) {
   return {
     id: r.id, host: r.host, guest: r.guest, invited: r.invited || [], status: r.status,
     black: r.black, white: r.white, moves: r.moves || [], turn: r.turn, winner: r.winner,
     round: r.round, updated_at: r.updated_at, created_at: r.created_at, topic: roomTopic(r.id),
+    game: r.game || "omok", state: r.state || null,
   };
 }
 
-/** 마지막 수로 다섯(이상)이 되었나 — 자유룰. */
-function five(moves: { x: number; y: number; c: string }[], x: number, y: number, c: string): boolean {
-  const g = new Set(moves.filter((m) => m.c === c).map((m) => m.x * 100 + m.y));
-  for (const [dx, dy] of [[1, 0], [0, 1], [1, 1], [1, -1]]) {
-    let n = 1;
-    for (const s of [1, -1]) {
-      let i = 1;
-      while (g.has((x + dx * i * s) * 100 + (y + dy * i * s))) { n++; i++; }
-    }
-    if (n >= 5) return true;
-  }
-  return false;
-}
-
 const pairKey = (a: string, b: string) => [a, b].sort().join("|");
+const recKey = (r: Row) => (r.game || "omok") + "#" + pairKey(r.host, r.guest);
 
-/** 두 사람 사이 전적 — 여러 방이면 한 번에 묻는다. pair → {wins, draws} */
-async function records(pairs: string[]) {
+/** 두 사람 사이 전적(게임마다 따로) — 여러 방이면 한 번에 묻는다. 'game#pair' → {wins, draws} */
+async function records(rows: Row[]) {
   const out = new Map<string, { wins: Record<string, number>; draws: number }>();
-  const uniq = [...new Set(pairs)];
-  if (!uniq.length) return out;
-  const { data } = await db.from("omok_results").select("pair, winner").in("pair", uniq);
-  for (const k of uniq) {
-    const [a, b] = k.split("|");
+  const keys = [...new Set(rows.map(recKey))];
+  if (!keys.length) return out;
+  const pairs = [...new Set(rows.map((r) => pairKey(r.host, r.guest)))];
+  const { data } = await db.from("omok_results").select("pair, winner, game").in("pair", pairs);
+  for (const k of keys) {
+    const [a, b] = k.split("#")[1].split("|");
     out.set(k, { wins: { [a]: 0, [b]: 0 }, draws: 0 });
   }
   for (const x of data || []) {
-    const rec = out.get(x.pair);
+    const rec = out.get((x.game || "omok") + "#" + x.pair);
     if (!rec) continue;
     if (x.winner === "draw") rec.draws++;
     else if (x.winner in rec.wins) rec.wins[x.winner]++;
@@ -116,8 +112,8 @@ async function records(pairs: string[]) {
 }
 
 async function viewAll(rows: Row[]) {
-  const recs = await records(rows.filter((r) => r.guest).map((r) => pairKey(r.host, r.guest)));
-  return rows.map((r) => ({ ...view(r), record: r.guest ? recs.get(pairKey(r.host, r.guest)) || null : null }));
+  const recs = await records(rows.filter((r) => r.guest));
+  return rows.map((r) => ({ ...view(r), record: r.guest ? recs.get(recKey(r)) || null : null }));
 }
 const viewOne = async (r: Row) => (await viewAll([r]))[0];
 
@@ -125,7 +121,7 @@ const viewOne = async (r: Row) => (await viewAll([r]))[0];
 async function finish(r: Row) {
   if (!r.guest || !r.winner) return;
   await db.from("omok_results").upsert(
-    { pair: pairKey(r.host, r.guest), winner: r.winner, room: r.id, round: r.round || 1 },
+    { pair: pairKey(r.host, r.guest), winner: r.winner, room: r.id, round: r.round || 1, game: r.game || "omok" },
     { onConflict: "room,round", ignoreDuplicates: true });
 }
 
@@ -197,7 +193,8 @@ Deno.serve(async (req) => {
   if (act === "create") {
     const inv = [...new Set((Array.isArray(b.invite) ? b.invite : []).map((e: unknown) =>
       String(e || "").trim().toLowerCase()).filter((e: string) => looksEmail(e) && e !== me))].slice(0, 10);
-    const { data, error } = await db.from("omok_rooms").insert({ host: me, invited: inv, status: "waiting" })
+    const game = GAMES.has(String(b.game || "omok")) ? String(b.game || "omok") : "omok";
+    const { data, error } = await db.from("omok_rooms").insert({ host: me, invited: inv, status: "waiting", game })
       .select("*").single();
     if (error || !data) return json({ error: "create" }, 500);
     await announce(data, inv);
@@ -232,6 +229,7 @@ Deno.serve(async (req) => {
     const n = await save(r, {
       guest: me, invited: [], status: "playing", black: hostBlack ? r.host : me, white: hostBlack ? me : r.host,
       moves: [], turn: "b", winner: null, round: 1,
+      state: r.game === "alkkagi" ? { stones: alkInit(), shot: null, seq: 0 } : null,
     });
     if (!n) return json({ error: "conflict" }, 409);
     await announce(n, others);                // 다른 초대받은 사람들 목록에서도 사라지게
@@ -256,6 +254,7 @@ Deno.serve(async (req) => {
 
   if (act === "move") {
     const x = Number(b.x), y = Number(b.y);
+    if ((r.game || "omok") !== "omok") return json({ error: "action" }, 400);
     if (r.status !== "playing") return json({ error: "not_playing" }, 409);
     const c = me === r.black ? "b" : me === r.white ? "w" : "";
     if (c !== r.turn) return json({ error: "turn" }, 409);
@@ -264,12 +263,37 @@ Deno.serve(async (req) => {
     }
     const moves = [...(r.moves || [])];
     if (moves.some((m: Row) => m.x === x && m.y === y)) return json({ error: "taken_cell" }, 409);
+    if (doubleThree(moves, x, y, c)) return json({ error: "double_three" }, 409);
     moves.push({ x, y, c });
     const win = five(moves, x, y, c);
     const full = moves.length >= SIZE * SIZE;
     const n = await save(r, {
       moves, turn: c === "b" ? "w" : "b",
       status: win || full ? "done" : "playing", winner: win ? me : full ? "draw" : null,
+    });
+    if (!n) return json({ error: "conflict" }, 409);
+    if (n.status === "done") await finish(n);
+    await announce(n);
+    return json({ room: await viewOne(n) });
+  }
+
+  if (act === "alk_shot") {
+    if (r.game !== "alkkagi") return json({ error: "action" }, 400);
+    if (r.status !== "playing") return json({ error: "not_playing" }, 409);
+    const c = me === r.black ? "b" : me === r.white ? "w" : "";
+    if (c !== r.turn) return json({ error: "turn" }, 409);
+    const st = (r.state && Array.isArray(r.state.stones)) ? r.state.stones : alkInit();
+    const vx = Number(b.vx), vy = Number(b.vy), stone = Number(b.stone);
+    const after = alkCheck(st, c, stone, vx, vy, b.result);
+    if (!after) return json({ error: "shot" }, 400);
+    const o = c === "b" ? "w" : "b";
+    const mineLeft = alive(after, c), oppLeft = alive(after, o);
+    const done = mineLeft === 0 || oppLeft === 0;
+    const winner = !done ? null : mineLeft === 0 && oppLeft === 0 ? "draw" : oppLeft === 0 ? me
+      : (me === r.host ? r.guest : r.host);
+    const n = await save(r, {
+      state: { stones: after, shot: { id: stone, vx, vy, by: c, from: st }, seq: (r.state?.seq || 0) + 1 },
+      turn: o, status: done ? "done" : "playing", winner,
     });
     if (!n) return json({ error: "conflict" }, 409);
     if (n.status === "done") await finish(n);
@@ -291,6 +315,7 @@ Deno.serve(async (req) => {
     const n = await save(r, {
       status: "playing", black: r.white, white: r.black, moves: [], turn: "b", winner: null,
       round: (r.round || 1) + 1,
+      state: r.game === "alkkagi" ? { stones: alkInit(), shot: null, seq: 0 } : null,
     });
     if (!n) return json({ error: "conflict" }, 409);
     await announce(n);

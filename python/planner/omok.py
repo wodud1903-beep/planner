@@ -39,6 +39,8 @@ NETWORK_ERRORS = {
     "not_done": "판이 끝나야 한 판 더 할 수 있습니다.",
     "members": "회원 목록을 받지 못했습니다 — [새로고침] 을 눌러 다시 받아 주세요.",
     "trophy": "승리 사진을 받지 못했습니다.",
+    "double_three": "쌍삼(3·3)은 둘 수 없습니다.",
+    "shot": "알까기 결과를 서버가 받아 주지 않았습니다 — 판을 다시 불러옵니다.",
 }
 
 
@@ -67,6 +69,54 @@ def win_line(moves: list):
         if len(line) >= 5:
             return sorted(line)
     return []
+
+
+def _open_three(line: list) -> bool:
+    """한 방향에 '열린 삼' 이 있나 — 한 수 더 두면 양끝이 빈 사(四)가 되는 셋(서버 rules.ts 와 같은 셈).
+
+    line: 놓은 자리를 가운데(5)로 앞뒤 5칸 — 1 = 내 돌, 0 = 빈칸, 2 = 상대 돌 · 판 밖.
+    """
+    for e in range(1, 10):
+        if line[e] != 0:
+            continue
+        line[e] = 1
+        lo = hi = 5
+        while lo - 1 >= 0 and line[lo - 1] == 1:
+            lo -= 1
+        while hi + 1 <= 10 and line[hi + 1] == 1:
+            hi += 1
+        ok = (lo <= e <= hi and hi - lo + 1 == 4 and lo - 1 >= 0 and hi + 1 <= 10
+              and line[lo - 1] == 0 and line[hi + 1] == 0)
+        line[e] = 0
+        if ok:
+            return True
+    return False
+
+
+def forbidden_33(moves: list, x: int, y: int, c: str) -> bool:
+    """쌍삼(3·3, v1.58) — 이 수로 열린 삼이 두 방향 이상 생기면 둘 수 없다(흑백 모두).
+
+    이 수로 다섯(이상)이 되면 이기는 수라 괜찮다. 서버가 최종으로 막고(double_three), 화면은 미리 알려 준다.
+    """
+    g = grid(moves)
+    if (x, y) in g:
+        return False
+    g[(x, y)] = c
+    if win_line(list(moves or []) + [{"x": x, "y": y, "c": c}]):
+        return False
+    threes = 0
+    for dx, dy in ((1, 0), (0, 1), (1, 1), (1, -1)):
+        line = []
+        for k in range(-5, 6):
+            px, py = x + dx * k, y + dy * k
+            if not (0 <= px < SIZE and 0 <= py < SIZE):
+                line.append(2)
+                continue
+            v = g.get((px, py))
+            line.append(0 if v is None else 1 if v == c else 2)
+        if _open_three(line):
+            threes += 1
+    return threes >= 2
 
 
 def my_color(room: dict, me: str) -> str:
@@ -639,11 +689,19 @@ class Hub(QObject):
             if room.get("status") == "waiting" and self.me in (room.get("invited") or []) and not was_inv:
                 self.invited.emit(room)
             mine = my_color(room, self.me)
-            if (room.get("status") == "playing" and mine and room.get("turn") == mine and room.get("moves")
-                    and (old is None or len(old.get("moves") or []) != len(room.get("moves") or []))):
+            if (room.get("status") == "playing" and mine and room.get("turn") == mine
+                    and self._progress(room) and (old is None or self._progress(old) != self._progress(room))):
                 self.my_turn.emit(room)
         self.room_changed.emit(room)
         self.rooms_changed.emit()
+
+    @staticmethod
+    def _progress(room: dict) -> int:
+        """판이 얼마나 진행됐나 — 오목은 수 개수, 알까기는 친 횟수(state.seq, v1.58)."""
+        if (room or {}).get("game") == "alkkagi":
+            st = room.get("state") or {}
+            return int(st.get("seq", 0) or 0) if isinstance(st, dict) else 0
+        return len((room or {}).get("moves") or [])
 
     def drop(self, rid: str):
         r = self.rooms.pop(rid, None)

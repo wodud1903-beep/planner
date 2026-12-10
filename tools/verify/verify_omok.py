@@ -53,7 +53,7 @@ ok("상태 글", omok.status_text(room, B) == "내 차례" and omok.status_text(
    and "초대함" in omok.status_text({"status": "waiting", "host": A, "invited": [B]}, A))
 ok("이메일 나누기 · 확인", omok.split_emails("B@Example.com, c@example.com;b@example.com\nd@x.kr")
    == [B, C, "d@x.kr"] and omok.looks_email(B) and not omok.looks_email("b@x") and not omok.looks_email("a@@b.c"))
-ok("서버 판단과 같은 규칙(서버도 다섯 이상 · 15칸)", "n >= 5" in (_ROOT / "supabase/functions/omok/index.ts")
+ok("서버 판단과 같은 규칙(서버도 다섯 이상 · 15칸 — rules.ts)", "n >= 5" in (_ROOT / "supabase/functions/omok/rules.ts")
    .read_text(encoding="utf-8") and omok.SIZE == 15)
 
 print("\n[2] 서버 부르기")
@@ -319,7 +319,8 @@ win.btn_rematch.click()
 ok("한 판 더 → 서버", fc.calls == [("act:rematch", "rematch", {"room": "r1"})])
 fc.calls.clear()
 win.btn_new.click()
-ok("새 방 — 초대 이메일(나는 뺀다)", asked and fc.calls == [("act:create", "create", {"invite": [B]})])
+ok("새 방 — 초대 이메일(나는 뺀다) · 게임(기본 오목)", asked and fc.calls == [("act:create", "create", {"invite": [B], "game": "omok"})],
+   fc.calls)
 inv = dict(waiting, id="w9", host=B, topic="omok-room-w9", updated_at="2026-11-30T09:00:00Z")
 fl.message.emit("omok-inbox-aaa", "room", inv)
 win.list.setCurrentRow([win.list.item(i).data(Qt.UserRole) for i in range(win.list.count())].index("w9"))
@@ -684,7 +685,7 @@ QTest.mousePress(bd8, Qt.RightButton, Qt.NoModifier, bd8.center(4, 4).toPoint())
 QTest.mouseRelease(bd8, Qt.RightButton, Qt.NoModifier, bd8.center(4, 4).toPoint())
 ok("오른쪽 단추로는 두지 않는다", fc8.calls == [])
 ok("기권 단추 — 판 위쪽 오른쪽 · 두는 중에 보인다", win8.btn_resign.isVisibleTo(win8)
-   and "기권" in win8.btn_resign.text() and win8.btn_resign.y() < win8.board.y()
+   and "기권" in win8.btn_resign.text() and win8.btn_resign.mapTo(win8, QPoint(0, 0)).y() < win8.board.mapTo(win8, QPoint(0, 0)).y()
    and win8.btn_resign.mapTo(win8, QPoint(0, 0)).x() > win8.board.mapTo(win8, QPoint(0, 0)).x())
 ok("…눈에 띄는 색(테마의 빨강)", theme.strong("red") in win8.btn_resign.styleSheet())
 from PySide6.QtWidgets import QMessageBox  # noqa: E402
@@ -701,10 +702,214 @@ ok("끝난 판에서는 기권 단추를 감춘다", not win8.btn_resign.isVisib
 win8.fx.dismiss()
 win8.close()
 fn3 = (_ROOT / "supabase/functions/omok/index.ts").read_text(encoding="utf-8")
-ok("서버 — 판이 끝나면(이김 · 무승부 · 기권) 전적 표에 한 번", fn3.count("await finish(n);") == 2
-   and 'if (n.status === "done") await finish(n);' in fn3 and 'onConflict: "room,round"' in fn3)
+ok("서버 — 판이 끝나면(이김 · 무승부 · 기권 · 알까기) 전적 표에 한 번", fn3.count("await finish(n);") == 3
+   and fn3.count('if (n.status === "done") await finish(n);') == 2 and 'onConflict: "room,round"' in fn3)
 ok("서버 — 방을 보낼 때 두 사람 전적을 붙인다", "record: r.guest ?" in fn3 and "await viewOne(n)" in fn3
    and "return await viewAll(" in fn3)
+
+print("\n[13] v1.58 — 오목 쌍삼(3·3) 금지")
+ok("열린 삼 둘 → 금지", omok.forbidden_33(mv((7, 6, "b"), (7, 5, "b"), (6, 7, "b"), (5, 7, "b")), 7, 7, "b"))
+ok("띈 삼(X·XX)도 삼", omok.forbidden_33(mv((7, 6, "b"), (7, 4, "b"), (6, 7, "b"), (4, 7, "b")), 7, 7, "b"))
+ok("한쪽이 막힌 삼은 삼이 아니다", not omok.forbidden_33(mv((7, 6, "b"), (7, 5, "b"), (7, 4, "w"), (6, 7, "b"),
+                                                      (5, 7, "b")), 7, 7, "b"))
+ok("삼 하나 + 이(二)는 괜찮다", not omok.forbidden_33(mv((7, 6, "b"), (7, 5, "b"), (6, 7, "b")), 7, 7, "b"))
+ok("백도 같은 규칙", omok.forbidden_33(mv((7, 6, "w"), (7, 5, "w"), (6, 7, "w"), (5, 7, "w")), 7, 7, "w"))
+ok("다섯이 되는 수는 쌍삼이어도 둔다(이김)", not omok.forbidden_33(
+   mv((3, 7, "b"), (4, 7, "b"), (5, 7, "b"), (6, 7, "b"), (7, 6, "b"), (7, 5, "b")), 7, 7, "b"))
+ok("판 가장자리에 막힌 셋은 삼이 아니다", not omok.forbidden_33(mv((0, 1, "b"), (0, 2, "b"), (1, 0, "b"), (2, 0, "b")),
+                                                       0, 0, "b"))
+ok("서버도 같은 규칙으로 막는다", "doubleThree(moves, x, y, c)" in fn
+   if (fn := (_ROOT / "supabase/functions/omok/index.ts").read_text(encoding="utf-8")) else False)
+fc9, fl9 = FakeCaller(), FakeLink()
+hub9 = omok.Hub(Auth(), link=fl9, caller=fc9)
+hub9.member_fetch = lambda auth: []
+hub9.trophy_fetch = lambda auth: None
+r33 = dict(room, id="t1", topic="omok-room-t1", updated_at="2026-12-10T00:00:00Z", turn="w",
+           moves=mv((7, 6, "w"), (7, 5, "w"), (6, 7, "w"), (5, 7, "w"), (0, 0, "b"), (0, 14, "b"), (14, 0, "b"),
+                    (14, 14, "b")))
+fc9.done.emit("hello", {"email": A, "inbox": "omok-inbox-a9", "rooms": [r33]}, "")
+win9 = OmokWindow(hub9)
+win9.resize(900, 640)
+win9.show()
+win9.list.setCurrentRow(0)
+app.processEvents()
+b9 = win9.board
+fc9.calls.clear()
+b9.hover = (7, 7)                       # (화면 없는 검사에서는 마우스 올림이 안 와서 직접)
+img9 = b9.grab()
+ok("쌍삼 자리에 마우스를 대면 빨간 ✕(그려진다)", not img9.isNull() and b9.hover == (7, 7))
+QTest.mouseClick(b9, Qt.LeftButton, Qt.NoModifier, b9.center(7, 7).toPoint())
+ok("쌍삼 자리에서는 두지 않고 알린다", fc9.calls == [] and b9.pending is None
+   and "쌍삼(3·3)은 둘 수 없습니다" in win9.lbl_err.text(), (fc9.calls, win9.lbl_err.text()))
+QTest.mouseClick(b9, Qt.LeftButton, Qt.NoModifier, b9.center(10, 10).toPoint())
+ok("다른 자리는 그대로 둔다", fc9.calls == [("act:move", "move", {"room": "t1", "x": 10, "y": 10})])
+fc9.done.emit("act:move", {"code": "double_three"}, omok.error_text("double_three"))
+ok("서버가 막아도(double_three) 한국말 · 판을 다시 받는다", "쌍삼" in win9.lbl_err.text()
+   and ("act:state", "state", {"room": "t1"}) in fc9.calls)
+win9.close()
+
+import shutil as _sh  # noqa: E402
+import subprocess as _sp2  # noqa: E402
+_npx = _sh.which("npx")
+_node = _sh.which("node")
+if _npx and _node:
+    _rules_js = os.path.join(os.environ["APPDATA"], "rules.mjs")
+    _b = _sp2.run([_npx, "-y", "esbuild@0.24.0", str(_ROOT / "supabase/functions/omok/rules.ts"), "--format=esm",
+                   "--log-level=warning", "--outfile=" + _rules_js], capture_output=True, text=True, timeout=120)
+    if _b.returncode == 0:
+        import random as _rnd  # noqa: E402
+        R_ = _rnd.Random(11)
+        cases = []
+        for _i in range(1500):
+            x, y = R_.randint(0, 14), R_.randint(0, 14)
+            near = [(a, b) for a in range(max(0, x - 4), min(15, x + 5)) for b in range(max(0, y - 4), min(15, y + 5))
+                    if (a, b) != (x, y)]
+            c = R_.choice("bw")
+            cells = R_.sample(near, min(len(near), R_.randint(3, 9)))
+            mvs = [{"x": a, "y": b, "c": c if R_.random() < 0.8 else ("w" if c == "b" else "b")} for a, b in cells]
+            cases.append({"moves": mvs, "x": x, "y": y, "c": c, "py": omok.forbidden_33(mvs, x, y, c)})
+        js = ("import {doubleThree, alkInit, ALK_MAXV, ALK_R, ALK_N} from " + json.dumps("file://" + _rules_js) +
+              "; import fs from 'fs'; const cs = JSON.parse(fs.readFileSync(0,'utf8')); let bad=0, pos=0;"
+              " for (const k of cs) { const t = doubleThree(k.moves,k.x,k.y,k.c); if (t!==k.py) bad++; if (t) pos++; }"
+              " console.log(JSON.stringify({bad, pos, init: alkInit(), maxv: ALK_MAXV, r: ALK_R, n: ALK_N}));")
+        _o = _sp2.run([_node, "--input-type=module", "-e", js], input=json.dumps(cases), capture_output=True,
+                      text=True, timeout=60)
+        res_ = json.loads(_o.stdout or "{}")
+        ok("서버 rules.ts 와 PC 의 쌍삼 판단이 같다(무작위 1500판)", res_.get("bad") == 0 and res_.get("pos", 0) > 0,
+           (res_.get("bad"), res_.get("pos")))
+        from planner import alkkagi as _ak  # noqa: E402
+        ok("알까기 처음 배치 · 세기 · 크기가 서버와 같다", [dict(t, x=float(t["x"]), y=float(t["y"])) for t in res_["init"]]
+           == _ak.initial_stones() and res_["maxv"] == _ak.MAXV and res_["r"] == _ak.R and res_["n"] == _ak.N)
+    else:
+        print("  (건너뜀) esbuild 를 못 받아 서버 규칙 대조를 못 했습니다:", _b.stderr[:120])
+else:
+    print("  (건너뜀) node 가 없어 서버 규칙 대조를 못 했습니다")
+
+print("\n[14] v1.58 — 알까기")
+from planner import alkkagi as ak  # noqa: E402
+from planner.alkkagi_board import AlkBoard  # noqa: E402
+st0 = ak.initial_stones()
+ok("처음 배치 — 흑 7알 아래 · 백 7알 위", ak.alive(st0, "b") == 7 and ak.alive(st0, "w") == 7
+   and all(t["y"] == 800 for t in st0 if t["c"] == "b") and all(t["y"] == 200 for t in st0 if t["c"] == "w"))
+vx, vy, pw = ak.shot_from_drag(0, 150)
+ok("끌어당긴 반대쪽으로 · 반만 당기면 50%", vx == 0 and vy < 0 and abs(pw - 0.5) < 1e-9 and abs(vy + ak.MAXV / 2) < 1e-6)
+ok("끝까지 당겨도 100% 까지", ak.shot_from_drag(0, 999)[2] == 1.0)
+fr, fin = ak.simulate(st0, 3, *ak.shot_from_drag(0, 300)[:2])
+w3 = next(t for t in fin if t["id"] == 10)
+ok("가운데 흑을 세게 쳐 위의 백을 맞히면 — 백이 판 밖으로 떨어진다", not w3["a"] and ak.alive(fin, "w") == 6
+   and ak.alive(fin, "b") == 7, w3)
+ok("그림은 60장/초 · 끝나면 멈춘다", 5 < len(fr) < 60 * ak.MAX_SEC)
+ok("같은 수는 언제나 같은 결과(두 PC 가 같게 본다)", ak.simulate(st0, 3, *ak.shot_from_drag(0, 300)[:2], frames=False)[1]
+   == fin)
+_fr2, fin2 = ak.simulate(st0, 0, *ak.shot_from_drag(300, 0)[:2])
+s0 = next(t for t in fin2 if t["id"] == 0)
+ok("판 밖으로 쏘면 내 알이 떨어진다", not s0["a"])
+_fr3, fin3 = ak.simulate(st0, 0, *ak.shot_from_drag(0, 30)[:2])
+s0b = next(t for t in fin3 if t["id"] == 0)
+ok("살짝 치면 조금만 간다", s0b["a"] and 700 < s0b["y"] < 800, s0b)
+
+ab = AlkBoard()
+ab.resize(500, 500)
+ab.show()
+ab.set_state(st0, True, "b")
+shots = []
+ab.shot.connect(lambda i, x_, y_: shots.append((i, x_, y_)))
+sp = ab.to_screen(500, 800).toPoint()
+QTest.mousePress(ab, Qt.LeftButton, Qt.NoModifier, sp)
+QTest.mouseMove(ab, ab.to_screen(500, 950).toPoint())
+ok("내 알을 누르고 끌면 겨눈다(화살표 · 세기 %)", ab.aim() is not None and ab.aim()[0]["id"] == 3
+   and abs(ab.aim()[3] - 0.5) < 0.02 and not ab.grab().isNull())
+QTest.mouseRelease(ab, Qt.LeftButton, Qt.NoModifier, ab.to_screen(500, 950).toPoint())
+ok("놓으면 쏜다 — 끈 반대쪽(위)으로 · 끈 만큼", len(shots) == 1 and shots[0][0] == 3 and shots[0][2] < 0
+   and abs(shots[0][2] + ak.MAXV * 0.5) < ak.MAXV * 0.03, shots)
+shots.clear()
+QTest.mousePress(ab, Qt.LeftButton, Qt.NoModifier, ab.to_screen(500, 200).toPoint())
+QTest.mouseRelease(ab, Qt.LeftButton, Qt.NoModifier, ab.to_screen(500, 350).toPoint())
+ok("상대 알은 잡을 수 없다", shots == [])
+QTest.mousePress(ab, Qt.LeftButton, Qt.NoModifier, sp)
+QTest.mouseRelease(ab, Qt.LeftButton, Qt.NoModifier, ab.to_screen(500, 805).toPoint())
+ok("아주 살짝 당겼다 놓으면 쏘지 않는다", shots == [])
+ab.set_state(st0, False, "w")
+ok("백이면 판을 돌려 내 알이 아래", ab.flip and ab.to_screen(500, 200).y() > ab.height() / 2
+   and all(abs(a_ - b_) < 1e-6 for a_, b_ in zip(ab.to_board(*(lambda q: (q.x(), q.y()))(ab.to_screen(123, 456))),
+                                                  (123, 456))))
+ab.close()
+
+fca, fla = FakeCaller(), FakeLink()
+hubA = omok.Hub(Auth(), link=fla, caller=fca)
+hubA.member_fetch = lambda auth: []
+hubA.trophy_fetch = lambda auth: None
+ga = dict(room, id="k1", topic="omok-room-k1", game="alkkagi", black=A, white=B, turn="b", moves=[],
+          state={"stones": ak.initial_stones(), "shot": None, "seq": 0}, updated_at="2026-12-10T01:00:00Z",
+          record={"wins": {A: 0, B: 0}, "draws": 0})
+fca.done.emit("hello", {"email": A, "inbox": "omok-inbox-aa", "rooms": [ga]}, "")
+winA = OmokWindow(hubA)
+winA.resize(900, 640)
+winA.show()
+winA.list.setCurrentRow(0)
+app.processEvents()
+ok("알까기 방 — 알까기 판 · 남은 알 수", winA.stack.currentWidget() is winA.alk and "7알" in winA.lbl_players.text()
+   and winA.alk.can_play and "[알까기]" in winA.list.item(0).text())
+fca.calls.clear()
+winA.on_shot(3, 0.0, -ak.MAXV)
+call = fca.calls[-1]
+ok("쏘면 바로 움직이고 · 끝 자리를 서버에", winA.alk.animating and call[0] == "act:alk_shot"
+   and call[2]["stone"] == 3 and len(call[2]["result"]) == 14 and not winA.alk.can_play, call[2].get("stone"))
+winA.alk.skip()
+after = call[2]["result"]
+app.processEvents()
+ok("움직임이 끝나면 끝 자리 그대로(서버가 돌려주기 전에도 옛 자리로 돌아가지 않는다)",
+   [(t["a"], t["y"]) for t in winA.alk.stones] == [(t["a"], t["y"]) for t in after] and not winA.alk.can_play)
+fla.message.emit("omok-room-k1", "room", dict(ga, turn="w", state={"stones": after, "seq": 1,
+                 "shot": {"id": 3, "vx": 0.0, "vy": -ak.MAXV, "by": "b", "from": ak.initial_stones()}},
+                 updated_at="2026-12-10T01:01:00Z"))
+ok("서버가 돌려준 내 수는 다시 움직이지 않는다", not winA.alk.animating and not winA.alk.can_play)
+_fo, opp_after = ak.simulate(after, 10 if any(t["id"] == 10 and t["a"] for t in after) else 11, 0.0, ak.MAXV * 0.6)
+fla.message.emit("omok-room-k1", "room", dict(ga, turn="b", state={"stones": opp_after, "seq": 2,
+                 "shot": {"id": 11, "vx": 0.0, "vy": ak.MAXV * 0.6, "by": "w", "from": after}},
+                 updated_at="2026-12-10T01:02:00Z"))
+ok("상대가 치면 같은 움직임을 보여 준다", winA.alk.animating)
+winA.alk.skip()
+ok("…끝나면 서버 자리 · 내 차례", [t["a"] for t in winA.alk.stones] == [t["a"] for t in opp_after]
+   and winA.alk.can_play)
+last = [dict(t, a=(t["c"] == "b" or t["id"] == 13)) for t in opp_after]
+only_w = next(t for t in last if t["id"] == 13)
+fca.calls.clear()
+winA.on_shot(6, 0.0, -ak.MAXV)
+fla.message.emit("omok-room-k1", "room", dict(ga, turn="w", status="done", winner=A,
+                 state={"stones": [dict(t, a=t["c"] == "b") for t in last], "seq": 3, "shot": {"id": 6, "vx": 0.0,
+                        "vy": -ak.MAXV, "by": "b", "from": last}},
+                 updated_at="2026-12-10T01:03:00Z", record={"wins": {A: 1, B: 0}, "draws": 0}))
+ok("이기는 수 — 움직이는 동안은 승리 화면을 미룬다", winA.alk.animating and not winA.fx.isVisible())
+winA.alk.skip()
+app.processEvents()
+ok("…움직임이 끝나면 승리 화면", winA.fx.isVisible() and winA.fx.winner == A)
+winA.fx.dismiss()
+fca.done.emit("act:alk_shot", {"code": "shot"}, omok.error_text("shot"))
+ok("서버가 결과를 안 받으면 판을 다시 받는다", ("act:state", "state", {"room": "k1"}) in fca.calls)
+winA.close()
+
+dlg_g = InviteDialog(hub2, "게임 — 새 방 만들기", with_game=True)
+ok("새 방 창 — 게임 고르기(오목 · 알까기, 처음엔 오목)", set(dlg_g.rb_game) == {"omok", "alkkagi"}
+   and dlg_g.rb_game["omok"].isChecked())
+dlg_g.rb_game["alkkagi"].setChecked(True)
+dlg_g.cmb.setCurrentIndex(0)
+dlg_g._ok()
+ok("…알까기를 고르면 알까기", dlg_g.game == "alkkagi")
+ok("초대 더 하기 창에는 게임 고르기가 없다", InviteDialog(hub2, "게임 — 초대 더 하기").rb_game == {})
+popA = InvitePopup({"id": "z", "host": B, "game": "alkkagi"})
+ok("초대 알림 — '알까기 한 판'", "알까기 한 판" in popA.lbl.text())
+popA.close()
+hubB = omok.Hub(Auth(), link=FakeLink(), caller=FakeCaller())
+hubB.me = A
+turns = []
+hubB.my_turn.connect(lambda r_: turns.append(r_["id"]))
+hubB.apply(dict(ga, turn="w", state={"stones": st0, "seq": 1}, updated_at="2026-12-10T02:00:00Z"), quiet=True)
+hubB.apply(dict(ga, turn="b", state={"stones": st0, "seq": 2}, updated_at="2026-12-10T02:01:00Z"))
+ok("알까기도 상대가 치면 '내 차례' 알림", turns == ["k1"])
+fnA = (_ROOT / "supabase/functions/omok/index.ts").read_text(encoding="utf-8")
+ok("서버 — 알까기 결과 검사(alkCheck) · 끝나면 전적(게임마다 따로)", "alkCheck(st, c, stone, vx, vy, b.result)" in fnA
+   and 'game: r.game || "omok"' in fnA and "recKey(r)" in fnA)
 
 print("\n[7] 서버 · 지킬 것")
 fn = (_ROOT / "supabase/functions/omok/index.ts").read_text(encoding="utf-8")
