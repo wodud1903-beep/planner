@@ -285,8 +285,13 @@ app.processEvents()
 ok("목록에 방", win.list.count() == 1 and B in win.list.item(0).text())
 win.list.setCurrentRow(0)
 app.processEvents()
+def _plain(html: str) -> str:
+    from PySide6.QtGui import QTextDocument
+    d = QTextDocument()
+    d.setHtml(html)
+    return " ".join(d.toPlainText().split())
 ok("고른 방 — 상태 · 흑백 · 단추", win.current == "r1" and win.lbl_status.text().startswith("내 차례")
-   and "● 흑 " + B in win.lbl_players.text() and "○ 백 나" in win.lbl_players.text()
+   and "● 흑 " + B in _plain(win.lbl_players.text()) and "○ 백 나" in _plain(win.lbl_players.text())
    and win.btn_resign.isVisibleTo(win) and not win.btn_rematch.isVisibleTo(win)
    and not win.btn_accept.isVisibleTo(win))
 ok("내 차례면 판을 누를 수 있다(백)", win.board.can_play and win.board.color == "w")
@@ -335,7 +340,8 @@ fc.calls.clear()
 fl.message.emit("omok-room-w9", "room", dict(inv, guest=A, invited=[], status="playing", black=A, white=B,
                                              turn="b", updated_at="2026-11-30T09:01:00Z"))
 win._poll_tick()
-ok("실시간이 끊긴 동안엔 판을 다시 받는다", fc.calls == [("act:state", "state", {"room": "w9"})]
+ok("실시간이 끊긴 동안엔 판을 다시 받는다", [c for c in fc.calls if c[1] != "chat_list"]
+   == [("act:state", "state", {"room": "w9"})]
    and "다시 연결" in win.lbl_conn.text())
 fl.connected = True
 fc.calls.clear()
@@ -1162,9 +1168,11 @@ winN = OmokWindow(hubN)
 winN.show()
 winN.list.setCurrentRow(0)
 app.processEvents()
-ok("방 목록 · 판 · 전적에 상대 닉네임(이메일 안 보임)", "번개" in winN.list.item(0).text()
-   and B not in winN.list.item(0).text() and "번개" in winN.lbl_players.text() and B not in winN.lbl_players.text()
-   and "vs 번개" in winN.lbl_record.text(), (winN.list.item(0).text(), winN.lbl_players.text(), winN.lbl_record.text()))
+_l0 = winN.list.item(0).text().split("\n")
+_pl = _plain(winN.lbl_players.text())
+ok("방 목록 · 판 · 전적에 상대 닉네임 — v1.64 닉네임 바로 아래 줄에 이메일", _l0[:2] == ["번개", B]
+   and "번개 " + B in _pl and "나 " + A in _pl and "vs 번개" in winN.lbl_record.text(),
+   (_l0, _pl, winN.lbl_record.text()))
 ok("[닉네임 설정] 은 [새로고침] 왼쪽", winN.btn_nick.isVisible()
    and winN.btn_nick.mapTo(winN, winN.btn_nick.rect().topLeft()).x()
    < winN.btn_refresh.mapTo(winN, winN.btn_refresh.rect().topLeft()).x())
@@ -1176,7 +1184,7 @@ ok("[닉네임 설정] — 정리한 이름을 서버에", fcn.calls and fcn.cal
    and fcn.calls[-1][2] == {"nick": "달빛"}, fcn.calls[-1:])
 fcn.done.emit("nick", {"nick": "달빛"}, "")
 app.processEvents()
-ok("서버가 받으면 — 나: 닉네임", hubN.nick == "달빛" and winN.lbl_me.text() == "나: 달빛" and omok.name(A) == "달빛")
+ok("서버가 받으면 — 나: 닉네임", hubN.nick == "달빛" and winN.lbl_me.text() == "나: 달빛\n" + A and omok.name(A) == "달빛")
 fcn.calls.clear()
 winN._ask_nick = lambda cur: ("a@b.c", True)
 winN.on_nick()
@@ -1230,6 +1238,108 @@ if _npx and _node and os.path.exists(_rules_js):
     r3 = json.loads(_o3.stdout or "{}")
     ok("서버 cleanNick 과 PC clean_nick 이 같다", r3.get("r") == [omok.clean_nick(x) for x in _samples]
        and r3.get("n") is None and r3.get("m") == omok.NICK_MAX, (r3, [omok.clean_nick(x) for x in _samples]))
+omok.NICKS.clear()
+
+print("\n[17] v1.64 — 1:1 채팅 · 방 나가기 = 방과 채팅 지우기")
+omok.NICKS.clear()
+ok("채팅 정리 — 줄바꿈 · 제어 문자는 빈칸 하나 · 앞뒤 빈칸 · 1~300자",
+   omok.clean_chat("  안녕\n\n하세요 ") == "안녕 하세요" and omok.clean_chat(" \n ") is None
+   and omok.clean_chat("가" * 300) == "가" * 300 and omok.clean_chat("가" * 301) is None and omok.clean_chat(3) is None)
+fct, flt = FakeCaller(), FakeLink()
+hubT = omok.Hub(Auth(), link=flt, caller=fct)
+hubT.member_fetch = lambda auth: []
+hubT.trophy_fetch = lambda auth: None
+rt1 = dict(room, id="t1", topic="omok-room-t1", game="omok", black=A, white=B, turn="b", moves=[],
+           updated_at="2026-12-11T01:00:00Z", nicks={B: "번개"})
+rt2 = dict(room, id="t2", topic="omok-room-t2", game="alkkagi", black=B, white=A, turn="b", moves=[],
+           updated_at="2026-12-11T00:00:00Z")
+rt3 = {"id": "t3", "host": A, "guest": None, "invited": [C], "status": "waiting", "topic": "omok-room-t3",
+       "game": "omok", "updated_at": "2026-12-10T23:00:00Z"}
+fct.done.emit("hello", {"email": A, "inbox": "omok-inbox-at", "rooms": [rt1, rt2, rt3], "nick": "달빛"}, "")
+winT = OmokWindow(hubT)
+winT.show()
+for i in range(winT.list.count()):
+    if winT.list.item(i).data(Qt.UserRole) == "t1":
+        winT.list.setCurrentRow(i)
+app.processEvents()
+ok("1:1 방을 고르면 채팅을 받아 온다(한 번)", [c for c in fct.calls if c[1] == "chat_list"] == [("chat:t1", "chat_list", {"room": "t1"})]
+   and winT.ed_chat.isEnabled() and "번개 님과 채팅" in winT.lbl_chat.text(), fct.calls)
+fct.done.emit("chat:t1", {"room": "t1", "chat": [{"id": 1, "from": B, "text": "<b>안녕</b>", "at": "2026-12-11T01:00:05Z"},
+                                                  {"id": 2, "from": A, "text": "반가워", "at": "2026-12-11T01:00:09Z"}]}, "")
+app.processEvents()
+_chat = winT.chat_view.toPlainText()
+ok("채팅 — 상대는 닉네임 · 나는 '나' · 글은 글자 그대로(꾸밈 글이 먹지 않는다)", "번개" in _chat and "<b>안녕</b>" in _chat
+   and "나" in _chat and "반가워" in _chat and _chat.index("안녕") < _chat.index("반가워"), _chat)
+fct.calls.clear()
+winT.ed_chat.setText("  한 판 더?  ")
+QTest.keyClick(winT.ed_chat, Qt.Key_Return)
+ok("Enter 로 보내기 — 정리한 글 · 칸은 비운다", fct.calls == [("chatsend", "chat_send", {"room": "t1", "text": "한 판 더?"})]
+   and winT.ed_chat.text() == "", fct.calls)
+fct.done.emit("chatsend", {"message": {"room": "t1", "id": 3, "from": A, "text": "한 판 더?", "at": "2026-12-11T01:01:00Z"}}, "")
+_in = []
+hubT.chat_in.connect(lambda rid, m: _in.append((rid, m.get("id"))))
+flt.message.emit("omok-room-t1", "chat", {"room": "t1", "id": 3, "from": A, "text": "한 판 더?", "at": "2026-12-11T01:01:00Z"})
+app.processEvents()
+ok("내가 보낸 것이 방 채널로 다시 와도 한 번만 · 알림 없음", [m["id"] for m in hubT.chats["t1"]].count(3) == 1 and not _in)
+flt.message.emit("omok-inbox-at", "chat", {"room": "t1", "id": 4, "from": B, "text": "좋아", "at": "2026-12-11T01:01:30Z"})
+flt.message.emit("omok-room-t1", "chat", {"room": "t1", "id": 4, "from": B, "text": "좋아", "at": "2026-12-11T01:01:30Z"})
+app.processEvents()
+ok("상대 말 — 두 곳으로 와도 한 번 · 바로 보인다", [m["id"] for m in hubT.chats["t1"]].count(4) == 1 and _in == [("t1", 4)]
+   and "좋아" in winT.chat_view.toPlainText())
+flt.message.emit("omok-room-t2", "chat", {"room": "t2", "id": 9, "from": B, "text": "알까기 하자", "at": "2026-12-11T01:02:00Z"})
+app.processEvents()
+_t2 = next(winT.list.item(i) for i in range(winT.list.count()) if winT.list.item(i).data(Qt.UserRole) == "t2")
+ok("다른 방에 온 말 — 목록에 💬 1", "💬 1" in _t2.text(), _t2.text())
+winT.list.setCurrentItem(_t2)
+app.processEvents()
+ok("그 방을 고르면 💬 표시가 사라진다", "💬" not in _t2.text() and winT.current == "t2", _t2.text())
+for i in range(winT.list.count()):
+    if winT.list.item(i).data(Qt.UserRole) == "t3":
+        winT.list.setCurrentRow(i)
+app.processEvents()
+ok("상대가 아직 없는 방은 채팅을 쓸 수 없다(안내)", not winT.ed_chat.isEnabled() and "상대가 들어오면" in winT.lbl_chat.text())
+try:
+    hubT.send_chat("t1", "   ")
+    _bad = False
+except omok.OmokError as e:
+    _bad = e.code == "chat_bad"
+ok("빈 글은 보내지 않는다", _bad)
+# 방 나가기 — 묻고 · 서버에 leave · 목록 · 채팅에서 사라진다
+for i in range(winT.list.count()):
+    if winT.list.item(i).data(Qt.UserRole) == "t1":
+        winT.list.setCurrentRow(i)
+app.processEvents()
+_asked = []
+winT._confirm = lambda text: _asked.append(text) or True
+fct.calls.clear()
+winT.on_leave()
+app.processEvents()
+ok("방 나가기 — '방과 채팅이 지워집니다' 를 묻고 · 서버에 leave · 목록 · 채팅에서 바로 사라진다",
+   _asked and "채팅이 지워집니다" in _asked[0] and ("act:leave", "leave", {"room": "t1"}) in fct.calls
+   and "t1" not in hubT.rooms and "t1" not in hubT.chats, (_asked, fct.calls))
+flt.message.emit("omok-inbox-at", "room", dict(rt2, status="closed", updated_at="2026-12-11T02:00:00Z"))
+app.processEvents()
+ok("상대가 나가면(서버가 '닫힘') 그 방 · 채팅도 사라진다", "t2" not in hubT.rooms and "t2" not in hubT.chats)
+winT.close()
+fnT = (_ROOT / "supabase/functions/omok/index.ts").read_text(encoding="utf-8")
+_leave = fnT[fnT.index('if (act === "leave")'):fnT.index('if (act === "chat_list")')]
+ok("서버 — 나가기는 방을 지운다(채팅은 방에 딸려 지워진다) · 닫힘을 알린다", '.delete().eq("id", r.id)' in _leave
+   and 'status: "closed"' in _leave and "save(r" not in _leave)
+ok("서버 — 채팅은 두 사람만 · 상대가 있어야 · 방 채널과 상대 초대함으로", 'act === "chat_send"' in fnT
+   and '"chat_alone"' in fnT and 'event: "chat"' in fnT and "cleanChat(b.text)" in fnT
+   and fnT.index('if (!isPlayer) return json({ error: "not_yours" }, 403);\n\n  if (act === "chat_list")') > 0)
+_mw = (_ROOT / "python/planner/main_window.py").read_text(encoding="utf-8")
+ok("게임 창을 안 보고 있으면 채팅이 알림으로", "hub.chat_in.connect(" in _mw)
+if _npx and _node and os.path.exists(_rules_js):
+    _sp2.run([_npx, "-y", "esbuild@0.24.0", str(_ROOT / "supabase/functions/omok/rules.ts"), "--format=esm",
+              "--log-level=warning", "--outfile=" + _rules_js], capture_output=True, text=True, timeout=120)
+    _cs = ["  안녕\n\n하세요 ", " \n ", "가" * 300, "가" * 301, "탭\t\t끝", "a\u0001\u0002b"]
+    js4 = ("import {cleanChat, CHAT_MAX} from " + json.dumps("file://" + _rules_js) + "; console.log(JSON.stringify("
+           "{r: " + json.dumps(_cs) + ".map(cleanChat), m: CHAT_MAX}));")
+    _o4 = _sp2.run([_node, "--input-type=module", "-e", js4], capture_output=True, text=True, timeout=60)
+    r4 = json.loads(_o4.stdout or "{}")
+    ok("서버 cleanChat 과 PC clean_chat 이 같다", r4.get("r") == [omok.clean_chat(x) for x in _cs]
+       and r4.get("m") == omok.CHAT_MAX, (r4, [omok.clean_chat(x) for x in _cs]))
 omok.NICKS.clear()
 
 print("\n[7] 서버 · 지킬 것")

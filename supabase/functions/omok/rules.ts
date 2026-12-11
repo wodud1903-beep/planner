@@ -19,6 +19,17 @@ export function cleanNick(v: unknown): string | null {
   if (/[@<>\u0000-\u001f\u007f]/.test(s)) return null;
   return s;
 }
+
+// 채팅(v1.64) — 1:1 방의 두 사람만. PC omok.clean_chat 과 같다.
+export const CHAT_MAX = 300;
+
+/** 채팅 한 줄 정리 — 제어 문자는 빈칸으로 · 앞뒤 빈칸 정리. 비었거나 CHAT_MAX 자를 넘으면 null. */
+export function cleanChat(v: unknown): string | null {
+  if (typeof v !== "string") return null;
+  const s = v.replace(/[\u0000-\u001f\u007f]+/g, " ").trim();
+  if (!s || [...s].length > CHAT_MAX) return null;
+  return s;
+}
 type Mv = { x: number; y: number; c: string };
 
 /** 마지막 수로 다섯(이상)이 되었나 — 자유룰. */
