@@ -440,6 +440,8 @@ class MainWindow(QMainWindow):
         hub.ready.connect(self._omok_pending_popups)
         hub.rooms_changed.connect(self._omok_prune_popups)
         hub.my_turn.connect(lambda r: self._omok_toast(f"{omok.name(omok.opponent(r, hub.me))} 님이 두었습니다 — 내 차례"))
+        # 채팅(v1.64) — 게임 창을 보고 있지 않으면 알림
+        hub.chat_in.connect(lambda *rid_m: self._omok_toast(f"💬 {omok.name(rid_m[1].get('from') or '')}: {rid_m[1].get('text') or ''}"))
         return hub
 
     def _omok_toast(self, text: str):
