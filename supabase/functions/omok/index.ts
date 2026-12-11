@@ -27,12 +27,16 @@
 //   닉네임(v1.63): nick_set {nick} → {nick}(빈 글이면 지움 · 다른 사람이 쓰면 'nick_taken' · 못 쓰는 글 'nick_bad')
 //     · nicks {emails:[…]} → {nicks:{이메일: 닉네임}}(초대 고르기 — 이미 아는 이메일만 묻는다)
 //     · hello 에 내 nick · 방마다 nicks(방장 · 상대 · 초대받은 사람). 바꾸면 내 방들에 다시 알린다.
+//   채팅(v1.64): chat_send {room, text} → {message} · chat_list {room} → {room, chat:[…최근 100]}
+//     message = {room, id, from, text, at} — 두 사람만(상대가 들어온 방). 방 채널 · 상대 초대함으로 'chat' 을 보낸다.
+//   방 나가기(v1.64): leave 는 방을 지운다(채팅도 함께 — omok_chat 이 방에 딸려 지워진다). 전적(omok_results)은 남는다.
 //   실시간: 판이 바뀌면 방 채널(omok-room-<방 id>)과 상대 초대함으로 'room' 을 보낸다(Realtime 브로드캐스트).
 //   승리 사진: 비공개 저장소(Storage 'omok' 통 · win.jpg — 공개 저장소에는 넣지 않는다)를 이 함수만 읽어 준다.
 //   방 id(무작위 uuid)와 초대함 이름은 이 함수가 확인한 사람에게만 알려 준다. 표는 RLS 로 막아 이 함수만 읽고 쓴다.
 import { createClient } from "npm:@supabase/supabase-js@2";
 import {
-  alive, alkCheck, alkInit, BIL_CUE, BIL_TARGET, bilCheck, bilInit, bilJudge, bilSpin, cleanNick, doubleThree, five, SIZE,
+  alive, alkCheck, alkInit, BIL_CUE, BIL_TARGET, bilCheck, bilInit, bilJudge, bilSpin, cleanChat, cleanNick, doubleThree,
+  five, SIZE,
 } from "./rules.ts";
 
 const SB_URL = Deno.env.get("SUPABASE_URL")!;
@@ -110,6 +114,9 @@ async function nicksFor(emails: string[]): Promise<Record<string, string>> {
   for (const x of data || []) out[x.email] = x.nick;
   return out;
 }
+
+// deno-lint-ignore no-explicit-any
+const chatView = (x: any) => ({ id: x.id, from: x.sender, text: x.body, at: x.created_at });
 
 const pairKey = (a: string, b: string) => [a, b].sort().join("|");
 const recKey = (r: Row) => (r.game || "omok") + "#" + pairKey(r.host, r.guest);
@@ -304,13 +311,35 @@ Deno.serve(async (req) => {
   }
 
   if (act === "leave") {
+    // 방을 지운다(v1.64) — 채팅도 함께 지워진다. 두 사람 · 초대받은 사람에게 '닫힘' 을 알린다.
     if (!isPlayer) return json({ error: "not_yours" }, 403);
-    const n = await save(r, { status: "closed", invited: [] });
-    if (n) await announce(n, r.invited || []);
+    const { error } = await db.from("omok_rooms").delete().eq("id", r.id);
+    if (error) return json({ error: "leave" }, 500);
+    await announce({ ...r, status: "closed", invited: [], updated_at: new Date().toISOString() }, r.invited || []);
     return json({ ok: true });
   }
 
   if (!isPlayer) return json({ error: "not_yours" }, 403);
+
+  if (act === "chat_list") {
+    const { data } = await db.from("omok_chat").select("id, sender, body, created_at").eq("room", r.id)
+      .order("id", { ascending: false }).limit(100);
+    return json({ room: r.id, chat: (data || []).reverse().map(chatView) });
+  }
+
+  if (act === "chat_send") {
+    if (!r.guest) return json({ error: "chat_alone" }, 409);
+    const t = cleanChat(b.text);
+    if (!t) return json({ error: "chat_bad" }, 400);
+    const { data, error } = await db.from("omok_chat").insert({ room: r.id, sender: me, body: t })
+      .select("id, sender, body, created_at").single();
+    if (error || !data) return json({ error: "chat" }, 500);
+    const m = { room: r.id, ...chatView(data) };
+    const opp = me === r.host ? r.guest : r.host;
+    await broadcast([{ topic: roomTopic(r.id), event: "chat", payload: m },
+      { topic: await inbox(opp), event: "chat", payload: m }]);
+    return json({ message: m });
+  }
 
   if (act === "move") {
     const x = Number(b.x), y = Number(b.y);

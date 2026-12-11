@@ -44,6 +44,10 @@ NETWORK_ERRORS = {
     "nick_taken": "다른 사람이 쓰는 닉네임입니다 — 다른 이름을 골라 주세요.",
     "nick_bad": "닉네임은 12자까지, '@' · '<' · '>' 없이 써 주세요.",
     "nick": "닉네임을 저장하지 못했습니다.",
+    "chat_alone": "상대가 들어온 뒤에 채팅할 수 있습니다.",
+    "chat_bad": "채팅은 1~300자로 써 주세요.",
+    "chat": "채팅을 보내지 못했습니다.",
+    "leave": "방을 지우지 못했습니다 — 잠시 뒤 다시 해 주세요.",
 }
 
 
@@ -62,6 +66,28 @@ def clean_nick(v):
     if not s:
         return ""
     if len(s) > NICK_MAX or any(ch in s for ch in "@<>") or any(ord(ch) < 32 or ord(ch) == 127 for ch in s):
+        return None
+    return s
+
+
+CHAT_MAX = 300
+
+
+def clean_chat(v):
+    """채팅 한 줄 정리 — 서버 rules.ts cleanChat 과 같다. 비었거나 300자를 넘으면 None."""
+    if not isinstance(v, str):
+        return None
+    out, run = [], False
+    for ch in v:                               # 제어 문자(줄바꿈 포함)는 이어진 것을 빈칸 하나로
+        if ord(ch) < 32 or ord(ch) == 127:
+            if not run:
+                out.append(" ")
+            run = True
+        else:
+            out.append(ch)
+            run = False
+    s = "".join(out).strip()
+    if not s or len(s) > CHAT_MAX:
         return None
     return s
 
@@ -575,6 +601,8 @@ class Hub(QObject):
     created = Signal(object)
     members_ready = Signal(str)              # 회원 목록을 받았다(오류면 그 글)
     nicks_changed = Signal()                 # 닉네임을 새로 알았다(v1.63) — 이름을 다시 그린다
+    chat_changed = Signal(str)               # 방 id — 그 방 채팅이 바뀌었다(v1.64)
+    chat_in = Signal(str, object)            # 방 id, 메시지 — 상대가 채팅을 보냈다(v1.64)
     trophy_ready = Signal()                  # 승리 사진을 받았다(v1.53)
     ONLINE_SEC = 25
 
@@ -583,6 +611,7 @@ class Hub(QObject):
         self.auth = auth
         self.me = ""
         self.nick = ""                         # 내 닉네임(v1.63)
+        self.chats: dict = {}                  # 방 id → [{id, from, text, at}](v1.64 — 오래된 것부터)
         self.inbox = ""
         self.rooms: dict = {}
         self.members: list = []                # 일정관리기 회원 이메일(초대 고르기, v1.50 — 누구나)
@@ -630,6 +659,31 @@ class Hub(QObject):
         if n is None:
             raise OmokError("nick_bad")
         self.caller.run("nick", "nick_set", nick=n)
+
+    # ---- 채팅(v1.64)
+    def load_chat(self, rid: str):
+        """그 방 채팅(최근 100)을 받는다 → chat_changed."""
+        if rid:
+            self.caller.run("chat:" + rid, "chat_list", room=rid)
+
+    def send_chat(self, rid: str, text: str):
+        """채팅 보내기 — 못 쓰는 글이면 OmokError 를 바로."""
+        t = clean_chat(text)
+        if t is None:
+            raise OmokError("chat_bad")
+        self.caller.run("chatsend", "chat_send", room=rid, text=t)
+
+    def _add_chat(self, rid: str, m) -> bool:
+        if not rid or not isinstance(m, dict) or m.get("id") is None:
+            return False
+        lst = self.chats.setdefault(rid, [])
+        if any(x.get("id") == m.get("id") for x in lst):
+            return False                         # 방 채널 · 초대함 두 곳으로 와서 같은 것이 두 번
+        lst.append({"id": m.get("id"), "from": str(m.get("from") or "").lower(), "text": str(m.get("text") or ""),
+                    "at": str(m.get("at") or "")})
+        lst.sort(key=lambda x: (str(x.get("at")), int(x.get("id") or 0)))
+        del lst[:-200]
+        return True
 
     def load_nicks(self, emails=None):
         """초대 고르기에 보일 사람들의 닉네임을 묻는다(이미 아는 이메일만)."""
@@ -728,6 +782,7 @@ class Hub(QObject):
             return                               # 늦게 온 옛 소식
         mine_now = self._plays(room) or self.me in (room.get("invited") or [])
         if room.get("status") == "closed" or not mine_now:
+            self.chats.pop(rid, None)
             if old is not None:
                 self.rooms.pop(rid, None)
                 self.link.leave(room.get("topic") or "")
@@ -764,6 +819,7 @@ class Hub(QObject):
         return len((room or {}).get("moves") or [])
 
     def drop(self, rid: str):
+        self.chats.pop(rid, None)
         r = self.rooms.pop(rid, None)
         if r is not None:
             if self._plays(r):
@@ -787,6 +843,19 @@ class Hub(QObject):
                 NICKS.pop(self.me, None)
             self.nicks_changed.emit()
             self.rooms_changed.emit()
+            return
+        if tag.startswith("chat:"):
+            rid = tag[5:]
+            if rid in self.rooms:
+                self.chats[rid] = []
+                for m in res.get("chat") or []:
+                    self._add_chat(rid, m)
+                self.chat_changed.emit(rid)
+            return
+        if tag == "chatsend":
+            m = res.get("message")
+            if isinstance(m, dict) and self._add_chat(str(m.get("room") or ""), m):
+                self.chat_changed.emit(str(m.get("room")))
             return
         if tag == "nicks":
             if note_nicks(res.get("nicks")):
@@ -820,6 +889,12 @@ class Hub(QObject):
     def _on_message(self, topic: str, event: str, payload):
         if event == "room" and isinstance(payload, dict):
             self.apply(payload)
+        elif event == "chat" and isinstance(payload, dict):
+            rid = str(payload.get("room") or "")
+            if rid in self.rooms and self._add_chat(rid, payload):
+                self.chat_changed.emit(rid)
+                if str(payload.get("from") or "").lower() != self.me:
+                    self.chat_in.emit(rid, payload)
         elif event == "here" and isinstance(payload, dict):
             who = str(payload.get("who") or "").lower()
             for r in self.rooms.values():

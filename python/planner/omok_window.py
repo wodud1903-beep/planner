@@ -14,9 +14,9 @@ import html as _html
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
-    QButtonGroup, QComboBox, QDialog, QDialogButtonBox, QFrame, QHBoxLayout, QInputDialog, QLabel, QListWidget,
-    QListWidgetItem, QMessageBox, QPushButton, QRadioButton, QSizePolicy, QSlider, QSplitter, QStackedWidget,
-    QVBoxLayout, QWidget,
+    QButtonGroup, QComboBox, QDialog, QDialogButtonBox, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
+    QListWidget, QListWidgetItem, QMessageBox, QPushButton, QRadioButton, QSizePolicy, QSlider, QSplitter,
+    QStackedWidget, QTextBrowser, QVBoxLayout, QWidget,
 )
 
 from . import desk_palette as pal
@@ -499,9 +499,13 @@ class OmokWindow(QWidget):
         self.current = ""
         self._ask_invite = ask_invite          # 검사용 — 초대 창 대신
         self._ask_nick = None                  # 검사용 — 닉네임 묻는 창 대신(v1.63)
+        self._unread: dict = {}                # 방 id → 안 읽은 채팅 수(v1.64)
+        self._chat_asked: set = set()          # 채팅을 받아 본 방
         self._build()
         hub.rooms_changed.connect(self._fill_list)
         hub.nicks_changed.connect(self._fill_list)
+        hub.chat_changed.connect(lambda rid: rid == self.current and self._paint_chat())
+        hub.chat_in.connect(self._on_chat_in)
         hub.room_changed.connect(self._on_room)
         hub.failed.connect(self._on_failed)
         hub.ready.connect(self._on_ready)
@@ -611,6 +615,7 @@ class OmokWindow(QWidget):
         rv.addLayout(srow)
         prow = QHBoxLayout()
         self.lbl_players = QLabel("")
+        self.lbl_players.setTextFormat(Qt.RichText)            # 닉네임 아래 작은 이메일(v1.64)
         prow.addWidget(self.lbl_players)
         prow.addStretch(1)
         # 전적(v1.54) — 지금 상대와 나 사이 모든 판
@@ -637,7 +642,35 @@ class OmokWindow(QWidget):
         self.stack.addWidget(self.board)
         self.stack.addWidget(self.alk)
         self.stack.addWidget(self.car)
-        rv.addWidget(self.stack, 1)
+        # 채팅(v1.64) — 판 아래. 판과 채팅 사이 경계를 끌어 크기를 바꾼다.
+        chat = QWidget()
+        cv = QVBoxLayout(chat)
+        cv.setContentsMargins(0, 4, 0, 0)
+        cv.setSpacing(4)
+        self.lbl_chat = QLabel("💬 채팅")
+        self.lbl_chat.setObjectName("hint")
+        cv.addWidget(self.lbl_chat)
+        self.chat_view = QTextBrowser()
+        self.chat_view.setOpenLinks(False)
+        self.chat_view.setMinimumHeight(60)
+        cv.addWidget(self.chat_view, 1)
+        crow = QHBoxLayout()
+        self.ed_chat = QLineEdit()
+        self.ed_chat.setMaxLength(omok.CHAT_MAX)
+        self.ed_chat.setPlaceholderText("상대에게 보낼 말 — Enter 로 보내기")
+        self.ed_chat.returnPressed.connect(self.on_chat)
+        crow.addWidget(self.ed_chat, 1)
+        self.btn_chat = QPushButton("보내기")
+        self.btn_chat.clicked.connect(self.on_chat)
+        crow.addWidget(self.btn_chat)
+        cv.addLayout(crow)
+        self.vsplit = QSplitter(Qt.Vertical)
+        self.vsplit.addWidget(self.stack)
+        self.vsplit.addWidget(chat)
+        self.vsplit.setStretchFactor(0, 1)
+        self.vsplit.setStretchFactor(1, 0)
+        self.vsplit.setSizes([440, 150])
+        rv.addWidget(self.vsplit, 1)
         bottom = QHBoxLayout()
         self.lbl_online = QLabel("")
         self.lbl_conn = QLabel("")
@@ -680,18 +713,26 @@ class OmokWindow(QWidget):
             omok.save_prefs(self.hub.prefs)
 
     # ---- 목록
+    @staticmethod
+    def _who_lines(email: str, extra: str = "") -> str:
+        """닉네임(없으면 이메일) — 닉네임이 있으면 그 아래 줄에 이메일(v1.64)."""
+        n = omok.name(email)
+        return n + extra + (f"\n{email}" if email and n != email else "")
+
     def _label(self, r: dict) -> str:
         me = self.hub.me
         tag = "" if game_of(r) == "omok" else f"[{GAME_NAME[game_of(r)]}] "
+        un = self._unread.get(r.get("id"), 0)
+        badge = f"  💬 {un}" if un else ""
         if r.get("status") == "waiting" and me in (r.get("invited") or []):
-            return f"{tag}{omok.name(r.get('host') or '')}\n{GAME_NAME[game_of(r)]} 초대가 왔습니다 — [들어가기]"
+            return (f"{tag}{self._who_lines(r.get('host') or '')}\n{GAME_NAME[game_of(r)]} 초대가 왔습니다 — [들어가기]")
         if r.get("status") == "waiting":
             inv = r.get("invited") or []
-            who = (omok.name(inv[0]) + (f" 외 {len(inv) - 1}명" if len(inv) > 1 else "")) if inv else "초대 전"
+            who = self._who_lines(inv[0], f" 외 {len(inv) - 1}명" if len(inv) > 1 else "") if inv else "초대 전"
         else:
-            who = omok.name(omok.opponent(r, me))
+            who = self._who_lines(omok.opponent(r, me))
         rt = omok.record_text(r, me)
-        return f"{tag}{who}\n{omok.status_text(r, me)}" + (f"  ·  {rt}" if rt else "")
+        return f"{tag}{who}\n{omok.status_text(r, me)}" + (f"  ·  {rt}" if rt else "") + badge
 
     def _fill_list(self):
         keep = self.current
@@ -719,7 +760,7 @@ class OmokWindow(QWidget):
         elif keep and keep not in self.hub.rooms:
             self.current = ""
         if self.hub.me:
-            self.lbl_me.setText(f"나: {self.hub.nick}" if self.hub.nick
+            self.lbl_me.setText(f"나: {self.hub.nick}\n{self.hub.me}" if self.hub.nick
                                 else f"나: {self.hub.me}  (닉네임을 정하면 상대에게 이메일 대신 보입니다)")
             self.lbl_me.setToolTip(self.hub.me)
         else:
@@ -731,6 +772,10 @@ class OmokWindow(QWidget):
         if rid != self.current:
             self.current = rid
             self.lbl_err.setText("")
+            if self._unread.pop(rid, 0) and item is not None:
+                r0 = self.hub.rooms.get(rid)
+                if r0:
+                    item.setText(self._label(r0))
             self._show_room()
             r = self.room()
             if r and self.hub._plays(r):
@@ -769,7 +814,12 @@ class OmokWindow(QWidget):
         game = game_of(r)
         alk = game in PHYS
         if r.get("black"):
-            who = lambda e: "나" if e == me else omok.name(e)  # noqa: E731
+            def who(e):
+                """닉네임(나) 굵게 + 그 아래 작은 이메일(v1.64)."""
+                n = "나" if e == me else omok.name(e)
+                sub = theme.c("subtext")
+                return (f"<b>{_html.escape(n)}</b><br><span style='color:{sub}; font-size:small'>"
+                        f"{_html.escape(e or '')}</span>")
             if game == "carom":
                 sc = cm.score_of(r)
                 last = ((r.get("state") or {}).get("last") or {}) if isinstance(r.get("state"), dict) else {}
@@ -777,15 +827,17 @@ class OmokWindow(QWidget):
                 tail = ""
                 if isinstance(last, dict) and last.get("kind") in said:
                     tail = f"    ·  {'나' if last.get('by') == mine else '상대'}: {said[last['kind']]}"
-                self.lbl_players.setText(f"○ 흰 공 {who(r.get('black'))} {sc['b']}점    "
-                                         f"● 노란 공 {who(r.get('white'))} {sc['w']}점    ·  {cm.TARGET}점 먼저" + tail)
+                self.lbl_players.setText(self._players_html(("○ 흰 공", who(r.get("black")), f"{sc['b']}점"),
+                                                            ("● 노란 공", who(r.get("white")), f"{sc['w']}점"),
+                                                            f"{cm.TARGET}점 먼저" + tail))
             elif alk:
                 stn = ak.stones_of(r)
-                self.lbl_players.setText(f"● 흑 {who(r.get('black'))} {ak.alive(stn, 'b')}알    "
-                                         f"○ 백 {who(r.get('white'))} {ak.alive(stn, 'w')}알")
+                self.lbl_players.setText(self._players_html(("● 흑", who(r.get("black")), f"{ak.alive(stn, 'b')}알"),
+                                                            ("○ 백", who(r.get("white")), f"{ak.alive(stn, 'w')}알")))
             else:
-                self.lbl_players.setText(f"● 흑 {who(r.get('black'))}    ○ 백 {who(r.get('white'))}"
-                                         + (f"    ·  {len(r.get('moves') or [])}수" if r.get("moves") else ""))
+                self.lbl_players.setText(self._players_html(
+                    ("● 흑", who(r.get("black")), ""), ("○ 백", who(r.get("white")), ""),
+                    f"{len(r.get('moves') or [])}수" if r.get("moves") else ""))
         else:
             self.lbl_players.setText("")
         rt = omok.record_text(r, me)
@@ -808,6 +860,90 @@ class OmokWindow(QWidget):
             self.board.set_state(r.get("moves") or [], can, mine or "b", win)
         self._paint_online()
         self._paint_conn()
+        self._show_chat(r)
+
+    @staticmethod
+    def _players_html(a: tuple, b: tuple, tail: str = "") -> str:
+        """두 사람 — (표시, 이름 html, 점수) 둘 · 끝에 붙일 말. 한 줄 표, 이름 아래 이메일."""
+        def cell(t):
+            mark, who_html, score = t
+            sc = f"&nbsp;&nbsp;<b>{_html.escape(score)}</b>" if score else ""
+            return (f"<td style='padding-right:18px; vertical-align:top'>{_html.escape(mark)}&nbsp;</td>"
+                    f"<td style='padding-right:22px; vertical-align:top'>{who_html}</td>"
+                    f"<td style='padding-right:26px; vertical-align:top'>{sc}</td>")
+        end = f"<td style='vertical-align:top'>·&nbsp;&nbsp;{_html.escape(tail)}</td>" if tail else ""
+        return f"<table cellspacing='0' cellpadding='0'><tr>{cell(a)}{cell(b)}{end}</tr></table>"
+
+    # ---- 채팅(v1.64)
+    def _show_chat(self, r):
+        """1:1 방(상대가 들어온 방)의 두 사람만 — 처음 고르면 채팅을 받아 온다."""
+        ok = bool(r) and bool(r.get("guest")) and self.hub._plays(r) and r.get("status") != "closed"
+        self.ed_chat.setEnabled(ok)
+        self.btn_chat.setEnabled(ok)
+        if not r:
+            self.lbl_chat.setText("💬 채팅")
+        elif not ok:
+            self.lbl_chat.setText("💬 채팅 — 상대가 들어오면 이야기할 수 있습니다")
+        else:
+            self.lbl_chat.setText(f"💬 {omok.name(omok.opponent(r, self.hub.me))} 님과 채팅  ·  방을 나가면 채팅도 지워집니다")
+            if r["id"] not in self._chat_asked:
+                self._chat_asked.add(r["id"])
+                self.hub.load_chat(r["id"])
+        self._paint_chat()
+
+    @staticmethod
+    def _hhmm(at: str) -> str:
+        try:
+            from datetime import datetime
+            return datetime.fromisoformat(str(at).replace("Z", "+00:00")).astimezone().strftime("%H:%M")
+        except Exception:
+            return ""
+
+    def _paint_chat(self):
+        r = self.room()
+        msgs = self.hub.chats.get(r["id"], []) if r else []
+        me = self.hub.me
+        acc, sub, txt = theme.c("accent"), theme.c("subtext"), theme.c("text")
+        rows = []
+        for m in msgs:
+            mine = m.get("from") == me
+            who = "나" if mine else omok.name(m.get("from") or "")
+            rows.append(f"<div><span style='color:{sub}'>{self._hhmm(m.get('at'))}</span>&nbsp; "
+                        f"<b style='color:{acc if mine else txt}'>{_html.escape(who)}</b>&nbsp; "
+                        f"<span style='color:{txt}'>{_html.escape(m.get('text') or '')}</span></div>")
+        if not rows and r and r.get("guest") and self.hub._plays(r):
+            rows.append(f"<div style='color:{sub}'>아직 나눈 말이 없습니다.</div>")
+        html = "".join(rows)
+        if html == getattr(self, "_chat_html", None):
+            return                               # 그대로면 다시 그리지 않는다(읽던 자리가 튀지 않게)
+        self._chat_html = html
+        self.chat_view.setHtml(html)
+        sb = self.chat_view.verticalScrollBar()
+        sb.setValue(sb.maximum())
+
+    def on_chat(self):
+        r = self.room()
+        text = self.ed_chat.text()
+        if not r or not text.strip():
+            return
+        try:
+            self.hub.send_chat(r["id"], text)
+        except omok.OmokError as e:
+            self.lbl_err.setText("⚠ " + str(e))
+            return
+        self.lbl_err.setText("")
+        self.ed_chat.clear()
+
+    def _on_chat_in(self, rid: str, m):
+        """상대가 말했다 — 보고 있는 방이 아니면(또는 창이 뒤에 있으면) 목록에 💬 수."""
+        if rid == self.current and self.isVisible() and self.isActiveWindow():
+            return
+        if rid != self.current:
+            self._unread[rid] = self._unread.get(rid, 0) + 1
+            for i in range(self.list.count()):
+                it = self.list.item(i)
+                if it.data(Qt.UserRole) == rid and rid in self.hub.rooms:
+                    it.setText(self._label(self.hub.rooms[rid]))
 
     def _paint_online(self):
         r = self.room()
@@ -924,6 +1060,7 @@ class OmokWindow(QWidget):
 
     def _on_ready(self):
         self.lbl_me.setText(f"나: {self.hub.me}")
+        self._chat_asked.clear()                 # 다시 연결됐다 — 그사이 온 채팅을 다시 받는다
         self._fill_list()
 
     def _on_failed(self, tag, err, code):
@@ -999,8 +1136,10 @@ class OmokWindow(QWidget):
         r = self.room()
         if not r:
             return
-        if r.get("status") == "playing" and not self._confirm("두는 중인 판입니다. 방을 나가면 판이 끝납니다. 나갈까요?"):
-            return
+        warn = ("두는 중인 판입니다. 방을 나가면 판이 끝나고, " if r.get("status") == "playing" else "")
+        if r.get("guest") or r.get("status") == "playing":
+            if not self._confirm(warn + "이 방과 채팅이 지워집니다(상대 화면에서도). 나갈까요?"):
+                return
         self.hub.act("leave", room=r["id"])
         self.hub.drop(r["id"])
 
