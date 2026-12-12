@@ -45,6 +45,9 @@ class CalEvent:
     event_id: str = ""
     description: str = ""
     branch: bool = False        # 지점 공유 캘린더의 일정(v1.32) — 내 일정이 아니다(팔로업·중복 정리에서 뺀다)
+    # 끝(v1.64.1) — 구글이 주는 그대로(종일이면 '다음 날 0시', 즉 마지막 날 뒤). 모르면 None.
+    # 고칠 때 길이를 지키려고 받는다 — 없을 때는 고치면 '시작+1시간 / 하루' 로 줄어들었다.
+    end: Optional[datetime] = None
 
     def time_text(self) -> str:
         return self.start.strftime("%H:%M") if self.has_time else "종일"
@@ -358,6 +361,7 @@ def _parse_rfc3339(s: str) -> tuple[Optional[datetime], bool]:
 # 지점 공유 캘린더(v1.32) — [설정] 에서 정한 지점 공용 캘린더. 내 캘린더 목록에 없어도 함께 읽는다.
 _BRANCH = {"id": "", "err": ""}
 BRANCH_TAG = "[지점] "
+MAX_EVENT_PAGES = 20          # 한 캘린더 5만 건까지(2500 × 20) — 끝없이 돌지 않게
 
 
 def set_branch_calendar(cal_id: str) -> None:
@@ -407,45 +411,58 @@ def fetch_calendar_events(auth: GoogleAuth, back_days: int = 0,
 
     def fetch_one(cal_id: str) -> list[CalEvent]:
         url = config.CALENDAR_EVENTS_URL.format(cal_id=urllib.parse.quote(cal_id))
-        try:
-            er = _http().get(url, headers=headers, params={
-                "timeMin": time_min,
-                "timeMax": time_max,
-                "singleEvents": "true",
-                "orderBy": "startTime",
-                "maxResults": 250,
-                "fields": "items(start,end,summary,description,iCalUID,id)",
-            }, timeout=20)
-        except Exception:
-            if cal_id == branch:
-                _BRANCH["err"] = "인터넷 연결"
-                return []
-            failed.append(cal_id)      # 조용히 삼키면 일정이 통째로 사라진다
-            return []
-        if er.status_code != 200:
-            if cal_id == branch:         # 지점 캘린더를 못 읽어도 내 일정은 그대로 보여 준다
-                _BRANCH["err"] = ("이 계정에 공유되지 않았습니다" if er.status_code in (403, 404)
-                                  else f"HTTP {er.status_code}")
-                return []
-            failed.append(cal_id)
-            return []
+        params = {
+            "timeMin": time_min,
+            "timeMax": time_max,
+            "singleEvents": "true",
+            "orderBy": "startTime",
+            "maxResults": 2500,
+            "fields": "items(start,end,summary,description,iCalUID,id),nextPageToken",
+        }
         out = []
-        for it in er.json().get("items", []):
-            start = it.get("start", {})
-            s = start.get("dateTime") or start.get("date") or ""
-            dt, has_time = _parse_rfc3339(s)
-            if dt is None:
-                continue
-            out.append(CalEvent(
-                start=dt,
-                has_time=has_time,
-                summary=(BRANCH_TAG if cal_id == branch else "") + it.get("summary", "(제목 없음)"),
-                uid=it.get("iCalUID", it.get("id", "")),
-                cal_id=cal_id,
-                event_id=it.get("id", ""),
-                description=it.get("description", "") or "",
-                branch=(cal_id == branch),
-            ))
+        # ⚠️ 다음 쪽까지 끝까지 받는다(v1.64.1). 예전엔 첫 쪽(250건 · 오래된 것부터)만 받아서, 지점 공유
+        #    캘린더처럼 일정이 많으면 **가장 가까운 앞날(이번 주 · 다음 주) 일정부터** 잘렸다 — 대시보드에
+        #    안 보이고 정각 알람도 안 울렸다.
+        for _page in range(MAX_EVENT_PAGES):
+            try:
+                er = _http().get(url, headers=headers, params=params, timeout=20)
+            except Exception:
+                if cal_id == branch:
+                    _BRANCH["err"] = "인터넷 연결"
+                    return out
+                failed.append(cal_id)      # 조용히 삼키면 일정이 통째로 사라진다
+                return out
+            if er.status_code != 200:
+                if cal_id == branch:         # 지점 캘린더를 못 읽어도 내 일정은 그대로 보여 준다
+                    _BRANCH["err"] = ("이 계정에 공유되지 않았습니다" if er.status_code in (403, 404)
+                                      else f"HTTP {er.status_code}")
+                    return out
+                failed.append(cal_id)
+                return out
+            j = er.json() or {}
+            for it in j.get("items", []):
+                start = it.get("start", {})
+                s = start.get("dateTime") or start.get("date") or ""
+                dt, has_time = _parse_rfc3339(s)
+                if dt is None:
+                    continue
+                end = it.get("end", {})
+                edt, _t = _parse_rfc3339(end.get("dateTime") or end.get("date") or "")
+                out.append(CalEvent(
+                    start=dt,
+                    has_time=has_time,
+                    summary=(BRANCH_TAG if cal_id == branch else "") + it.get("summary", "(제목 없음)"),
+                    uid=it.get("iCalUID", it.get("id", "")),
+                    cal_id=cal_id,
+                    event_id=it.get("id", ""),
+                    description=it.get("description", "") or "",
+                    branch=(cal_id == branch),
+                    end=edt,
+                ))
+            tok = j.get("nextPageToken")
+            if not tok:
+                break
+            params["pageToken"] = tok
         return out
 
     events: list[CalEvent] = []
@@ -712,19 +729,28 @@ def insert_event(auth: GoogleAuth, calendar_id: str, summary: str,
 
 
 def _event_body(summary: str, day: date, start_time=None, end_time=None,
-                all_day: bool = True, description: str = "") -> dict:
-    """일정 본문(추가·수정 공용)."""
-    body = {"summary": summary, "description": description or ""}
+                all_day: bool = True, description=None, end_day=None) -> dict:
+    """일정 본문(추가·수정 공용).
+
+    end_day — 끝나는 날(여러 날 일정 · 자정을 넘는 일정). 없으면 시작한 날.
+    description — None 이면 보내지 않는다(v1.64.1 — 고칠 때 구글에 적어 둔 메모를 지우지 않게).
+    """
+    body = {"summary": summary}
+    if description is not None:
+        body["description"] = description
+    last = end_day if (end_day is not None and end_day >= day) else day
     if all_day or start_time is None:
         body["start"] = {"date": day.strftime("%Y-%m-%d")}
-        body["end"] = {"date": (day + timedelta(days=1)).strftime("%Y-%m-%d")}
+        body["end"] = {"date": (last + timedelta(days=1)).strftime("%Y-%m-%d")}
     else:
         tz = datetime.now().astimezone().tzinfo
         sdt = datetime(day.year, day.month, day.day,
                        start_time.hour, start_time.minute, tzinfo=tz)
-        edt = (datetime(day.year, day.month, day.day,
+        edt = (datetime(last.year, last.month, last.day,
                         end_time.hour, end_time.minute, tzinfo=tz)
                if end_time is not None else sdt + timedelta(hours=1))
+        if edt <= sdt:
+            edt = sdt + timedelta(hours=1)
         body["start"] = {"dateTime": sdt.isoformat()}
         body["end"] = {"dateTime": edt.isoformat()}
     return body
@@ -732,13 +758,17 @@ def _event_body(summary: str, day: date, start_time=None, end_time=None,
 
 def update_event(auth: GoogleAuth, calendar_id: str, event_id: str, summary: str,
                  day: date, start_time=None, end_time=None,
-                 all_day: bool = True, description: str = "") -> CalEvent:
-    """기존 일정 수정. 수정된 일정을 돌려준다."""
+                 all_day: bool = True, description=None, end_day=None) -> CalEvent:
+    """기존 일정 수정. 수정된 일정을 돌려준다.
+
+    보낸 칸만 바뀐다(PATCH). description 을 주지 않으면 그 일정의 메모는 그대로 둔다.
+    end_time · end_day 를 주지 않으면 끝은 '시작+1시간'(시간 일정) · '그날 하루'(종일)다.
+    """
     if not event_id:
         raise GoogleError("이 일정은 수정할 수 없습니다 (일정 ID 없음).")
     headers = auth._headers()
     headers["Content-Type"] = "application/json"
-    body = _event_body(summary, day, start_time, end_time, all_day, description)
+    body = _event_body(summary, day, start_time, end_time, all_day, description, end_day)
     cid = urllib.parse.quote(calendar_id or "primary")
     url = config.CALENDAR_EVENTS_URL.format(cal_id=cid) + "/" + urllib.parse.quote(event_id)
     r = _http().patch(url, headers=headers, json=body, timeout=20)
@@ -764,7 +794,9 @@ def update_event(auth: GoogleAuth, calendar_id: str, event_id: str, summary: str
                     uid=j.get("iCalUID", j.get("id", "")),
                     cal_id=calendar_id or "primary",
                     event_id=j.get("id", event_id),
-                    description=description)
+                    description=j.get("description", description or "") or "",
+                    end=_parse_rfc3339((j.get("end") or {}).get("dateTime")
+                                       or (j.get("end") or {}).get("date") or "")[0])
 
 
 def delete_event(auth: GoogleAuth, calendar_id: str, event_id: str) -> None:

@@ -230,6 +230,7 @@ def check_followups(settings, cal_events, todos: list[TodoItem],
             repeats=False,
             ment=ment + "\n\n" + f"(출고일: {ev.start.strftime('%Y-%m-%d')} / 원 일정: {ev.summary})",
         )
+        it.src_uid = ev.uid           # 원 일정 UID — 캘린더에 올린 뒤에야 '처리함' 으로 굳힌다(main_window, v1.64.1)
         todos.append(it)
         tracker.done.add(ev.uid)
         taken.add(name)

@@ -274,6 +274,34 @@ class AddEventDialog(QDialog):
         }
 
 
+def keep_span(ev, new_day: date, all_day: bool, new_time=None) -> tuple:
+    """일정을 고칠 때 원래 길이를 지키는 끝 → (end_time, end_day). 모르면 (None, None).
+
+    v1.64.1 — 예전엔 끝을 몰라 고치기만 하면 '시작+1시간'(시간 일정) · '그날 하루'(종일)로 줄었다
+    (3시간 회의 제목만 고쳐도 1시간, 3일 휴가가 하루). 종일 ↔ 시간 일정을 바꾸면 예전처럼 기본 길이.
+    """
+    end = getattr(ev, "end", None)
+    if end is None or ev.start is None:
+        return None, None
+    old_all_day = not ev.has_time
+    if all_day and old_all_day:
+        days = (end.date() - ev.start.date()).days          # 구글의 종일 끝은 '마지막 날 다음 날'
+        if days <= 1:
+            return None, None
+        return None, new_day + timedelta(days=days - 1)
+    if not all_day and not old_all_day and new_time is not None:
+        try:
+            dur = end - ev.start
+        except TypeError:
+            return None, None
+        if dur <= timedelta(0):
+            return None, None
+        new_end = datetime(new_day.year, new_day.month, new_day.day,
+                           new_time.hour, new_time.minute) + dur
+        return new_end.time(), new_end.date()
+    return None, None
+
+
 PENDING_GRACE_SEC = 60   # 서버 반영이 늦어도 이 시간까지는 방금 추가한 일정을 유지
 
 
@@ -723,13 +751,16 @@ class CalendarWindow(QWidget):
         if dlg.exec() != QDialog.Accepted:
             return
         vals = dlg.values()
+        end_time, end_day = keep_span(ev, vals["day"], vals["all_day"], vals.get("time"))
 
         def worker():
             try:
+                # 메모(description)는 보내지 않는다 — 고치는 칸에 없으니 구글에 있는 그대로 둔다
                 google_client.update_event(
                     self.auth, ev.cal_id, ev.event_id, vals["title"], vals["day"],
                     start_time=None if vals["all_day"] else vals["time"],
-                    all_day=vals["all_day"], description=ev.description)
+                    end_time=end_time, end_day=end_day,
+                    all_day=vals["all_day"])
                 self.sig_changed.emit("", "일정을 수정했습니다.")
             except Exception as e:
                 self.sig_changed.emit(str(e), "")
