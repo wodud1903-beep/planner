@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import ntpath
 import os
 import shutil
@@ -167,7 +168,9 @@ def check_proxy(timeout=(5, 10)):
         return None
     return {"version": ".".join(str(x) for x in parse_ver(tag)), "tag": tag,
             "api_url": "", "download_url": str(j["asset_url"]),
-            "size": int(j.get("size") or 0), "sha256": "",
+            "size": int(j.get("size") or 0),
+            # 지문(kb-v1.25.2) — 우회 서버도 깃허브가 매긴 sha256 을 준다. 받은 뒤 대조한다.
+            "sha256": (lambda d: d if re.fullmatch(r"[0-9a-f]{64}", d) else "")(str(j.get("sha256") or "").lower()),
             "notes": str(j.get("notes") or ""), "name": str(j.get("name") or "")}
 
 
@@ -617,7 +620,9 @@ def update_script(staged: str, target: str, old_full: str, log: str, pid: int,
     # 비켜 두기 · 되돌리기는 이름 바꾸기(ren) 대신 옮기기(move) — 직전 판은 앱 폴더로 간다(v1.48, old_path)
     status = status or ntpath.join(ntpath.dirname(log), "update_status.txt")
     return f"""@echo off
-setlocal enableextensions enabledelayedexpansion
+setlocal enableextensions disabledelayedexpansion
+rem ⚠️ 늦은 펼침(!…!)은 끈다 — 켜 두면 경로에 '!' 가 든 폴더(예: 바탕화면!)에서 경로가 깨졌다.
+rem    고리는 goto 로 한 줄씩 도므로 %N% 로도 셈이 맞다.
 set "SRC={staged}"
 set "DST={target}"
 set "OLD={old_full}"
@@ -638,7 +643,7 @@ set /a N=0
 tasklist /FI "PID eq %PID%" 2>nul | find "%PID%" >nul
 if errorlevel 1 goto waitparent
 set /a N+=1
-if !N! gtr 30 goto forcekill
+if %N% gtr 30 goto forcekill
 timeout /t 1 /nobreak >nul
 goto waitproc
 :waitparent
@@ -646,7 +651,7 @@ if "%PPID%"=="0" goto gone
 tasklist /FI "PID eq %PPID%" 2>nul | find "%PPID%" >nul
 if errorlevel 1 goto gone
 set /a N+=1
-if !N! gtr 30 goto forcekill
+if %N% gtr 30 goto forcekill
 timeout /t 1 /nobreak >nul
 goto waitparent
 :forcekill
@@ -657,7 +662,7 @@ taskkill /F /PID %PID% >nul 2>&1
 if not "%PPID%"=="0" taskkill /F /PID %PPID% >nul 2>&1
 timeout /t 2 /nobreak >nul
 :gone
-echo [update] old process ended (waited !N!s) >> "%LOG%"
+echo [update] old process ended (waited %N%s) >> "%LOG%"
 timeout /t 1 /nobreak >nul
 
 rem 2) 새 파일로 교체 (최대 60회 재시도, 잠겨 있으면 rename 트릭)
@@ -681,7 +686,7 @@ if exist "%DST%" if not exist "%OLD%" move /Y "%DST%" "%OLD%" >nul 2>&1
 move /Y "%SRC%" "%DST%" >nul 2>&1
 if not errorlevel 1 goto copied
 set /a N+=1
-if !N! gtr 60 goto giveup
+if %N% gtr 60 goto giveup
 timeout /t 1 /nobreak >nul
 goto copyloop
 :copied
@@ -702,7 +707,7 @@ set /a N=0
 del "%STRAY%" >nul 2>&1
 if not exist "%STRAY%" goto done
 set /a N+=1
-if !N! gtr 10 goto done
+if %N% gtr 10 goto done
 timeout /t 1 /nobreak >nul
 goto straydel
 :srcgone
@@ -725,7 +730,9 @@ del "%~f0" >nul 2>&1
 def drop_script(stray: str, target: str, log: str, pid: int, ppid: int = 0) -> str:
     """사본이 진짜보다 옛것일 때 — 사본이 끝나기를 기다려 지우고 진짜를 켠다(heal_stray_copy)."""
     return f"""@echo off
-setlocal enableextensions enabledelayedexpansion
+setlocal enableextensions disabledelayedexpansion
+rem ⚠️ 늦은 펼침(!…!)은 끈다 — 켜 두면 경로에 '!' 가 든 폴더(예: 바탕화면!)에서 경로가 깨졌다.
+rem    고리는 goto 로 한 줄씩 도므로 %N% 로도 셈이 맞다.
 set "SRC={stray}"
 set "DST={target}"
 set "LOG={log}"
@@ -738,7 +745,7 @@ set /a N=0
 tasklist /FI "PID eq %PID%" 2>nul | find "%PID%" >nul
 if errorlevel 1 goto waitparent
 set /a N+=1
-if !N! gtr 30 goto gone
+if %N% gtr 30 goto gone
 timeout /t 1 /nobreak >nul
 goto waitproc
 :waitparent
@@ -746,7 +753,7 @@ if "%PPID%"=="0" goto gone
 tasklist /FI "PID eq %PPID%" 2>nul | find "%PPID%" >nul
 if errorlevel 1 goto gone
 set /a N+=1
-if !N! gtr 30 goto gone
+if %N% gtr 30 goto gone
 timeout /t 1 /nobreak >nul
 goto waitparent
 :gone
@@ -755,7 +762,7 @@ set /a N=0
 del "%SRC%" >nul 2>&1
 if not exist "%SRC%" goto launch
 set /a N+=1
-if !N! gtr 10 goto launch
+if %N% gtr 10 goto launch
 timeout /t 1 /nobreak >nul
 goto dropdel
 :launch

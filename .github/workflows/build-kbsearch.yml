@@ -120,7 +120,7 @@ jobs:
 
       - name: 릴리스 배포
         if: steps.plan.outputs.tag != ''
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65  # v2.6.2 — 꼬리표 대신 커밋으로 고정
         with:
           tag_name: ${{ steps.plan.outputs.tag }}
           target_commitish: ${{ github.sha }}
