@@ -33,22 +33,31 @@ const OWNER = "wodud1903@gmail.com";
 const ACTIONS = new Set(["block", "unblock", "admin", "unadmin"]);
 const ROLES = "_roles";                                    // members/_roles.json — 회원 기록과 섞이지 않게 밑줄
 const APPS = new Set(["planner", "kb"]);
-const USERINFO = "https://www.googleapis.com/oauth2/v3/userinfo";   // PC config.USERINFO_URL 과 같다
+const TOKENINFO = "https://oauth2.googleapis.com/tokeninfo";
+// 우리 앱이 받은 토큰만 믿는다(v1.64.3) — PC 앱(일정관리기 · 업무자료검색)과 웹(jyplanner · 업무자료검색 웹)의
+// 클라이언트 ID. 예전엔 구글에 '누구냐' 만 물어, 아무 구글 계정이나 다른 곳(예: 구글 OAuth 놀이터)에서 받은
+// 토큰으로 회원 이메일 목록을 받아 가거나 스스로 회원으로 올릴 수 있었다.
+// ⚠️ python/planner/config.py GOOGLE_CLIENT_ID · web/js/config.js · supabase/functions/omok/index.ts 와 같아야 한다(검사가 대조).
+const CLIENT_IDS = new Set([
+  "593737105209-fs5uf4btuvckv697uhnol9j6f36rj1ae.apps.googleusercontent.com",   // PC 앱
+  "593737105209-o24o5moa3k2lo3hqivkgl6stpogpqgnf.apps.googleusercontent.com",   // 웹
+]);
 
 let _who = null;
 let _store = null;
 let _clock = null;
 const now = () => (_clock ? _clock() : new Date());
 
-/** 토큰의 주인(구글이 확인한 이메일, 소문자). 모르면 "". */
+/** 토큰의 주인(구글이 확인한 이메일, 소문자). 우리 앱의 토큰이 아니거나 모르면 "". */
 async function who(token) {
   if (_who) return _who(token);
   if (!token) return "";
   try {
-    const r = await fetch(USERINFO, { headers: { Authorization: "Bearer " + token } });
+    const r = await fetch(`${TOKENINFO}?access_token=${encodeURIComponent(token)}`);
     if (!r.ok) return "";
     const j = await r.json();
-    if (j.email_verified === false) return "";
+    if (!CLIENT_IDS.has(String(j.azp || j.aud || ""))) return "";        // 남의 앱에서 받은 토큰
+    if (String(j.email_verified) === "false") return "";
     return String(j.email || "").trim().toLowerCase();
   } catch (e) {
     return "";
@@ -210,7 +219,8 @@ async function allMembers(st, rl) {
 }
 
 module.exports.check = check;
-module.exports.who = who;            // 폰 알림(_notify.js)도 같은 방법으로 계정을 확인한다
+module.exports.who = who;
+module.exports.CLIENT_IDS = CLIENT_IDS;            // 폰 알림(_notify.js)도 같은 방법으로 계정을 확인한다
 
 module.exports._test = {
   OWNER,

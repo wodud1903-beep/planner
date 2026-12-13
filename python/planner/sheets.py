@@ -199,7 +199,9 @@ def digits_only(s: str) -> str:
     neg = False
     if t.startswith("(") and t.endswith(")"):
         neg, t = True, t[1:-1]
-    if "-" in t:
+    # 맨 앞(통화 기호 뒤)의 '-' 만 음수다(v1.64.3). 예전엔 어디든 '-' 가 있으면 음수로 봐서
+    # '5,700,000 (부가세-포함)' 이 -5,700,000 이 됐다.
+    if re.match(r"^[\s₩￦$€¥]*[-−]", t) or t.endswith("-"):
         neg = True
     kept = "".join(ch for ch in t if ch.isdigit() or ch == ".")
     if not kept.strip("."):
@@ -242,8 +244,10 @@ def parse_date(s: str):
     t = (s or "").strip()
     if not t:
         return None
-    # '2026-08-14 0:00:00' 처럼 시간이 붙은 경우 앞부분만 본다
-    t = t.split("T")[0].split(" 0:")[0].strip()
+    # '2026-08-14 0:00:00' · '2026-08-14 14:30' · '2026. 8. 14 오후 3:30:00' 처럼 시각이 붙은 경우 앞부분만 본다.
+    # (v1.64.3 — 예전엔 0시만 떼어 내 10시 · 오후 시각이 붙으면 못 읽었고, 그 고객이 출고 · 만기 목록에서 빠졌다)
+    t = t.split("T")[0].strip()
+    t = re.sub(r"\s+(?:오전|오후|AM|PM|am|pm)?\s*\d{1,2}:\d{2}(?::\d{2})?\s*(?:AM|PM|am|pm)?$", "", t).strip()
 
     def _mk(y, mo, d):
         try:

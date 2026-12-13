@@ -111,17 +111,17 @@ class _Resp:
 _get = updater.requests.get
 CALLS = []
 updater.requests.get = lambda *a, **k: _Resp(20)            # 1.25MB
-path = updater.download("https://x/asset", progress=lambda g_, t_: CALLS.append((g_, t_)))
+path = updater.download("https://api.github.com/repos/x/y/releases/assets/1", progress=lambda g_, t_: CALLS.append((g_, t_)))
 ok("처음(0)부터 끝(전체)까지 알린다", CALLS[0] == (0, 20 * 65536) and CALLS[-1] == (20 * 65536, 20 * 65536)
    and len(CALLS) == 21, (CALLS[:2], CALLS[-1:], len(CALLS)))
 os.remove(path)
 CALLS.clear()
 updater.requests.get = lambda *a, **k: _Resp(20, length=False)
-path = updater.download("https://x/asset", progress=lambda g_, t_: CALLS.append((g_, t_)))
+path = updater.download("https://api.github.com/repos/x/y/releases/assets/1", progress=lambda g_, t_: CALLS.append((g_, t_)))
 ok("크기를 모르면 전체를 0 으로", CALLS[-1] == (20 * 65536, 0))
 os.remove(path)
 boom = lambda g_, t_: 1 / 0                              # noqa: E731
-path = updater.download("https://x/asset", progress=boom)
+path = updater.download("https://api.github.com/repos/x/y/releases/assets/1", progress=boom)
 ok("화면 쪽이 탈나도 받기는 끝까지", os.path.getsize(path) == 20 * 65536)
 os.remove(path)
 updater.requests.get = _get
@@ -145,7 +145,7 @@ pump(0.3)
 STEPS = []
 
 
-def fake_download(url, progress=None):
+def fake_download(url, progress=None, **_k):
     for i in range(0, 11):
         progress(i * 5 * MB, 50 * MB)
         STEPS.append(i)
@@ -164,7 +164,7 @@ os._exit = lambda code: EXITS.append(code)
 w._shutdown = lambda: None
 crashlog.clean_exit = lambda *a, **k: None
 crashlog.shutdown = lambda *a, **k: None
-REL = {"version": "9.9.9", "asset_url": "https://x/asset", "notes": ""}
+REL = {"version": "9.9.9", "asset_url": "https://api.github.com/repos/x/y/releases/assets/1", "notes": ""}
 seen_pct = []
 w.sig_upd_progress.connect(lambda g_, t_: seen_pct.append(w._upd_prog.bar.value()))
 w._auto_updating = True
@@ -189,7 +189,7 @@ EXITS.clear()
 APPLIED.clear()
 
 
-def bad_download(url, progress=None):
+def bad_download(url, progress=None, **_k):
     progress(1 * MB, 50 * MB)
     raise RuntimeError("다운로드 중 연결이 끊겼습니다: 시험")
 

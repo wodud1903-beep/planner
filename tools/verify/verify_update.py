@@ -62,7 +62,7 @@ def run(script: str, box: Box, max_steps=20000):
     i = steps = 0
 
     def sub(t):
-        t = re.sub(r"%(\w+)%", lambda m: env.get(m.group(1), ""), t)
+        t = re.sub(r"%(\w+)%", lambda m: str(env.get(m.group(1), "")), t)
         t = re.sub(r"!(\w+)!", lambda m: str(env.get(m.group(1), "")), t)
         return t
 

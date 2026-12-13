@@ -402,9 +402,9 @@ class KbView(QWidget):
         tone = {kb.SRC_MINE: "violet", kb.SRC_LOCAL: "orange"}.get(it.get("source"), "blue")
         col, bg = theme.strong(tone), theme.strong_bg(tone)
         self.lbl_title.setText(
-            f"<b style='font-size:15px;'>{it.get('title', '')}</b> &nbsp;"
+            f"<b style='font-size:15px;'>{_esc(it.get('title', ''))}</b> &nbsp;"
             + (_badge(src, col, bg) if src else "")
-            + (f"<br><span style='color:{theme.c('subtext')};'>{tail}</span>"
+            + (f"<br><span style='color:{theme.c('subtext')};'>{_esc(tail)}</span>"
                if tail else ""))
         self.txt_body.setHtml(body_to_html(it.get("body", "")))
         self.btn_copy_body.setEnabled(bool(it.get("body", "").strip()))

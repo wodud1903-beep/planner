@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import ntpath
 import os
@@ -82,22 +83,47 @@ def check():
     # 자산 선택: 이름 또는 라벨이 일치하는 것 우선, 없으면 첫 번째 .exe
     # (GitHub 이 한글 파일명을 default.exe 로 바꾸고 원래 이름을 label 에 넣는 경우 대비)
     assets = rel.get("assets", [])
-    asset_url = ""
+    pick = None
     for a in assets:
         if a.get("name") == config.UPDATE_ASSET_NAME or a.get("label") == config.UPDATE_ASSET_NAME:
-            asset_url = a.get("url", "")
+            pick = a
             break
-    if not asset_url:
+    if pick is None:
         for a in assets:
             nm = (a.get("name") or "").lower()
             lb = (a.get("label") or "").lower()
             if nm.endswith(".exe") or lb.endswith(".exe"):
-                asset_url = a.get("url", "")
+                pick = a
                 break
-    if not asset_url:
+    if pick is None or not pick.get("url"):
         raise RuntimeError("릴리스에 exe 자산이 없습니다.")
-    return {"version": tag, "asset_url": asset_url,
+    return {"version": tag, "asset_url": pick.get("url", ""), "sha256": sha_of(pick.get("digest")),
             "notes": rel.get("body", ""), "name": rel.get("name", tag)}
+
+
+def sha_of(digest) -> str:
+    """깃허브가 자산마다 매겨 주는 지문('sha256:…') → 64자리 글자. 없으면 ""(v1.64.3)."""
+    d = str(digest or "").strip().lower()
+    if d.startswith("sha256:"):
+        d = d[7:]
+    return d if len(d) == 64 and all(c in "0123456789abcdef" for c in d) else ""
+
+
+# 받을 수 있는 곳(v1.64.3) — 깃허브와 우리 업데이트 우회 서버만. 우회 서버가 엉뚱한 주소를 주거나 받는 도중
+# 다른 곳으로 넘겨지면 받지 않는다.
+def _host_ok(url: str, start: bool) -> bool:
+    from urllib.parse import urlparse
+    try:
+        u = urlparse(url or "")
+    except Exception:
+        return False
+    host = (u.hostname or "").lower()
+    if u.scheme != "https" or not host:
+        return False
+    if host == "github.com" or host.endswith(".github.com") or host.endswith(".githubusercontent.com"):
+        return True
+    proxy = (urlparse(getattr(config, "UPDATE_PROXY_URL", "") or "").hostname or "").lower()
+    return start and bool(proxy) and host == proxy
 
 
 def check_proxy():
@@ -117,7 +143,7 @@ def check_proxy():
         return NotImplemented
     if _parse_ver(tag) <= _parse_ver(config.APP_VERSION):
         return None
-    return {"version": tag, "asset_url": str(j["asset_url"]),
+    return {"version": tag, "asset_url": str(j["asset_url"]), "sha256": sha_of(j.get("sha256")),
             "notes": j.get("notes", ""), "name": j.get("name", tag)}
 
 
@@ -306,7 +332,7 @@ def _run_bat(name: str, script: str, cwd: str) -> None:
                      creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
-def download(asset_url: str, progress=None) -> str:
+def download(asset_url: str, progress=None, sha256: str = "") -> str:
     """자산을 임시 파일로 내려받고 경로 반환.
 
     **받은 크기를 반드시 검증한다.** stream=True 로 받다가 연결이 끊겨도
@@ -317,11 +343,16 @@ def download(asset_url: str, progress=None) -> str:
     전체를 모르면 0. 이 함수는 일꾼 스레드에서 돈다 — progress 는 신호로 넘겨야 한다.
     """
     # 깃허브 API 주소에만 토큰을 싣는다 — 우회 길이 주는 서명된 주소에 토큰을 같이 보내면 거절당한다
+    if not _host_ok(asset_url, start=True):
+        raise RuntimeError("업데이트 받을 주소가 깃허브가 아닙니다 — 받지 않았습니다.")
     hdr = (_headers("application/octet-stream") if "api.github.com" in asset_url
            else {"Accept": "application/octet-stream"})
     r = requests.get(asset_url, headers=hdr, timeout=180, stream=True)
     if r.status_code != 200:
         raise RuntimeError(f"다운로드 실패 (HTTP {r.status_code})")
+    final = str(getattr(r, "url", "") or "")
+    if final and final != asset_url and not _host_ok(final, start=False):
+        raise RuntimeError("업데이트 파일이 깃허브가 아닌 곳으로 넘겨졌습니다 — 받지 않았습니다.")
     expect = int(r.headers.get("Content-Length") or 0)
     # 앱 폴더로 바로 받는다(v1.48) — 임시 폴더에서 옮기다 백신이 막 받은 파일을 붙잡고 있으면 WinError 32 였다
     try:
@@ -330,6 +361,7 @@ def download(asset_url: str, progress=None) -> str:
         pass
     fd, path = tempfile.mkstemp(suffix=".exe", prefix="planner_upd_", dir=stage_dir())
     got = 0
+    digest = hashlib.sha256()
 
     def tell():
         if progress is not None:
@@ -343,6 +375,7 @@ def download(asset_url: str, progress=None) -> str:
             for chunk in r.iter_content(chunk_size=1 << 16):
                 if chunk:
                     f.write(chunk)
+                    digest.update(chunk)
                     got += len(chunk)
                     tell()
     except Exception as e:
@@ -357,6 +390,10 @@ def download(asset_url: str, progress=None) -> str:
     if got < 1_000_000:        # 정상 exe 는 50MB 안팎 — 1MB 미만이면 비정상
         _rm(path)
         raise RuntimeError(f"받은 파일이 너무 작습니다 ({got:,} 바이트).")
+    # 지문 확인(v1.64.3) — 깃허브가 매긴 sha256 과 다르면 설치하지 않는다(받다 깨졌거나 바뀐 파일)
+    if sha256 and digest.hexdigest() != sha256.lower():
+        _rm(path)
+        raise RuntimeError("받은 파일의 지문이 릴리스와 다릅니다 — 설치하지 않았습니다. 잠시 뒤 다시 시도해 주세요.")
     return path
 
 
@@ -454,7 +491,9 @@ def update_script(staged: str, target: str, old_full: str, log: str, pid: int,
     # 비켜 두기 · 되돌리기는 이름 바꾸기(ren) 대신 옮기기(move) — 직전 판은 앱 폴더로 간다(v1.48, old_path)
     status = status or ntpath.join(ntpath.dirname(log), "update_status.txt")
     return f"""@echo off
-setlocal enableextensions enabledelayedexpansion
+setlocal enableextensions disabledelayedexpansion
+rem ⚠️ 늦은 펼침(!…!)은 끈다 — 켜 두면 경로에 '!' 가 든 폴더(예: 바탕화면!)에서 경로가 깨졌다.
+rem    고리는 goto 로 한 줄씩 도므로 %N% 로도 셈이 맞다.
 set "SRC={staged}"
 set "DST={target}"
 set "OLD={old_full}"
@@ -475,7 +514,7 @@ set /a N=0
 tasklist /FI "PID eq %PID%" 2>nul | find "%PID%" >nul
 if errorlevel 1 goto waitparent
 set /a N+=1
-if !N! gtr 30 goto forcekill
+if %N% gtr 30 goto forcekill
 timeout /t 1 /nobreak >nul
 goto waitproc
 :waitparent
@@ -483,7 +522,7 @@ if "%PPID%"=="0" goto gone
 tasklist /FI "PID eq %PPID%" 2>nul | find "%PPID%" >nul
 if errorlevel 1 goto gone
 set /a N+=1
-if !N! gtr 30 goto forcekill
+if %N% gtr 30 goto forcekill
 timeout /t 1 /nobreak >nul
 goto waitparent
 :forcekill
@@ -494,7 +533,7 @@ taskkill /F /PID %PID% >nul 2>&1
 if not "%PPID%"=="0" taskkill /F /PID %PPID% >nul 2>&1
 timeout /t 2 /nobreak >nul
 :gone
-echo [update] old process ended (waited !N!s) >> "%LOG%"
+echo [update] old process ended (waited %N%s) >> "%LOG%"
 timeout /t 1 /nobreak >nul
 
 rem 2) 새 파일로 교체 (최대 60회 재시도, 잠겨 있으면 rename 트릭)
@@ -518,7 +557,7 @@ if exist "%DST%" if not exist "%OLD%" move /Y "%DST%" "%OLD%" >nul 2>&1
 move /Y "%SRC%" "%DST%" >nul 2>&1
 if not errorlevel 1 goto copied
 set /a N+=1
-if !N! gtr 60 goto giveup
+if %N% gtr 60 goto giveup
 timeout /t 1 /nobreak >nul
 goto copyloop
 :copied
@@ -539,7 +578,7 @@ set /a N=0
 del "%STRAY%" >nul 2>&1
 if not exist "%STRAY%" goto done
 set /a N+=1
-if !N! gtr 10 goto done
+if %N% gtr 10 goto done
 timeout /t 1 /nobreak >nul
 goto straydel
 :srcgone
@@ -562,7 +601,9 @@ del "%~f0" >nul 2>&1
 def drop_script(stray: str, target: str, log: str, pid: int, ppid: int = 0) -> str:
     """사본이 진짜보다 옛것일 때 — 사본이 끝나기를 기다려 지우고 진짜를 켠다(heal_stray_copy)."""
     return f"""@echo off
-setlocal enableextensions enabledelayedexpansion
+setlocal enableextensions disabledelayedexpansion
+rem ⚠️ 늦은 펼침(!…!)은 끈다 — 켜 두면 경로에 '!' 가 든 폴더(예: 바탕화면!)에서 경로가 깨졌다.
+rem    고리는 goto 로 한 줄씩 도므로 %N% 로도 셈이 맞다.
 set "SRC={stray}"
 set "DST={target}"
 set "LOG={log}"
@@ -575,7 +616,7 @@ set /a N=0
 tasklist /FI "PID eq %PID%" 2>nul | find "%PID%" >nul
 if errorlevel 1 goto waitparent
 set /a N+=1
-if !N! gtr 30 goto gone
+if %N% gtr 30 goto gone
 timeout /t 1 /nobreak >nul
 goto waitproc
 :waitparent
@@ -583,7 +624,7 @@ if "%PPID%"=="0" goto gone
 tasklist /FI "PID eq %PPID%" 2>nul | find "%PPID%" >nul
 if errorlevel 1 goto gone
 set /a N+=1
-if !N! gtr 30 goto gone
+if %N% gtr 30 goto gone
 timeout /t 1 /nobreak >nul
 goto waitparent
 :gone
@@ -592,7 +633,7 @@ set /a N=0
 del "%SRC%" >nul 2>&1
 if not exist "%SRC%" goto launch
 set /a N+=1
-if !N! gtr 10 goto launch
+if %N% gtr 10 goto launch
 timeout /t 1 /nobreak >nul
 goto dropdel
 :launch

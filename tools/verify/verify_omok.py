@@ -1344,7 +1344,7 @@ omok.NICKS.clear()
 
 print("\n[7] 서버 · 지킬 것")
 fn = (_ROOT / "supabase/functions/omok/index.ts").read_text(encoding="utf-8")
-ok("서버 — 구글에 직접 물어 사람을 정한다", "oauth2/v3/userinfo" in fn and 'json({ error: "auth" }, 401)' in fn)
+ok("서버 — 구글에 직접 물어 사람을 정한다(우리 앱 토큰만 — v1.64.3)", "oauth2.googleapis.com/tokeninfo" in fn and "CLIENT_IDS" in fn and 'json({ error: "auth" }, 401)' in fn)
 ok("서버 — 차례 · 빈칸 · 판 크기를 확인", '"turn"' in fn and '"taken_cell"' in fn and "x >= SIZE" in fn)
 ok("서버 — 겹쳐 둔 수는 막는다(updated_at 이 같을 때만 저장)", '.eq("updated_at", r.updated_at)' in fn)
 leak = [str(f) for f in list((_ROOT / "python").rglob("*.py")) + list((_ROOT / "supabase").rglob("*"))

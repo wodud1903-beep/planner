@@ -316,9 +316,21 @@ try:
     ok("이 날짜만 지우기", calls[-1] == ("del", "me", "반복"))
     moved = ev("me", "옮김", datetime(2026, 12, 8), datetime(2026, 12, 9), True)
     mv = w.values_of(dc.make_items([moved], [], {})[0])
+    gc_move = gc.move_event
+    gc.move_event = lambda *a, **k: calls.append(("move", a[1], a[2], a[3])) or {"id": a[2]}
     w._write_event(dict(mv, cal_id="other"))
-    ok("캘린더 옮기기 = 새로 넣고 옛것 지우기", calls[-2][0] == "save" and calls[-2][1] == "other"
+    ok("캘린더 옮기기 = 구글 '옮기기' 한 번(v1.64.3)", calls[-1] == ("move", "me", "옮김", "other"), calls[-2:])
+    w._write_event(dict(mv, cal_id="other", title="옮기며 제목도"))
+    ok("옮기며 고친 칸은 옮긴 쪽에 PATCH", calls[-2][0] == "move" and calls[-1][:3] == ("save", "other", "옮김")
+       and calls[-1][3] == {"summary": "옮기며 제목도"}, calls[-2:])
+
+    def _no_move(*a, **k):
+        raise gc.GoogleError("일정 옮기기 실패 (HTTP 400)")
+    gc.move_event = _no_move
+    w._write_event(dict(mv, cal_id="other"))
+    ok("옮기기를 못 하면 예전처럼 새로 넣고 옛것 지우기", calls[-2][0] == "save" and calls[-2][1] == "other"
        and calls[-1] == ("del", "me", "옮김"))
+    gc.move_event = gc_move
     # v1.57 — 고칠 때는 바뀐 칸만(제목만 고쳤는데 '일정 저장 실패 (HTTP 400)' 이던 것)
     rich = ev("me", "원래 제목", datetime(2026, 12, 9, 14), datetime(2026, 12, 9, 15), False)
     rich.update(color_id="5", location="본사", description="메모", visibility="private", transparent=True,

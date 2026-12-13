@@ -2577,9 +2577,21 @@ class DeskCalendar(QWidget):
         old = v.get("ev") or {}
         notify = bool(v.get("attendees")) and set(v.get("attendees") or []) != set(old.get("attendees") or [])
         if old and old.get("cal_id") and v.get("cal_id") and v["cal_id"] != old["cal_id"]:
-            # 다른 캘린더로 옮기기 — 새로 넣고 옛것을 지운다(반복 일정은 옮기지 못하게 막아 두었다)
-            google_client.save_event(self.auth, v["cal_id"], build_body(v, new=True), notify=notify)
-            google_client.delete_event(self.auth, old["cal_id"], old["id"])
+            # 다른 캘린더로 옮기기 — 구글의 '옮기기' 한 번에(v1.64.3 — 지우기가 실패해 둘 다 남던 것).
+            # 옮긴 뒤 바뀐 칸이 있으면 그것만 고친다. 옮기기를 못 하는 일정이면(남이 만든 일정 등)
+            # 예전처럼 새로 넣고 옛것을 지운다(반복 일정은 옮기지 못하게 막아 두었다).
+            try:
+                moved = google_client.move_event(self.auth, old["cal_id"], old["id"], v["cal_id"], notify=notify)
+            except google_client.GoogleError:
+                google_client.save_event(self.auth, v["cal_id"], build_body(v, new=True), notify=notify)
+                google_client.delete_event(self.auth, old["cal_id"], old["id"])
+                return
+            body = patch_body(v)
+            if set(v.get("attendees") or []) == set(old.get("attendees") or []):
+                body.pop("attendees", None)
+            if body:
+                google_client.save_event(self.auth, v["cal_id"], body,
+                                         event_id=moved.get("id") or old["id"], notify=notify)
             return
         if old:
             body = patch_body(v)                 # 바뀐 칸만(v1.57 — 제목만 고쳤는데 HTTP 400 이던 것)

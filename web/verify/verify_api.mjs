@@ -831,5 +831,37 @@ console.log("\n[폰 알림] v1.41 — 카톡 매크로가 끝나거나 멈추면
   delete process.env.GOOGLE_CLIENT_SECRET;
 }
 
+// ---------------------------------------------------------------- v1.64.3 우리 앱 토큰만
+{
+  const req = createRequire(import.meta.url);
+  const MW = req(join(ROOT, "api", "_members.js"));
+  MW._test.setWho(null);
+  const realFetch = globalThis.fetch;
+  const infos = {
+    "T-pc": { azp: "593737105209-fs5uf4btuvckv697uhnol9j6f36rj1ae.apps.googleusercontent.com", email: "Staff@Example.com", email_verified: "true" },
+    "T-web": { aud: "593737105209-o24o5moa3k2lo3hqivkgl6stpogpqgnf.apps.googleusercontent.com", email: "web@example.com", email_verified: "true" },
+    "T-other": { azp: "407408718192.apps.googleusercontent.com", email: "stranger@example.com", email_verified: "true" },
+    "T-unverified": { azp: "593737105209-fs5uf4btuvckv697uhnol9j6f36rj1ae.apps.googleusercontent.com", email: "x@example.com", email_verified: "false" },
+  };
+  let asked = "";
+  globalThis.fetch = async (url) => {
+    asked = String(url);
+    const t = new URL(url).searchParams.get("access_token");
+    const j = infos[t];
+    return { ok: !!j, json: async () => j || { error: "invalid_token" } };
+  };
+  ok("[aud] 구글 tokeninfo 에 묻는다", (await MW.who("T-pc")) === "staff@example.com" && asked.startsWith("https://oauth2.googleapis.com/tokeninfo"));
+  ok("[aud] 웹 토큰도 받는다", (await MW.who("T-web")) === "web@example.com");
+  ok("[aud] 남의 앱 토큰은 받지 않는다", (await MW.who("T-other")) === "");
+  ok("[aud] 확인 안 된 이메일은 받지 않는다", (await MW.who("T-unverified")) === "");
+  ok("[aud] 틀린 토큰", (await MW.who("T-bad")) === "");
+  globalThis.fetch = realFetch;
+  const pyId = (readFileSync(join(ROOT, "python", "planner", "config.py"), "utf-8").match(/GOOGLE_CLIENT_ID = "([^"]+)"/) || [])[1];
+  const webId = (readFileSync(join(ROOT, "web", "js", "config.js"), "utf-8").match(/"(\d+-[\w]+\.apps\.googleusercontent\.com)"/) || [])[1];
+  const omok = readFileSync(join(ROOT, "supabase", "functions", "omok", "index.ts"), "utf-8");
+  ok("[aud] 클라이언트 ID 가 PC · 웹 설정과 같다", MW.CLIENT_IDS.has(pyId) && MW.CLIENT_IDS.has(webId) && MW.CLIENT_IDS.size === 2);
+  ok("[aud] 게임 서버도 같은 ID 만 받는다", omok.includes(pyId) && omok.includes(webId) && omok.includes("tokeninfo"));
+}
+
 console.log(fails ? `\n${fails}건 실패` : "\n전부 통과");
 process.exit(fails ? 1 : 0);
