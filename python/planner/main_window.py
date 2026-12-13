@@ -217,6 +217,7 @@ class MainWindow(QMainWindow):
     sig_deliver_cal = Signal(str, str, str, str, str, str)
     # 방금 만든 출고 일정 (CalEvent) — 재조회 없이 목록에 얹는다
     sig_deliver_new = Signal(object)
+    sig_follow_done = Signal(object, object, str)   # 팔로업 캘린더 등록 결과 (올린 UID, 못 올린 UID, 까닭) — v1.64.1
     sig_account = Signal(str, str)     # 로그인 계정 이메일 확인됨 (이메일, 실패 이유 "auth"|"net")
     sig_member = Signal(str, object)   # 내 계정 상태(사용 제한 · 관리자 — v1.40) (이메일, {blocked, admin…}|None)
     sig_sheet_done = Signal(int)       # 시트 읽기가 고객ID 까지 다 끝났다(그때의 epoch) — 월 마감
@@ -334,6 +335,7 @@ class MainWindow(QMainWindow):
         self.followup_file = config.data_file("followups.json")
         self.todos: list[TodoItem] = load_list(self.todo_file, TodoItem)
         self.alarms: list[PcAlarm] = load_list(self.alarm_file, PcAlarm)
+        QTimer.singleShot(3000, self._tell_broken)
         self.task_alarms = TaskAlarmStore(self.taskalarm_file)
         self.settings = AppSettings.load(self.cfg_file)
         kb_marks.set_favs(getattr(self.settings, "kb_favs", []))   # 자료검색 즐겨찾기(계정마다)
@@ -399,6 +401,7 @@ class MainWindow(QMainWindow):
         self.sig_toast.connect(self._toast)
         self.sig_deliver_cal.connect(self._on_deliver_cal)
         self.sig_deliver_new.connect(self.add_optimistic_event)
+        self.sig_follow_done.connect(self._on_follow_done)
         self.sig_account.connect(self._on_account_ready)
         # 사용 제한 · 관리자 지정(v1.40) — 켜자마자 이 PC 에 적어 둔 답으로, 계정이 확인되면 서버에 묻고, 30분마다 다시
         self.sig_member.connect(self._on_member)
@@ -913,6 +916,27 @@ class MainWindow(QMainWindow):
         self._apply_hotkeys()
         self._apply_news_button()
         self._last_seen_mtime = self._data_mtime()
+        QTimer.singleShot(1500, self._tell_broken)       # 깨진 할일·알람 파일을 되살렸으면 알린다(v1.64.2)
+
+    def _tell_broken(self):
+        """깨진 할일·알람 파일을 만나 따로 남기고 백업에서 되살렸다 — 조용히 넘기지 않는다(v1.64.2)."""
+        from . import models as _m
+        got, _m.BROKEN[:] = list(_m.BROKEN), []
+        if not got:
+            return
+        names = {"todos.json": "할일", "pcalarms.json": "PC 알람", "taskalarms.json": "구글 할일 알람"}
+        lines = []
+        for name, when in got:
+            what = names.get(name, name)
+            if when:
+                w = f"{when[:4]}-{when[4:6]}-{when[6:8]} {when[9:11]}:{when[11:13]}" if len(when) >= 13 else when
+                lines.append(f"· {what}: 파일이 깨져 {w} 백업으로 되살렸습니다.")
+            else:
+                lines.append(f"· {what}: 파일이 깨졌는데 되살릴 백업이 없어 빈 목록으로 열었습니다.")
+        crashlog.note("깨진 목록 파일: " + ", ".join(n for n, _w in got))
+        QMessageBox.warning(self, config.APP_NAME,
+                            "\n".join(lines) + "\n\n깨진 파일은 계정 폴더에 '….broken-날짜' 로 남겨 두었습니다."
+                            "\n(다른 PC 와 동기화돼 있으면 잠시 뒤 최신 것으로 맞춰집니다)")
 
     def _touch_sync(self):
         """데이터 변경 후 호출 → 잠시 뒤 Drive 로 업로드(디바운스).
@@ -2154,6 +2178,7 @@ class MainWindow(QMainWindow):
         self._save_renewals()
         # ⚠️ 상태 칸(콤보)의 신호 안에서 표를 다시 그리면 그 콤보를 지우게 된다 — 한 박자 뒤에
         QTimer.singleShot(0, self._paint_renewals)
+        QTimer.singleShot(0, self.refresh_dashboard)     # 대시보드 '만기 재계약' 에서도 바로 빠지게(v1.64.1)
 
     def _on_kb_favs(self, favs: list) -> None:
         """자료검색 즐겨찾기를 바꿨다 — 설정에 남기고 다른 PC 로도(동기화 묶음)."""
@@ -4492,6 +4517,10 @@ class MainWindow(QMainWindow):
         self._otp_tick += 1
         if otp.idle_seconds() > otp.IDLE_SEC and self._otp_tick % otp.IDLE_EVERY:
             return                           # 자리 비움 — 20초에 한 번만(시트 읽기 한도를 아낀다)
+        if not otp.fast_now(self._otp) and self._otp_tick % otp.BUSY_EVERY:
+            return                           # 평소엔 8초에 한 번 — 브라우저가 앞에 있거나 방금 번호가 왔으면 4초(v1.64.2)
+        if not otp.take_turn():
+            return                           # 이 PC 의 다른 프로그램(일정관리기 · 업무자료검색)이 맡아 본다
         self._otp_busy = True
         tab = str(getattr(s, "otp_tab", "") or "").strip()
 
@@ -4609,6 +4638,9 @@ class MainWindow(QMainWindow):
                 # 할일은 캘린더 조회(최대 75일치)를 기다리지 않고 준비되는 즉시 반영
                 try:
                     self.sig_tasks_done.emit(google_client.fetch_tasks(self.gauth), "", epoch)
+                except google_client.PartialResult as p:
+                    # 일부 목록만 실패 — 받은 만큼 쓰고, 못 읽은 목록은 예전 것을 남긴다(v1.64.2)
+                    self.sig_tasks_done.emit(("partial", p.data, p.failed), p.message, epoch)
                 except Exception as e:
                     self.sig_tasks_done.emit(None, str(e), epoch)
 
@@ -4786,6 +4818,8 @@ class MainWindow(QMainWindow):
         def worker():
             try:
                 self.sig_tasks_done.emit(google_client.fetch_tasks(self.gauth), "", epoch)
+            except google_client.PartialResult as p:
+                self.sig_tasks_done.emit(("partial", p.data, p.failed), p.message, epoch)
             except Exception as e:
                 self.sig_tasks_done.emit(None, str(e), epoch)
 
@@ -4890,25 +4924,61 @@ class MainWindow(QMainWindow):
         if not self.gauth.is_connected():
             return
         on_cal = followup.calendar_names(self._own_events())
+        tracker = self.followup_tracker
+        before = set(tracker.done)
+        inflight = self.__dict__.setdefault("_follow_inflight", set())
         added = followup.check_followups(
-            self.settings, self._own_events(), list(self.todos), self.followup_tracker,
+            self.settings, self._own_events(), list(self.todos), tracker,
             skip_names=on_cal)
-        if added:
+        # ⚠️ 올릴 것은 '처리함' 에서 도로 뺀다 — 캘린더에 실제로 올라간 뒤에야 굳힌다(v1.64.1).
+        #    예전엔 먼저 '처리함' 으로 저장(모든 PC 에 합쳐짐)하고 올리다 실패하면 조용히 넘어가, 그 고객의
+        #    [출고 1개월] 일정이 영영 생기지 않았다. 아직 올리는 중인 것은 다시 올리지 않는다(겹침 방지).
+        jobs = []
+        for it in added:
+            uid = getattr(it, "src_uid", "")
+            if uid:
+                tracker.done.discard(uid)
+            if uid and uid in inflight:
+                continue
+            jobs.append((uid, it.title, it.run_date))
+            if uid:
+                inflight.add(uid)
+        if tracker.done != before:           # 오래된 건 · 이미 선 고객 등 '올리지 않고 처리함' 만 남는다
+            tracker.save()
+            self._touch_sync()
+        if jobs:
+            rmin = self._reminder_minutes()
+
+            def worker():
+                ok, bad, why = [], [], ""
+                for uid, title, d in jobs:
+                    try:
+                        google_client.insert_event(self.gauth, "primary", title, d,
+                                                   all_day=True, reminder_minutes=rmin)
+                        ok.append(uid)
+                    except Exception as e:
+                        bad.append(uid)
+                        why = why or (str(e).splitlines() or [""])[0][:100]
+                self.sig_follow_done.emit(ok, bad, why)
+            threading.Thread(target=worker, daemon=True).start()
+
+    def _on_follow_done(self, ok: list, bad: list, why: str):
+        """팔로업을 캘린더에 올린 결과 (UI 실) — 올라간 것만 '처리함' 으로 굳힌다."""
+        inflight = self.__dict__.setdefault("_follow_inflight", set())
+        for uid in list(ok) + list(bad):
+            inflight.discard(uid)
+        got = [u for u in ok if u]
+        if got:
+            self.followup_tracker.done.update(got)
             self.followup_tracker.save()
             self._touch_sync()
-            self.sig_toast.emit("팔로업 자동 등록", f"{len(added)}건을 구글 캘린더에 올렸습니다.")
-            items = [(it.title, it.run_date) for it in added]
-            if items:
-                rmin = self._reminder_minutes()
-
-                def worker():
-                    for title, d in items:
-                        try:
-                            google_client.insert_event(self.gauth, "primary", title, d,
-                                                       all_day=True, reminder_minutes=rmin)
-                        except Exception:
-                            pass
-                threading.Thread(target=worker, daemon=True).start()
+        if ok:
+            self.sig_toast.emit("팔로업 자동 등록", f"{len(ok)}건을 구글 캘린더에 올렸습니다.")
+        if bad:
+            # 조용히 넘기지 않는다 — '처리함' 으로 적지 않았으니 다음 새로고침 때 다시 올린다
+            self.sig_toast.emit("팔로업 자동 등록",
+                                f"{len(bad)}건을 구글 캘린더에 올리지 못했습니다 — 다음 새로고침 때 다시 올립니다."
+                                + (f"\n{why}" if why else ""))
 
     def copy_follow_ment(self):
         """[출고 1개월 안내멘트] — 설정의 안내멘트를 클립보드로."""
@@ -5041,6 +5111,13 @@ class MainWindow(QMainWindow):
         if tasks is None:
             self._report_fetch_error(err)
             return
+        if isinstance(tasks, tuple) and tasks and tasks[0] == "partial":
+            # 일부 할일 목록을 못 읽었다(v1.64.2) — 그 목록은 예전 것을 그대로 두고 알린다.
+            # 예전엔 그 목록의 할일이 조용히 사라져 '할일 없음' 으로 보였다.
+            _k, got, failed = tasks
+            bad = set(failed or [])
+            tasks = list(got) + [t for t in self.gtasks if t.list_id in bad]
+            self._report_fetch_error(err)
         if fetch_epoch and fetch_epoch < self._data_epoch:
             # 이 조회는 최근 쓰기보다 먼저 출발했다 — 방금 추가한 할일이 없는
             # 낡은 목록이므로 버린다. (예전엔 그대로 덮어써서 새 할일이 사라졌고,
@@ -5646,41 +5723,122 @@ class MainWindow(QMainWindow):
         # 자리는 알람 창이 열린 알람들을 보고 정한다(늘 화면 안).
         alarm_window.popup(title, ment)
 
+    def _fire_once(self, key: tuple) -> bool:
+        """이 분에 이 알람을 처음 울리나(v1.64.1). 같은 분에 두 번 울리지 않게 — 메모리에만 적는다.
+
+        ⚠️ 예전엔 울릴 때마다 '마지막으로 울린 때' 를 할일·알람 파일에 저장했다. 그러면 파일이 바뀌어
+           이 PC 가 '가장 최신' 이 되고(동기화는 파일째 나중 것이 이긴다), 다른 PC 에서 그 사이(최대 10분)
+           더하거나 고친 알람·할일을 덮어 지웠다. 울림 기록은 같은 분 두 번 막기에만 쓰므로 파일에 둘 까닭이
+           없다. 동기화로 목록을 다시 읽어도(객체가 바뀌어도) 이 기록은 남는다.
+        """
+        fired = self.__dict__.setdefault("_fired_alarm_keys", set())
+        if key in fired:
+            return False
+        fired.add(key)
+        if len(fired) > 300:
+            cut = datetime.now() - timedelta(hours=2)
+            self._fired_alarm_keys = {k for k in fired if k[-1] > cut}
+        return True
+
+    CATCHUP_HOURS = 12      # 이보다 오래 멈춰 있었으면(밤새 절전) 놓친 알람을 띄우지 않는다
+
+    def _catch_up_alarms(self, prev, now_min) -> None:
+        """시계가 멈췄던 사이(prev < 분 < now_min) 울렸어야 할 알람을 '놓친 알람' 으로 한 번에(v1.64.2).
+
+        예전엔 '그 분에 정확히' 시계가 돌 때만 울려, PC 가 절전에 들었거나 화면이 잠깐 멈춰 그 1분을
+        놓치면 그날 알람이 아예 안 울렸고 알려 주지도 않았다.
+        """
+        days = []
+        d = prev.date()
+        while d <= now_min.date():
+            days.append(d)
+            d += timedelta(days=1)
+
+        def gap(at):
+            return prev < at < now_min
+
+        missed = []
+        for todo in self.todos:
+            if todo.done or not todo.alarm or not todo.has_time:
+                continue
+            for d in days:
+                at = datetime.combine(d, todo.run_time).replace(second=0, microsecond=0)
+                if gap(at) and todo.due_alarm(at) and self._fire_once(
+                        ("todo", todo.title, str(todo.run_date), todo.run_time.strftime("%H:%M"), at)):
+                    missed.append((at, "[할일] " + todo.title, todo.ment))
+        for al in self.alarms:
+            for d in days:
+                at = datetime.combine(d, al.run_time).replace(second=0, microsecond=0)
+                if gap(at) and al.due_now(at) and self._fire_once(
+                        ("pc", al.title, al.run_time.strftime("%H:%M"), at)):
+                    missed.append((at, "[알람] " + al.title, al.ment))
+        for tk in self.gtasks:
+            a = self.task_alarms.find(tk.id)
+            if not a:
+                continue
+            for d in days:
+                at = datetime.combine(d, a.run_time).replace(second=0, microsecond=0)
+                if gap(at) and a.due_alarm(at, tk.due, tk.has_due) and self._fire_once(("task", tk.id, at)):
+                    missed.append((at, "[할일] " + tk.title, a.ment))
+        for ev in self.cal_events:
+            if not ev.has_time:
+                continue
+            at = ev.start.replace(second=0, microsecond=0)
+            key = (ev.uid or ev.summary, at)
+            if gap(at) and key not in self._fired_cal_alarms:
+                self._fired_cal_alarms.add(key)
+                missed.append((at, "[구글] " + ev.summary, ""))
+        if not missed:
+            return
+        missed.sort(key=lambda m: m[0])
+        if len(missed) == 1:
+            at, title, ment = missed[0]
+            self.fire_alarm(f"⏰ 놓친 알람 {at:%H:%M} — {title}", ment)
+            return
+        lines = [f"{at:%m-%d %H:%M}  {title}" for at, title, _m in missed[:15]]
+        if len(missed) > 15:
+            lines.append(f"… 외 {len(missed) - 15}건")
+        self.fire_alarm(f"⏰ 놓친 알람 {len(missed)}건", "PC 가 쉬는 동안 울리지 못했습니다.\n\n" + "\n".join(lines))
+
     def check_alarms(self):
         now = datetime.now()
-        # 1) 로컬 할일
+        minute_key = now.replace(second=0, microsecond=0)
+        # 0) 시계가 1분 넘게 멈췄었다(절전 · 화면 멈춤) — 그 사이 놓친 알람을 먼저(v1.64.2)
+        prev = getattr(self, "_alarm_checked_at", None)
+        self._alarm_checked_at = minute_key
+        if prev is not None and timedelta(minutes=1) < minute_key - prev <= timedelta(hours=self.CATCHUP_HOURS):
+            try:
+                self._catch_up_alarms(prev, minute_key)
+            except Exception as e:                       # 놓친 알람 계산이 탈나도 지금 알람은 울려야 한다
+                crashlog.note(f"놓친 알람 계산 실패: {e}")
+        # 1) 로컬 할일 — 울림 기록은 파일에 저장하지 않는다(_fire_once 참고)
         changed = False
         for todo in self.todos:
-            if todo.due_alarm(now):
+            if todo.due_alarm(now) and self._fire_once(
+                    ("todo", todo.title, str(todo.run_date), todo.run_time.strftime("%H:%M"), minute_key)):
                 todo.last_alarm = now
                 self.fire_alarm("[할일] " + todo.title, todo.ment)
                 changed = True
         if changed:
-            save_list(self.todo_file, self.todos)
             self.refresh_todo()
         # 2) PC 알람
         changed = False
         for al in self.alarms:
-            if al.due_now(now):
+            if al.due_now(now) and self._fire_once(
+                    ("pc", al.title, al.run_time.strftime("%H:%M"), minute_key)):
                 al.last_fire = now
                 self.fire_alarm("[알람] " + al.title, al.ment)
                 changed = True
         if changed:
-            save_list(self.alarm_file, self.alarms)
             self.refresh_alarm()
         # 3) 구글 Tasks 알람
-        changed = False
         for tk in self.gtasks:
             a = self.task_alarms.find(tk.id)
-            if a and a.due_alarm(now, tk.due, tk.has_due):
+            if a and a.due_alarm(now, tk.due, tk.has_due) and self._fire_once(("task", tk.id, minute_key)):
                 a.last_alarm = now
                 self.fire_alarm("[할일] " + tk.title, a.ment)
-                changed = True
-        if changed:
-            self.task_alarms.save()
         # 4) 구글 캘린더 시간 일정 (정시) — 분당 1회만.
         #    tick 이 1초라 예전엔 0초·1초에 두 번 울려 팝업을 두 번 닫아야 했다.
-        minute_key = now.replace(second=0, microsecond=0)
         for ev in self.cal_events:
             if (ev.has_time and ev.start.date() == now.date()
                     and ev.start.hour == now.hour and ev.start.minute == now.minute):
@@ -5772,6 +5930,8 @@ class MainWindow(QMainWindow):
             d = sheets.expiry_date(cr)
             if d is None:
                 continue                   # 계약조건에 개월 수가 없으면 계산 불가
+            if renewals.closed(getattr(self, "_renewals", None) or {}, cr, d):
+                continue                   # 재계약 화면에서 '재계약' · '안 함' 으로 정리했다(v1.64.1 — 폰 알림과 같게)
             left = (d - today).days
             # 이미 지난 건도 한 달간은 남겨 둔다 — 놓친 건이 조용히 사라지면 안 된다
             if not (-30 <= left <= ahead):

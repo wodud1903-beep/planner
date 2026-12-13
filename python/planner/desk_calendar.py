@@ -2368,6 +2368,8 @@ class DeskCalendar(QWidget):
                 if want_tasks:
                     try:
                         tasks = google_client.fetch_tasks(self.auth)
+                    except google_client.PartialResult as pr:      # 일부 목록만 못 읽었다 — 받은 만큼은 보여 준다
+                        tasks, err = pr.data, err or pr.message
                     except Exception as e:
                         err = err or f"할일을 받지 못했습니다: {e}"
             except Exception as e:

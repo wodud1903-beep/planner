@@ -1476,6 +1476,32 @@ def read_rates(auth: GoogleAuth, sheet_id: str, tab: str = RATES_TAB):
     return out
 
 
+def _overwrite(auth, sheet_id: str, tab: str, values: list, last_col: str, max_rows: int) -> None:
+    """탭을 새 값으로 바꾼다 — **먼저 쓰고, 남는 칸만 지운다**(v1.64.2).
+
+    예전엔 '먼저 다 지우고 → 새로 쓰기' 라, 지운 뒤 쓰기가 실패하면(인터넷 · 한도) 회사 공용
+    수당율 · 업무자료 탭이 빈 채로 남아 모든 직원이 빈 표를 봤다. 이제 새 값을 먼저 쓰고(실패하면 옛 표가
+    그대로), 그다음 새 표보다 아래 · 오른쪽에 남은 옛 칸만 지운다(실패해도 옛 줄이 몇 개 남을 뿐 표는 있다).
+    시트 읽기는 하지 않는다(읽기 한도를 아낀다).
+    """
+    maxw = ord(last_col) - ord("A") + 1
+    width = min(maxw, max([len(r) for r in values] + [1]))
+    rows = [(list(r) + [""] * width)[:width] for r in values] or [[""] * width]
+    n = len(rows)
+    end = chr(ord("A") + width - 1)
+    url = config.SHEETS_VALUES_URL.format(sheet_id=sheet_id, rng=_rng(tab, f"A1:{end}{n}"))
+    r = _http().put(url, headers=_headers(auth), timeout=30,
+                    params={"valueInputOption": "RAW"}, json={"values": rows})
+    _check(r)
+    q = "'" + tab.replace("'", "''") + "'!"
+    ranges = [f"{q}A{n + 1}:{last_col}{max_rows}"]
+    if width < maxw:
+        ranges.append(f"{q}{chr(ord('A') + width)}1:{last_col}{n}")
+    rc = _http().post(config.SHEETS_BASE_URL.format(sheet_id=sheet_id) + "/values:batchClear",
+                      headers=_headers(auth), timeout=30, json={"ranges": ranges})
+    _check(rc)
+
+
 def write_rates(auth: GoogleAuth, sheet_id: str, rates: dict,
                 tab: str = RATES_TAB) -> None:
     """공유 수당율 표를 덮어쓴다. 탭이 없으면 만든다."""
@@ -1493,24 +1519,13 @@ def write_rates(auth: GoogleAuth, sheet_id: str, rates: dict,
                               "properties": {"title": tab}}}]})
         _check(r)
 
-    # 2) 기존 내용 비우고 새로 쓴다 (차종을 지운 경우까지 반영)
-    rc = _http().post(
-        config.SHEETS_BASE_URL.format(sheet_id=sheet_id)
-        + "/values/" + _rng(tab, "A1:D10000") + ":clear",
-        headers=_headers(auth), timeout=30, json={})
-    _check(rc)
-
+    # 2) 새 값으로 한 번에 바꾼다 — 차종을 지웠으면 남는 줄은 빈칸으로(_overwrite)
     values = [list(_RATE_HEADER)]
     for key in ("hyundai", "kia"):
         for name, rate, truck in (rates.get(key) or []):
             values.append([_BRAND_KO.get(key, key), name, rate,
                            "TRUE" if truck else "FALSE"])
-    url = config.SHEETS_VALUES_URL.format(
-        sheet_id=sheet_id, rng=_rng(tab, f"A1:D{len(values)}"))
-    r = _http().put(url, headers=_headers(auth), timeout=30,
-                     params={"valueInputOption": "RAW"},
-                     json={"values": values})
-    _check(r)
+    _overwrite(auth, sheet_id, tab, values, "D", 10000)
 
 
 def write_tab(auth: GoogleAuth, sheet_id: str, tab: str, values: list, guard: str = "") -> None:
@@ -1539,17 +1554,7 @@ def write_tab(auth: GoogleAuth, sheet_id: str, tab: str, values: list, guard: st
         if a1.strip() and guard not in a1:
             raise GoogleError(f"'{tab}' 탭에 다른 내용이 있어 덮어쓰지 않았습니다(A1: {a1[:30]}).\n"
                               "그 탭 이름을 바꾸거나 지운 뒤 다시 해 주세요.")
-    rc = _http().post(config.SHEETS_BASE_URL.format(sheet_id=sheet_id)
-                      + "/values/" + _rng(tab, "A1:Z5000") + ":clear",
-                      headers=_headers(auth), timeout=30, json={})
-    _check(rc)
-    width = max([len(r) for r in values] + [1])
-    rows = [list(r) + [""] * (width - len(r)) for r in values]
-    end = chr(ord("A") + min(width, 26) - 1)
-    url = config.SHEETS_VALUES_URL.format(sheet_id=sheet_id, rng=_rng(tab, f"A1:{end}{len(rows)}"))
-    r = _http().put(url, headers=_headers(auth), timeout=30,
-                    params={"valueInputOption": "RAW"}, json={"values": rows})
-    _check(r)
+    _overwrite(auth, sheet_id, tab, values, "Z", 5000)
 
 
 # ---------------------------------------------------------------------------
@@ -1662,13 +1667,7 @@ def write_kb(auth: GoogleAuth, sheet_id: str, items: list,
                                  "length": 7 - ncol}}]})
             _check(r)
 
-    # 지운 자료까지 반영되도록 비우고 새로 쓴다
-    rc = _http().post(
-        config.SHEETS_BASE_URL.format(sheet_id=sheet_id)
-        + "/values/" + _rng(tab, "A1:G10000") + ":clear",
-        headers=_headers(auth), timeout=30, json={})
-    _check(rc)
-
+    # 지운 자료까지 반영되도록 — 새 값으로 한 번에 바꾼다(남는 줄은 빈칸, _overwrite)
     values = [list(_KB_HEADER)]
     for it in (items or []):
         title = (it.get("title") or "").strip()
@@ -1680,9 +1679,4 @@ def write_kb(auth: GoogleAuth, sheet_id: str, items: list,
             "\n".join(it.get("checklist") or []),
             _kb_files_cell(title, it.get("files") or []),
         ])
-    url = config.SHEETS_VALUES_URL.format(
-        sheet_id=sheet_id, rng=_rng(tab, f"A1:G{len(values)}"))
-    r = _http().put(url, headers=_headers(auth), timeout=30,
-                     params={"valueInputOption": "RAW"},
-                     json={"values": values})
-    _check(r)
+    _overwrite(auth, sheet_id, tab, values, "G", 10000)

@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
@@ -223,13 +224,56 @@ class TaskAlarm:
 # ---------------------------------------------------------------------------
 # 리스트 저장/로드 유틸
 # ---------------------------------------------------------------------------
+# 깨진 파일을 만나 되살린 기록(v1.64.2) — [(파일 이름, 되살린 백업 시각 | "")]. 화면이 한 번 알리고 비운다.
+BROKEN: list = []
+
+
+def _recover(path: Path):
+    """깨진 목록 파일 — 따로 남겨 두고(…broken-시각), 가장 최근의 멀쩡한 백업으로 되살린다 → 목록 | None.
+
+    예전엔 깨지면 조용히 빈 목록으로 열고, 다음 저장이 빈 것으로 덮어 할일·알람이 통째 사라졌다.
+    """
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    try:
+        path.replace(path.with_name(f"{path.name}.broken-{stamp}"))
+    except OSError:
+        pass
+    restored, when = None, ""
+    bdir = path.parent / "backup"            # backup_dialog.backup_dir() 와 같은 곳(계정 폴더\backup)
+    try:
+        cands = sorted((f for f in bdir.glob("*_" + path.name) if f.is_file()),
+                       key=lambda f: f.name, reverse=True)
+    except OSError:
+        cands = []
+    for f in cands:
+        try:
+            arr = json.loads(f.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if isinstance(arr, list):
+            restored, when, src = arr, f.name[: -len("_" + path.name)], f
+            break
+    if restored is not None:
+        try:
+            config.atomic_write(path, json.dumps(restored, ensure_ascii=False, indent=2))
+            # ⚠️ 시각은 백업 때 것으로 — '지금 고친 것' 으로 보이면 동기화가 다른 PC 의 더 새 것을 옛 백업으로 덮는다
+            t = src.stat().st_mtime
+            os.utime(path, (t, t))
+        except Exception:
+            pass
+    BROKEN.append((path.name, when))
+    return restored
+
+
 def load_list(path: Path, cls):
     if not path.exists():
         return []
     try:
         arr = json.loads(path.read_text(encoding="utf-8"))
     except Exception:
-        return []
+        arr = _recover(path)
+        if arr is None:
+            return []
     if not isinstance(arr, list):
         return []
     out = []

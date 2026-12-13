@@ -194,7 +194,12 @@ dims = [c for c in F.calls if c[0] == "POST" and c[1].endswith(":batchUpdate")
         and "appendDimension" in json.dumps(c[2])]
 ok("열이 6개뿐이면 7개로 늘린다", dims and dims[0][2]["requests"][0]["appendDimension"]["length"] == 1)
 clr = [c for c in F.calls if c[1].endswith(":clear")]
-ok("G 까지 비우고 새로 쓴다", clr and "A1%3AG10000" in clr[0][1], clr[0][1] if clr else "")
+ok("먼저 지우지 않는다(v1.64.1 — 쓰기가 실패해도 탭이 비지 않게)", not clr, clr)
+order = [c[1].rsplit("/", 1)[-1] for c in F.calls if c[0] in ("PUT", "POST") and "values" in c[1]]
+bc = [c for c in F.calls if c[1].endswith("values:batchClear")]
+ok("새 값을 먼저 쓰고, 남는 아랫줄(G 까지)만 지운다",
+   bc and order.index(order[-1]) > 0 and bc[0][2]["ranges"] == ["'업무자료'!A4:G10000"],
+   (order, bc[0][2] if bc else None))
 vals = F.put_values["values"]
 ok("머리글에 첨부 열", len(vals[0]) == 7 and "첨부" in vals[0][6])
 g1 = json.loads(vals[1][6])
