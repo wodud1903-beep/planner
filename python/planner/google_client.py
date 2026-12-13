@@ -67,10 +67,11 @@ class GoogleTask:
 class PartialResult(Exception):
     """일부만 불러온 결과. data 는 가져온 만큼, message 는 사용자 안내."""
 
-    def __init__(self, data, message: str):
+    def __init__(self, data, message: str, failed=None):
         super().__init__(message)
         self.data = data
         self.message = message
+        self.failed = list(failed or [])     # 못 읽은 것(할일 목록 id 등) — 부르는 쪽이 예전 것을 남긴다
 
 
 class GoogleError(Exception):
@@ -361,6 +362,7 @@ def _parse_rfc3339(s: str) -> tuple[Optional[datetime], bool]:
 # 지점 공유 캘린더(v1.32) — [설정] 에서 정한 지점 공용 캘린더. 내 캘린더 목록에 없어도 함께 읽는다.
 _BRANCH = {"id": "", "err": ""}
 BRANCH_TAG = "[지점] "
+MAX_TASK_PAGES = 50           # 한 할일 목록 5천 건까지
 MAX_EVENT_PAGES = 20          # 한 캘린더 5만 건까지(2500 × 20) — 끝없이 돌지 않게
 
 
@@ -480,42 +482,59 @@ def fetch_calendar_events(auth: GoogleAuth, back_days: int = 0,
 
 
 def fetch_tasks(auth: GoogleAuth) -> list[GoogleTask]:
-    """모든 작업목록의 미완료 할일 (목록별 병렬 조회)."""
+    """모든 작업목록의 미완료 할일 (목록별 병렬 조회).
+
+    v1.64.2 — 다음 쪽까지 끝까지 받는다(예전엔 목록마다 100개까지만). 목록 하나라도 못 읽으면
+    PartialResult(받은 만큼, 안내, 못 읽은 목록 id) — 예전엔 조용히 빠져 할일이 통째로 안 보여도 몰랐다.
+    """
     token = auth.valid_token()
     headers = {"Authorization": "Bearer " + token}
-    r = _http().get(config.TASKLISTS_URL, headers=headers, timeout=20,
-                     params={"fields": "items(id,title)"})
-    if r.status_code != 200:
-        raise GoogleError(f"작업목록 조회 실패 (HTTP {r.status_code})")
-    lists = [(l.get("id", ""), l.get("title", "")) for l in r.json().get("items", []) if l.get("id")]
+    lists = []
+    lparams = {"fields": "items(id,title),nextPageToken", "maxResults": 100}
+    for _page in range(10):
+        r = _http().get(config.TASKLISTS_URL, headers=headers, timeout=20, params=lparams)
+        if r.status_code != 200:
+            raise GoogleError(f"작업목록 조회 실패 (HTTP {r.status_code})")
+        j = r.json() or {}
+        lists += [(l.get("id", ""), l.get("title", "")) for l in j.get("items", []) if l.get("id")]
+        if not j.get("nextPageToken"):
+            break
+        lparams["pageToken"] = j["nextPageToken"]
+    failed: list[str] = []
 
     def fetch_one(item):
         list_id, list_name = item
-        try:
-            tr = _http().get(config.TASKS_URL.format(list_id=list_id), headers=headers, params={
-                "showCompleted": "false",
-                "maxResults": 100,
-                "fields": "items(id,title,notes,due)",
-            }, timeout=20)
-        except Exception:
-            return []
-        if tr.status_code != 200:
-            return []
+        params = {"showCompleted": "false", "maxResults": 100,
+                  "fields": "items(id,title,notes,due),nextPageToken"}
         res = []
-        for t in tr.json().get("items", []):
-            title = (t.get("title") or "").strip()
-            if not title:
-                continue
-            due_dt, _ = _parse_rfc3339(t.get("due", ""))
-            res.append(GoogleTask(
-                id=t.get("id", ""),
-                list_id=list_id,
-                title=title,
-                notes=t.get("notes", ""),
-                due=due_dt.date() if due_dt else None,
-                has_due=due_dt is not None,
-                list_name=list_name,
-            ))
+        for _page in range(MAX_TASK_PAGES):
+            try:
+                tr = _http().get(config.TASKS_URL.format(list_id=list_id), headers=headers,
+                                 params=params, timeout=20)
+            except Exception:
+                failed.append(list_id)
+                return res
+            if tr.status_code != 200:
+                failed.append(list_id)
+                return res
+            j = tr.json() or {}
+            for t in j.get("items", []):
+                title = (t.get("title") or "").strip()
+                if not title:
+                    continue
+                due_dt, _ = _parse_rfc3339(t.get("due", ""))
+                res.append(GoogleTask(
+                    id=t.get("id", ""),
+                    list_id=list_id,
+                    title=title,
+                    notes=t.get("notes", ""),
+                    due=due_dt.date() if due_dt else None,
+                    has_due=due_dt is not None,
+                    list_name=list_name,
+                ))
+            if not j.get("nextPageToken"):
+                break
+            params["pageToken"] = j["nextPageToken"]
         return res
 
     out: list[GoogleTask] = []
@@ -523,6 +542,9 @@ def fetch_tasks(auth: GoogleAuth) -> list[GoogleTask]:
         with ThreadPoolExecutor(max_workers=min(8, len(lists))) as ex:
             for res in ex.map(fetch_one, lists):
                 out.extend(res)
+    if failed:
+        raise PartialResult(out, f"할일 목록 {len(failed)}개를 불러오지 못했습니다 — 잠시 후 [새로고침] 을 눌러주세요.",
+                            failed=failed)
     return out
 
 

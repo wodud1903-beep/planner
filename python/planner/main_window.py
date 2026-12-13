@@ -335,6 +335,7 @@ class MainWindow(QMainWindow):
         self.followup_file = config.data_file("followups.json")
         self.todos: list[TodoItem] = load_list(self.todo_file, TodoItem)
         self.alarms: list[PcAlarm] = load_list(self.alarm_file, PcAlarm)
+        QTimer.singleShot(3000, self._tell_broken)
         self.task_alarms = TaskAlarmStore(self.taskalarm_file)
         self.settings = AppSettings.load(self.cfg_file)
         kb_marks.set_favs(getattr(self.settings, "kb_favs", []))   # 자료검색 즐겨찾기(계정마다)
@@ -915,6 +916,27 @@ class MainWindow(QMainWindow):
         self._apply_hotkeys()
         self._apply_news_button()
         self._last_seen_mtime = self._data_mtime()
+        QTimer.singleShot(1500, self._tell_broken)       # 깨진 할일·알람 파일을 되살렸으면 알린다(v1.64.2)
+
+    def _tell_broken(self):
+        """깨진 할일·알람 파일을 만나 따로 남기고 백업에서 되살렸다 — 조용히 넘기지 않는다(v1.64.2)."""
+        from . import models as _m
+        got, _m.BROKEN[:] = list(_m.BROKEN), []
+        if not got:
+            return
+        names = {"todos.json": "할일", "pcalarms.json": "PC 알람", "taskalarms.json": "구글 할일 알람"}
+        lines = []
+        for name, when in got:
+            what = names.get(name, name)
+            if when:
+                w = f"{when[:4]}-{when[4:6]}-{when[6:8]} {when[9:11]}:{when[11:13]}" if len(when) >= 13 else when
+                lines.append(f"· {what}: 파일이 깨져 {w} 백업으로 되살렸습니다.")
+            else:
+                lines.append(f"· {what}: 파일이 깨졌는데 되살릴 백업이 없어 빈 목록으로 열었습니다.")
+        crashlog.note("깨진 목록 파일: " + ", ".join(n for n, _w in got))
+        QMessageBox.warning(self, config.APP_NAME,
+                            "\n".join(lines) + "\n\n깨진 파일은 계정 폴더에 '….broken-날짜' 로 남겨 두었습니다."
+                            "\n(다른 PC 와 동기화돼 있으면 잠시 뒤 최신 것으로 맞춰집니다)")
 
     def _touch_sync(self):
         """데이터 변경 후 호출 → 잠시 뒤 Drive 로 업로드(디바운스).
@@ -4495,6 +4517,10 @@ class MainWindow(QMainWindow):
         self._otp_tick += 1
         if otp.idle_seconds() > otp.IDLE_SEC and self._otp_tick % otp.IDLE_EVERY:
             return                           # 자리 비움 — 20초에 한 번만(시트 읽기 한도를 아낀다)
+        if not otp.fast_now(self._otp) and self._otp_tick % otp.BUSY_EVERY:
+            return                           # 평소엔 8초에 한 번 — 브라우저가 앞에 있거나 방금 번호가 왔으면 4초(v1.64.2)
+        if not otp.take_turn():
+            return                           # 이 PC 의 다른 프로그램(일정관리기 · 업무자료검색)이 맡아 본다
         self._otp_busy = True
         tab = str(getattr(s, "otp_tab", "") or "").strip()
 
@@ -4612,6 +4638,9 @@ class MainWindow(QMainWindow):
                 # 할일은 캘린더 조회(최대 75일치)를 기다리지 않고 준비되는 즉시 반영
                 try:
                     self.sig_tasks_done.emit(google_client.fetch_tasks(self.gauth), "", epoch)
+                except google_client.PartialResult as p:
+                    # 일부 목록만 실패 — 받은 만큼 쓰고, 못 읽은 목록은 예전 것을 남긴다(v1.64.2)
+                    self.sig_tasks_done.emit(("partial", p.data, p.failed), p.message, epoch)
                 except Exception as e:
                     self.sig_tasks_done.emit(None, str(e), epoch)
 
@@ -4789,6 +4818,8 @@ class MainWindow(QMainWindow):
         def worker():
             try:
                 self.sig_tasks_done.emit(google_client.fetch_tasks(self.gauth), "", epoch)
+            except google_client.PartialResult as p:
+                self.sig_tasks_done.emit(("partial", p.data, p.failed), p.message, epoch)
             except Exception as e:
                 self.sig_tasks_done.emit(None, str(e), epoch)
 
@@ -5080,6 +5111,13 @@ class MainWindow(QMainWindow):
         if tasks is None:
             self._report_fetch_error(err)
             return
+        if isinstance(tasks, tuple) and tasks and tasks[0] == "partial":
+            # 일부 할일 목록을 못 읽었다(v1.64.2) — 그 목록은 예전 것을 그대로 두고 알린다.
+            # 예전엔 그 목록의 할일이 조용히 사라져 '할일 없음' 으로 보였다.
+            _k, got, failed = tasks
+            bad = set(failed or [])
+            tasks = list(got) + [t for t in self.gtasks if t.list_id in bad]
+            self._report_fetch_error(err)
         if fetch_epoch and fetch_epoch < self._data_epoch:
             # 이 조회는 최근 쓰기보다 먼저 출발했다 — 방금 추가한 할일이 없는
             # 낡은 목록이므로 버린다. (예전엔 그대로 덮어써서 새 할일이 사라졌고,
@@ -5702,9 +5740,77 @@ class MainWindow(QMainWindow):
             self._fired_alarm_keys = {k for k in fired if k[-1] > cut}
         return True
 
+    CATCHUP_HOURS = 12      # 이보다 오래 멈춰 있었으면(밤새 절전) 놓친 알람을 띄우지 않는다
+
+    def _catch_up_alarms(self, prev, now_min) -> None:
+        """시계가 멈췄던 사이(prev < 분 < now_min) 울렸어야 할 알람을 '놓친 알람' 으로 한 번에(v1.64.2).
+
+        예전엔 '그 분에 정확히' 시계가 돌 때만 울려, PC 가 절전에 들었거나 화면이 잠깐 멈춰 그 1분을
+        놓치면 그날 알람이 아예 안 울렸고 알려 주지도 않았다.
+        """
+        days = []
+        d = prev.date()
+        while d <= now_min.date():
+            days.append(d)
+            d += timedelta(days=1)
+
+        def gap(at):
+            return prev < at < now_min
+
+        missed = []
+        for todo in self.todos:
+            if todo.done or not todo.alarm or not todo.has_time:
+                continue
+            for d in days:
+                at = datetime.combine(d, todo.run_time).replace(second=0, microsecond=0)
+                if gap(at) and todo.due_alarm(at) and self._fire_once(
+                        ("todo", todo.title, str(todo.run_date), todo.run_time.strftime("%H:%M"), at)):
+                    missed.append((at, "[할일] " + todo.title, todo.ment))
+        for al in self.alarms:
+            for d in days:
+                at = datetime.combine(d, al.run_time).replace(second=0, microsecond=0)
+                if gap(at) and al.due_now(at) and self._fire_once(
+                        ("pc", al.title, al.run_time.strftime("%H:%M"), at)):
+                    missed.append((at, "[알람] " + al.title, al.ment))
+        for tk in self.gtasks:
+            a = self.task_alarms.find(tk.id)
+            if not a:
+                continue
+            for d in days:
+                at = datetime.combine(d, a.run_time).replace(second=0, microsecond=0)
+                if gap(at) and a.due_alarm(at, tk.due, tk.has_due) and self._fire_once(("task", tk.id, at)):
+                    missed.append((at, "[할일] " + tk.title, a.ment))
+        for ev in self.cal_events:
+            if not ev.has_time:
+                continue
+            at = ev.start.replace(second=0, microsecond=0)
+            key = (ev.uid or ev.summary, at)
+            if gap(at) and key not in self._fired_cal_alarms:
+                self._fired_cal_alarms.add(key)
+                missed.append((at, "[구글] " + ev.summary, ""))
+        if not missed:
+            return
+        missed.sort(key=lambda m: m[0])
+        if len(missed) == 1:
+            at, title, ment = missed[0]
+            self.fire_alarm(f"⏰ 놓친 알람 {at:%H:%M} — {title}", ment)
+            return
+        lines = [f"{at:%m-%d %H:%M}  {title}" for at, title, _m in missed[:15]]
+        if len(missed) > 15:
+            lines.append(f"… 외 {len(missed) - 15}건")
+        self.fire_alarm(f"⏰ 놓친 알람 {len(missed)}건", "PC 가 쉬는 동안 울리지 못했습니다.\n\n" + "\n".join(lines))
+
     def check_alarms(self):
         now = datetime.now()
         minute_key = now.replace(second=0, microsecond=0)
+        # 0) 시계가 1분 넘게 멈췄었다(절전 · 화면 멈춤) — 그 사이 놓친 알람을 먼저(v1.64.2)
+        prev = getattr(self, "_alarm_checked_at", None)
+        self._alarm_checked_at = minute_key
+        if prev is not None and timedelta(minutes=1) < minute_key - prev <= timedelta(hours=self.CATCHUP_HOURS):
+            try:
+                self._catch_up_alarms(prev, minute_key)
+            except Exception as e:                       # 놓친 알람 계산이 탈나도 지금 알람은 울려야 한다
+                crashlog.note(f"놓친 알람 계산 실패: {e}")
         # 1) 로컬 할일 — 울림 기록은 파일에 저장하지 않는다(_fire_once 참고)
         changed = False
         for todo in self.todos:
