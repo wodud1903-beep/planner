@@ -21,7 +21,14 @@ from PySide6.QtWidgets import (
     QListWidgetItem, QMessageBox, QPushButton, QVBoxLayout,
 )
 
+from html import escape as _html_escape
+
 from . import config, searchcombo, theme
+
+
+def _esc(v) -> str:
+    """시트 글을 화면 글(HTML)에 넣을 때 — 이름에 '<' 가 있어도 깨지지 않게(v1.64.3)."""
+    return _html_escape(str(v if v is not None else ""))
 
 FILE = "customer_docs.json"
 # 이 진행현황일 때만 '서류 미비' 를 브리핑에 알린다.
@@ -92,9 +99,9 @@ class CustomerDocsDialog(QDialog):
         root = QVBoxLayout(self)
 
         self.lbl_head = QLabel(
-            f"<b style='font-size:15px;'>{cr.get('customer')}</b><br>"
+            f"<b style='font-size:15px;'>{_esc(cr.get('customer'))}</b><br>"
             f"<span style='color:{theme.c('subtext')};'>"
-            f"{cr.get('finance')} · {cr.get('model')} · {cr.get('status')}</span>")
+            f"{_esc(cr.get('finance'))} · {_esc(cr.get('model'))} · {_esc(cr.get('status'))}</span>")
         self.lbl_head.setWordWrap(True)
         root.addWidget(self.lbl_head)
 

@@ -43,7 +43,14 @@ const SB_URL = Deno.env.get("SUPABASE_URL")!;
 const KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
 const db = createClient(SB_URL, KEY, { auth: { persistSession: false } });
 const KEEP_DAYS = 7;
-const USERINFO = "https://www.googleapis.com/oauth2/v3/userinfo";
+const TOKENINFO = "https://oauth2.googleapis.com/tokeninfo";
+// 우리 앱(일정관리기 · 업무자료검색 PC · 웹)이 받은 토큰만 믿는다(v1.64.3) — 예전엔 '누구냐' 만 물어, 아무 구글
+// 계정이나 다른 곳에서 받은 토큰으로 방을 만들고 직원들에게 초대(맨 위 창 + 소리)를 마구 보낼 수 있었다.
+// ⚠️ api/_members.js CLIENT_IDS 와 같아야 한다(웹 검사가 대조).
+const CLIENT_IDS = new Set([
+  "593737105209-fs5uf4btuvckv697uhnol9j6f36rj1ae.apps.googleusercontent.com",
+  "593737105209-o24o5moa3k2lo3hqivkgl6stpogpqgnf.apps.googleusercontent.com",
+]);
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -57,10 +64,11 @@ const looksEmail = (e: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e) && e.leng
 async function who(token: string): Promise<string> {
   if (!token) return "";
   try {
-    const r = await fetch(USERINFO, { headers: { Authorization: "Bearer " + token } });
+    const r = await fetch(`${TOKENINFO}?access_token=${encodeURIComponent(token)}`);
     if (!r.ok) return "";
     const j = await r.json();
-    if (j.email_verified === false) return "";
+    if (!CLIENT_IDS.has(String(j.azp || j.aud || ""))) return "";     // 남의 앱에서 받은 토큰
+    if (String(j.email_verified) === "false") return "";
     return String(j.email || "").trim().toLowerCase();
   } catch (_e) {
     return "";

@@ -1277,7 +1277,7 @@ class MainWindow(QMainWindow):
 
         def worker():
             try:
-                path = updater.download(res["asset_url"], progress=prog)
+                path = updater.download(res["asset_url"], progress=prog, sha256=res.get("sha256", ""))
                 self.sig_upd_stage.emit("apply")
                 updater.apply_and_restart(path)
                 self.sig_update.emit("__applied__", "", manual)
@@ -1937,13 +1937,14 @@ class MainWindow(QMainWindow):
         """다음 주(월~일) — 구글 일정 · 할일 · (시트) 출고 예정 · 계약."""
         today = date.today()
         mon, sun = weekly.week_range(today + timedelta(days=7))
-        evs = sorted((ev for ev in self.cal_events if mon <= ev.start.date() <= sun),
+        evs = sorted((ev for ev in self.cal_events
+                      if google_client.ev_overlaps(ev, mon, sun + timedelta(days=1))),
                      key=lambda e: e.start)
         secs = [{
             "icon": "📅", "title": "다음 주 일정", "color": "blue",
-            "items": [{"lead": self._d_label(ev.start.date()), "text": ev.summary,
-                       "sub": ev.time_text() if ev.has_time else "",
-                       "target": ("cal", ev.start.date())} for ev in evs[:20]],
+            "items": [{"lead": self._d_label(max(ev.start.date(), mon)), "text": ev.summary,
+                       "sub": self._span_text(ev) or (ev.time_text() if ev.has_time else ""),
+                       "target": ("cal", max(ev.start.date(), mon))} for ev in evs[:20]],
             "count": len(evs), "more": max(0, len(evs) - 20),
             "empty": "다음 주 일정이 없습니다",
         }]
@@ -4378,8 +4379,17 @@ class MainWindow(QMainWindow):
         if have:
             msg += ("\n\n지금 쓰는 고객관리 시트 대신 새 시트를 씁니다.\n"
                     "(지금 시트는 지워지지 않고 드라이브에 그대로 남습니다)")
+        if getattr(self, "_making_sheet", False):
+            return None                      # 만드는 중에 또 눌렀다 — 시트가 두 개 생기지 않게(v1.64.3)
         if QMessageBox.question(parent, "고객관리 시트 만들기", msg + "\n\n만들까요?") != QMessageBox.Yes:
             return None
+        self._making_sheet = True
+        try:
+            return self._make_customer_sheet_now(parent)
+        finally:
+            self._making_sheet = False
+
+    def _make_customer_sheet_now(self, parent):
         from PySide6.QtWidgets import QProgressDialog
         from . import sheet_maker
         dlg = QProgressDialog("빈 고객관리 틀을 읽는 중…", None, 0, 0, parent)
@@ -5171,12 +5181,17 @@ class MainWindow(QMainWindow):
         bounds = self._range_bounds()
         start, end = bounds if bounds else (today, today + timedelta(days=14))
         for ev in self.cal_events:
-            d = ev.start.date()
-            if not (start <= d < end):
+            # 여러 날 일정은 걸친 날이 하나라도 범위 안이면 보인다(v1.64.3 — 지난주에 시작한 휴가도 이번 주에)
+            if not google_client.ev_overlaps(ev, start, end):
                 continue
+            d = max(ev.start.date(), start)
             r = self.tbl_week.rowCount()
             self.tbl_week.insertRow(r)
-            vals = [f"{ev.start:%m-%d}({config.kdow(ev.start)})", ev.time_text(), "일정", ev.summary]
+            day = f"{ev.start:%m-%d}({config.kdow(ev.start)})"
+            last = google_client.ev_days(ev)[1]
+            if last != ev.start.date():
+                day += f" ~ {last:%m-%d}({config.kdow(last)})"
+            vals = [day, ev.time_text(), "일정", ev.summary]
             for c, val in enumerate(vals):
                 self.tbl_week.setItem(r, c, QTableWidgetItem(val))
             self.week_dates.append(d)
@@ -5952,7 +5967,7 @@ class MainWindow(QMainWindow):
 
         # ---- 오늘 일정 ----
         items = [{"lead": ev.time_text(), "text": ev.summary, "target": ("cal", today)}
-                 for ev in self.cal_events if ev.start.date() == today]
+                 for ev in self.cal_events if google_client.ev_overlaps(ev, today, today + timedelta(days=1))]
         cnt_cal = len(items)
         secs.append({"icon": "📅", "title": "오늘 일정", "color": "blue", "focus": True,
                      "items": items, "empty": "오늘 잡힌 일정이 없습니다"})
@@ -6023,12 +6038,12 @@ class MainWindow(QMainWindow):
         # ⚠️ PC 에 폴더가 없어도 인터넷으로 읽히면 화면은 똑같이 나온다. 그때까지
         #    빨간 줄을 띄우면 멀쩡한 것을 고장 났다고 말하는 셈이라, **정말 읽을
         #    곳이 없을 때만** 띄운다(pick_source 가 그 판단을 이미 한다).
-        from . import customer_files
-        if customer_files.pick_source(self.settings, self.gauth)[0] is None:
+        missing, not_installed = self._files_source_missing()
+        if missing:
             hint = ("폴더 이름을 바꿔 두면 PC 를 바꿔도 따로 지정할 필요가 "
                     "없습니다. 다른 곳에 두셨다면 [설정] → 서류 폴더에서 "
                     "직접 고르셔도 됩니다.")
-            if not drive_path.installed():
+            if not_installed:
                 hint = drive_path.INSTALL_HINT + " " + hint
             secs.append({
                 "icon": "📁", "title": "고객정보 폴더를 찾지 못했습니다", "color": "red",
@@ -6038,7 +6053,7 @@ class MainWindow(QMainWindow):
         # ---- 이번주 요약 (오늘~+7일) ----
         week_end = today + timedelta(days=7)
         wk_cal = sorted([e for e in self.cal_events
-                         if today <= e.start.date() < week_end], key=lambda e: e.start)
+                         if google_client.ev_overlaps(e, today, week_end)], key=lambda e: e.start)
         wk_todo = []
         for it in self.todos:
             if not it.done and it.run_date and today <= it.run_date < week_end:
@@ -6051,9 +6066,9 @@ class MainWindow(QMainWindow):
 
         items = []
         for e in wk_cal[:12]:
-            items.append({"lead": self._d_label(e.start.date()),
-                          "text": e.summary, "sub": e.time_text(), "kind": "일정",
-                          "target": ("cal", e.start.date())})
+            items.append({"lead": self._d_label(max(e.start.date(), today)),
+                          "text": e.summary, "sub": self._span_text(e) or e.time_text(), "kind": "일정",
+                          "target": ("cal", max(e.start.date(), today))})
         for d, tm, title, key in wk_todo[:12]:
             items.append({"lead": self._d_label(d), "text": title,
                           "sub": tm, "kind": "할일", "target": ("todo", key)})
@@ -6065,6 +6080,29 @@ class MainWindow(QMainWindow):
 
         self._brief_today_counts = (cnt_cal, cnt_todo)
         return secs
+
+    @staticmethod
+    def _span_text(ev) -> str:
+        """여러 날 일정이면 '~12-12(금)', 아니면 "" (v1.64.3)."""
+        first, last = google_client.ev_days(ev)
+        return f"~{last:%m-%d}({config.kdow(last)})" if last != first else ""
+
+    def _files_source_missing(self) -> tuple:
+        """(고객정보 폴더를 못 찾았나, 드라이브 데스크톱이 안 깔렸나) — 1분 동안 기억한다(v1.64.3).
+
+        대시보드를 다시 그릴 때마다(할일 체크 · 일정 받기마다) 드라이브 문자를 훑었다. 끊긴 네트워크
+        드라이브가 있는 PC 에서는 그때마다 화면이 잠깐씩 멈출 수 있었다."""
+        from . import customer_files
+        key = ((self.settings.files_dir or "").strip(), bool(getattr(self.settings, "drive_api_on", True)),
+               bool(self.gauth.is_connected()))
+        memo = getattr(self, "_src_memo", None)
+        now = time.monotonic()
+        if memo and memo[0] == key and now - memo[1] < 60:
+            return memo[2]
+        missing = customer_files.pick_source(self.settings, self.gauth)[0] is None
+        got = (missing, (not drive_path.installed()) if missing else False)
+        self._src_memo = (key, now, got)
+        return got
 
     def _d_label(self, d: date) -> str:
         return f"{d:%m-%d}({self._WEEKDAY_KO[d.weekday()]})"

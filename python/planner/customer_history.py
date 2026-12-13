@@ -21,7 +21,14 @@ from PySide6.QtWidgets import (
     QMessageBox, QPushButton, QVBoxLayout,
 )
 
+from html import escape as _html_escape
+
 from . import config, sheets, theme
+
+
+def _esc(v) -> str:
+    """시트 글을 화면 글(HTML)에 넣을 때 — 이름에 '<' 가 있어도 깨지지 않게(v1.64.3)."""
+    return _html_escape(str(v if v is not None else ""))
 
 
 # ---------------------------------------------------------------------------
@@ -104,9 +111,9 @@ class CustomerHistoryDialog(QDialog):
         root = QVBoxLayout(self)
 
         head = QLabel(
-            f"<b style='font-size:15px;'>{cr.get('customer')}</b><br>"
+            f"<b style='font-size:15px;'>{_esc(cr.get('customer'))}</b><br>"
             f"<span style='color:{theme.c('subtext')};'>"
-            f"{cr.get('finance')} · {cr.get('model')} · {cr.get('status')}</span>")
+            f"{_esc(cr.get('finance'))} · {_esc(cr.get('model'))} · {_esc(cr.get('status'))}</span>")
         head.setWordWrap(True)
         root.addWidget(head)
 

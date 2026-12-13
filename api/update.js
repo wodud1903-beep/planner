@@ -65,8 +65,11 @@ module.exports = async (req, res) => {
   if (!asset) { send(res, 404, { error: "no_asset" }); return; }
   const self = `https://${req.headers.host}/api/update?app=${app}&dl=1&tag=${encodeURIComponent(got.rel.tag_name)}`;
   if (q.get("dl") !== "1") {
+    // 지문(v1.64.3) — 깃허브가 자산마다 매긴 sha256. PC 가 받은 뒤 대조한다(다르면 설치하지 않는다).
+    const dg = String(asset.digest || "");
     send(res, 200, { tag: got.rel.tag_name, name: got.rel.name || got.rel.tag_name,
-                     notes: got.rel.body || "", asset_url: self, size: asset.size || 0 });
+                     notes: got.rel.body || "", asset_url: self, size: asset.size || 0,
+                     sha256: dg.startsWith("sha256:") ? dg.slice(7).toLowerCase() : "" });
     return;
   }
   let a;

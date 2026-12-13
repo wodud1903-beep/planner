@@ -53,6 +53,24 @@ class CalEvent:
         return self.start.strftime("%H:%M") if self.has_time else "종일"
 
 
+def ev_days(ev) -> tuple:
+    """일정이 걸친 날 (첫날, 마지막 날)(v1.64.3). 끝을 모르면 시작한 날 하루.
+
+    구글의 끝은 '그 바로 뒤' 다 — 종일 12/10~12/12 는 끝이 12/13 0시, 10:00~11:00 은 11:00.
+    그래서 끝에서 아주 조금 뺀 날이 마지막 날이다(자정에 끝나는 시간 일정도 그 전날까지)."""
+    first = ev.start.date()
+    end = getattr(ev, "end", None)
+    if end is None or end <= ev.start:
+        return first, first
+    return first, max(first, (end - timedelta(microseconds=1)).date())
+
+
+def ev_overlaps(ev, start: date, end: date) -> bool:
+    """[start, end) 안에 하루라도 걸치는가 — 여러 날 일정(휴가 등)이 첫날에만 보이지 않게."""
+    first, last = ev_days(ev)
+    return first < end and last >= start
+
+
 @dataclass
 class GoogleTask:
     id: str
@@ -108,7 +126,8 @@ class _CallbackHandler(http.server.BaseHTTPRequestHandler):
         if code:
             body = "<h2>인증 완료</h2><p>이 창을 닫고 프로그램으로 돌아가세요.</p>"
         else:
-            body = f"<h2>인증 실패</h2><p>{err}</p>"
+            import html as _html
+            body = f"<h2>인증 실패</h2><p>{_html.escape(err)}</p>"   # 받은 글은 그대로 넣지 않는다(v1.64.3)
         self.wfile.write(
             ("<html><body style='font-family:sans-serif;text-align:center;"
              f"padding-top:60px'>{body}</body></html>").encode("utf-8")
@@ -819,6 +838,24 @@ def update_event(auth: GoogleAuth, calendar_id: str, event_id: str, summary: str
                     description=j.get("description", description or "") or "",
                     end=_parse_rfc3339((j.get("end") or {}).get("dateTime")
                                        or (j.get("end") or {}).get("date") or "")[0])
+
+
+def move_event(auth: GoogleAuth, calendar_id: str, event_id: str, destination: str,
+               notify: bool = False) -> dict:
+    """일정을 다른 캘린더로 옮긴다 — 구글의 '옮기기' 한 번(v1.64.3). 옮겨진 일정(API 모양)을 돌려준다.
+
+    예전엔 '새로 넣고 → 옛것 지우기' 두 번이라, 지우기가 실패하면 두 캘린더에 둘 다 남았다."""
+    cid = urllib.parse.quote(calendar_id or "primary")
+    url = config.CALENDAR_EVENTS_URL.format(cal_id=cid) + "/" + urllib.parse.quote(event_id) + "/move"
+    r = _http().post(url, headers=auth._headers(), timeout=20,
+                     params={"destination": destination, "sendUpdates": "all" if notify else "none"})
+    if r.status_code not in (200, 201):
+        why = _google_reason(r)
+        raise GoogleError(f"일정 옮기기 실패 (HTTP {r.status_code})" + (f"\n구글: {why}" if why else ""))
+    try:
+        return r.json() or {}
+    except Exception:
+        return {}
 
 
 def delete_event(auth: GoogleAuth, calendar_id: str, event_id: str) -> None:

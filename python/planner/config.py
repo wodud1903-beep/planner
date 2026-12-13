@@ -12,7 +12,7 @@ from pathlib import Path
 
 APP_NAME = "일정관리기"
 APP_ID = "Planner"
-APP_VERSION = "1.64.2"
+APP_VERSION = "1.64.3"
 
 # 자동 업데이트: 이 저장소의 최신 릴리스를 확인
 UPDATE_REPO = "wodud1903-beep/planner"
@@ -256,12 +256,31 @@ def atomic_write(path, text: str) -> None:
     다음 저장에서 그 빈 상태가 확정돼 할일이 통째로 사라졌다.
     """
     p = Path(path)
-    tmp = p.with_name(p.name + ".tmp")
-    with open(tmp, "w", encoding="utf-8", newline="") as f:
-        f.write(text)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(tmp, p)          # 같은 볼륨이면 원자적으로 교체된다
+    # 임시 파일 이름은 저장마다 다르게(v1.64.3) — 두 스레드가 같은 파일을 동시에 저장해도 서로의
+    # 임시 파일을 옮겨 버리지 않게.
+    import threading
+    tmp = p.with_name(f"{p.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        with open(tmp, "w", encoding="utf-8", newline="") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        # 백신 · 원드라이브가 그 파일을 잠깐 붙잡고 있으면 바꾸기가 PermissionError — 몇 번 다시 해 본다
+        for i in range(6):
+            try:
+                os.replace(tmp, p)      # 같은 볼륨이면 원자적으로 교체된다
+                break
+            except PermissionError:
+                if i == 5:
+                    raise
+                import time as _t
+                _t.sleep(0.05 * (i + 1))
+    finally:
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except OSError:
+            pass
 
 
 def base_dir() -> Path:

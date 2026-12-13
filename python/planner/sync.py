@@ -98,7 +98,7 @@ _TS_FMT = "%Y-%m-%dT%H:%M:%SZ"
 
 
 def _now() -> str:
-    return datetime.datetime.utcnow().strftime(_TS_FMT)
+    return datetime.datetime.now(datetime.timezone.utc).strftime(_TS_FMT)
 
 
 def _to_ts(stamp: str) -> float:
@@ -115,8 +115,8 @@ def file_stamp(name: str) -> str:
     p = config.data_dir() / name
     try:
         if p.exists():
-            return datetime.datetime.utcfromtimestamp(
-                p.stat().st_mtime).strftime(_TS_FMT)
+            return datetime.datetime.fromtimestamp(
+                p.stat().st_mtime, datetime.timezone.utc).strftime(_TS_FMT)
     except Exception:
         pass
     return ""
