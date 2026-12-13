@@ -260,13 +260,9 @@ def write_kb(auth: GoogleAuth, items: list, sheet_id: str = config.KB_SHEET_ID,
                                  "length": 7 - ncol}}]})
             check(r)
 
-    # 지운 자료까지 반영되도록 비우고 새로 쓴다
-    rc = _http().post(
-        config.SHEETS_BASE_URL.format(sheet_id=sheet_id)
-        + "/values/" + _rng(tab, "A1:G10000") + ":clear",
-        headers=_headers(auth), timeout=30, json={})
-    check(rc)
-
+    # 지운 자료까지 반영되도록 — **먼저 새 값을 쓰고, 남는 아래 줄만 지운다**(kb-v1.25.1). 예전엔 '먼저 다
+    # 지우고 → 새로 쓰기' 라, 지운 뒤 쓰기가 실패하면 회사 공통 업무자료 탭이 빈 채로 남아 모든 직원이
+    # 빈 목록을 봤다. 이제 쓰기가 실패하면 옛 목록이 그대로, 지우기가 실패하면 옛 줄이 몇 개 남을 뿐이다.
     values = [list(KB_HEADER)]
     for it in (items or []):
         title = (it.get("title") or "").strip()
@@ -278,9 +274,15 @@ def write_kb(auth: GoogleAuth, items: list, sheet_id: str = config.KB_SHEET_ID,
             "\n".join(it.get("checklist") or []),
             _files_cell(title, it.get("files") or []),
         ])
+    values = [(list(r) + [""] * 7)[:7] for r in values]
     url = config.SHEETS_VALUES_URL.format(
         sheet_id=sheet_id, rng=_rng(tab, f"A1:G{len(values)}"))
     r = _http().put(url, headers=_headers(auth), timeout=30,
                     params={"valueInputOption": "RAW"},
                     json={"values": values})
     check(r)
+    q = "'" + tab.replace("'", "''") + "'!"
+    rc = _http().post(config.SHEETS_BASE_URL.format(sheet_id=sheet_id) + "/values:batchClear",
+                      headers=_headers(auth), timeout=30,
+                      json={"ranges": [f"{q}A{len(values) + 1}:G10000"]})
+    check(rc)

@@ -621,6 +621,19 @@ psrc = (_pl.Path(__file__).resolve().parents[2] / "python" / "planner" / "kb.py"
 grab = lambda t: t[t.index("def fill_me"):t.index("return _ME_RE.sub(rep, s)")]  # noqa: E731
 ok("채우기 규칙이 일정관리기와 글자까지 같다", grab(src) == grab(psrc) and "_ME_RE = re.compile(" in src)
 
+print("[공통 자료 시트 쓰기 — 먼저 쓰고 남는 아랫줄만 지운다(kb-v1.25.1)]")
+g = fresh()
+g.tab = True
+g.kb_rows = [sheets_kb.KB_HEADER[:6]] + [["기타", "", f"옛 자료 {i}", "", "본문", ""] for i in range(5)]
+g.kb_g = [""] * 6
+calls = []
+_post = g.post
+g.post = lambda url, *a, **k: (calls.append(url), _post(url, *a, **k))[1]
+sheets_kb.write_kb(FakeAuth(), [memo("새 자료 1"), memo("새 자료 2")])
+ok("먼저 다 지우지 않는다", not any(u.endswith(":clear") for u in calls), calls)
+ok("새 값 뒤 남는 옛 줄만 지운다", [r[2] for r in g.kb_rows] == ["제목", "새 자료 1", "새 자료 2"],
+   [r[2] for r in g.kb_rows])
+
 print()
 print("실패:", FAIL if FAIL else "없음")
 _sys.exit(1 if FAIL else 0)

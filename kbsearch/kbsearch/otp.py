@@ -47,6 +47,14 @@ GAP_SEC = 120
 # 닿으면 고객 목록 불러오기 등 다른 시트 기능까지 막힌다. 인증번호는 PC 에서 로그인하는 중에 오므로 빠르기는 그대로.
 IDLE_SEC = 120
 IDLE_EVERY = 5
+# 평소엔 반만(kb-v1.25.1) — 4초마다 읽으면 PC 한 대가 시트 읽기 한도(1분 60회)의 1/4 을 써서 고객 목록 불러오기가
+# '한도 초과' 로 늦어졌다. 인증번호를 기다리는 때(브라우저가 앞에 있음 · 방금 인증번호가 왔음)만 4초, 그 밖엔 8초.
+BUSY_EVERY = 2
+FAST_AFTER_SEC = 180     # 인증번호가 온 뒤 이만큼은 빠르게(두 번째 번호가 곧잘 따라온다)
+# 한 PC 에서 일정관리기 · 업무자료검색이 둘 다 켜져 있으면 **한쪽만** 시트를 본다(kb-v1.25.1) — 같은 번호를
+# 두 번 읽어 한도를 두 배로 쓰던 것. 맡은 쪽이 LEAD_SEC 넘게 안 보이면(꺼졌다) 다른 쪽이 넘겨받는다.
+LEAD_SEC = 45
+_BROWSER_CLASSES = ("Chrome_WidgetWin_1", "MozillaWindowClass", "IEFrame", "ApplicationFrameWindow")
 
 _KEY = r"(?:인증|승인|확인|보안|OTP|otp|Otp|코드|code|Code|CODE|비밀번호)"
 _RE_KEY = re.compile(_KEY + r"[^0-9\n]{0,20}?(?<!\d)(\d{4,8})(?!\d)")
@@ -191,6 +199,7 @@ class Watcher:
         self.prev = None
         self.where = ("", "")
         self.seen_at = 0.0                           # 마지막으로 읽은 때(time.time)
+        self.last_hit = 0.0                          # 마지막으로 인증번호가 온 때 — 그 뒤 잠깐은 빠르게
 
     def reset(self) -> None:
         self.prev = None
@@ -207,7 +216,63 @@ class Watcher:
         news = new_rows(self.prev, rows)
         self.prev = [r["key"] for r in rows]
         self.seen_at = now
-        return items_of(news, today or date.today())
+        got = items_of(news, today or date.today())
+        if got:
+            self.last_hit = now
+        return got
+
+
+def foreground_is_browser() -> bool:
+    """지금 맨 앞 창이 웹 브라우저인가(크롬 · 엣지 · 웨일 · 파이어폭스 …). 윈도가 아니면 True(늘 빠르게)."""
+    if sys.platform != "win32":
+        return True
+    try:
+        import ctypes
+        u32 = ctypes.windll.user32
+        h = u32.GetForegroundWindow()
+        if not h:
+            return False
+        buf = ctypes.create_unicode_buffer(256)
+        u32.GetClassNameW(h, buf, 256)
+        return buf.value in _BROWSER_CLASSES
+    except Exception:
+        return True
+
+
+def fast_now(watcher, now: float | None = None, browser=None) -> bool:
+    """지금 4초마다 볼까(True) · 8초마다면 되나(False)."""
+    now = time.time() if now is None else now
+    if now - float(getattr(watcher, "last_hit", 0.0) or 0.0) < FAST_AFTER_SEC:
+        return True
+    return foreground_is_browser() if browser is None else bool(browser)
+
+
+def _lead_file():
+    return _claim_dir() / "poller.json"
+
+
+def take_turn(now: float | None = None, pid: int | None = None) -> bool:
+    """이 프로그램이 이 PC 에서 인증문자 시트를 볼 차례인가 — 다른 프로그램이 맡아 보고 있으면 False."""
+    import json
+    import os
+    now = time.time() if now is None else now
+    pid = os.getpid() if pid is None else pid
+    try:
+        f = _lead_file()
+        try:
+            o = json.loads(f.read_text(encoding="utf-8"))
+        except Exception:
+            o = {}
+        other = int(o.get("pid") or 0)
+        me = __package__ or ""                       # planner · kbsearch — 같은 프로그램을 다시 켰으면 바로 넘겨받는다
+        if other and other != pid and o.get("app") != me and now - float(o.get("at") or 0) < LEAD_SEC:
+            return False
+        tmp = f.with_name(f"poller.{pid}.tmp")
+        tmp.write_text(json.dumps({"pid": pid, "app": me, "at": now}), encoding="utf-8")
+        os.replace(tmp, f)
+    except Exception:
+        pass                                         # 표식을 못 남겨도 번호는 받는다
+    return True
 
 
 # ---------------------------------------------------------------- 같은 PC 에서 한 번만(v1.32)

@@ -662,6 +662,10 @@ class MainWindow(QMainWindow):
         self._otp_tick += 1
         if otp.idle_seconds() > otp.IDLE_SEC and self._otp_tick % otp.IDLE_EVERY:
             return                           # 자리 비움 — 20초에 한 번만(시트 읽기 한도를 아낀다)
+        if not otp.fast_now(self._otp) and self._otp_tick % otp.BUSY_EVERY:
+            return                           # 평소엔 8초에 한 번 — 브라우저가 앞에 있거나 방금 번호가 왔으면 4초(kb-v1.25.1)
+        if not otp.take_turn():
+            return                           # 이 PC 의 다른 프로그램(일정관리기 · 업무자료검색)이 맡아 본다
         self._otp_busy = True
         tab = str(getattr(s, "otp_tab", "") or "").strip()
 

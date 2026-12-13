@@ -142,10 +142,24 @@ class FakeGoogle:
         if method == "POST" and url.endswith(":clear"):
             self.kb_rows, self.kb_g = [], []
             return Resp(200, {})
+        if method == "POST" and url.endswith("values:batchClear"):
+            # 시트처럼 — 그 줄부터 아래를 비운다(write_kb 는 먼저 쓰고 남는 아랫줄만 지운다, kb-v1.25.1)
+            import re
+            for rg in (body or {}).get("ranges") or []:
+                m = re.search(r"!A(\d+):", rg)
+                if m:
+                    k = int(m.group(1)) - 1
+                    self.kb_rows, self.kb_g = list(self.kb_rows)[:k], list(self.kb_g)[:k]
+            self.cleared = (body or {}).get("ranges")
+            return Resp(200, {})
         if method == "PUT":
-            self.put_values = body["values"]
-            self.kb_rows = [r[:6] for r in body["values"]]
-            self.kb_g = [r[6] if len(r) > 6 else "" for r in body["values"]]
+            # 시트처럼 — 쓴 줄만 바뀌고 그 아래 옛 줄은 그대로 남는다
+            vals = body["values"]
+            self.put_values = vals
+            rows6 = [r[:6] for r in vals]
+            g = [r[6] if len(r) > 6 else "" for r in vals]
+            self.kb_rows = rows6 + list(self.kb_rows)[len(rows6):]
+            self.kb_g = g + list(self.kb_g)[len(g):]
             return Resp(200, {})
         return Resp(400, {"error": {"message": "?"}})
 
