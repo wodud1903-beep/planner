@@ -206,8 +206,11 @@ class LocalSource:
             return f"폴더가 아닙니다:\n{self.root}"
         return ""
 
-    def scan(self, limit: int = MAX_FILES, on_batch=None) -> list:
+    def scan(self, limit: int = MAX_FILES, on_batch=None, stop=None, wait=None) -> list:
         """창고 전체를 훑어 Node 목록을 만든다(검색용).
+
+        stop() 이 참이면 곧바로 그만둔다(더 새 훑기가 시작됐다 — v1.68.0). wait() 는 폴더 하나를 읽기 전에
+        불러, 화면이 폴더를 여는 동안 잠깐 비켜 준다(드라이브 디스크를 같이 두드리면 둘 다 느려진다).
 
         os.walk + os.stat 로 하던 것을 os.scandir 로 바꿨다. walk 는 이름만 주므로
         파일마다 os.stat 을 또 불러야 했는데, 그게 파일 수만큼 늘어나는 추가
@@ -223,6 +226,10 @@ class LocalSource:
             return out
         stack = [(self.root, "", 0)]
         while stack:
+            if stop is not None and stop():
+                return out
+            if wait is not None:
+                wait()
             path, shown, depth = stack.pop()
             try:
                 with os.scandir(path) as it:
@@ -361,8 +368,8 @@ class DriveSource:
             return "조회할 드라이브 폴더가 지정되지 않았습니다."
         return ""
 
-    def scan(self, limit: int = MAX_FILES, on_batch=None) -> list:
-        """창고 전체를 훑는다(검색용).
+    def scan(self, limit: int = MAX_FILES, on_batch=None, stop=None, wait=None) -> list:
+        """창고 전체를 훑는다(검색용). stop · wait 는 LocalSource.scan 과 같다(v1.68.0).
 
         ⚠️ on_batch 를 받는 것이 LocalSource.scan 과의 약속이다. 예전엔 이 쪽만
         빠져 있어서, 드라이브 조회 모드에서 검색을 켜면 첫 줄에서 TypeError 가
@@ -385,6 +392,10 @@ class DriveSource:
         level = [(root_id, "")]
         depth = 0
         while level and depth <= MAX_DEPTH and len(out) < limit:
+            if stop is not None and stop():
+                return out
+            if wait is not None:
+                wait()
             with ThreadPoolExecutor(max_workers=self.FANOUT) as pool:
                 answers = list(pool.map(
                     lambda fs: self._list_safe(fs[0]), level))

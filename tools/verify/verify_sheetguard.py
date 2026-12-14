@@ -85,6 +85,8 @@ class FakeSheet:
 
     def write(self, a1, val):
         c0, r0, _c1, _r1 = self._a1(a1)
+        if isinstance(val, str) and val.startswith("'"):   # 시트처럼 — 작은따옴표는 값에 남지 않는다
+            val = val[1:]
         self.put(r0, **{chr(65 + c0): val})
         self.writes.append((r0, c0, val))
 

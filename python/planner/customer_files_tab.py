@@ -17,6 +17,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 
 from pathlib import Path
 
@@ -322,6 +323,12 @@ class CustomerFilesTab(QWidget):
         self._gen = 0
         self._index_gen = 0           # 몇 번째 훑기인가(낡은 결과 버리기)
         self._sig = None              # 지금 폴더의 요약값(바뀜 감지)
+        self._sig_key = None          # 그 요약값이 어느 폴더 것인가(v1.68.0)
+        # 다녀온 폴더의 목록(v1.68.0) — 다시 들어가면 기다리지 않고 바로 보여 주고, 뒤에서 조용히 새로 읽는다.
+        # 한 번 눌러 고른 폴더는 미리 읽어 둔다(두 번 누를 때는 이미 들어 있다).
+        self._cache: dict = {}
+        self._cache_lock = threading.Lock()
+        self._prefetching = False
         self._preview_key = ""
         self._drop_row = None         # 끌어다 놓는 동안 칠해 둔 줄
         # 정렬 기준은 '몇 번째 칸' 이 아니라 '어느 칸 이름' 으로 들고 있는다.
@@ -510,6 +517,8 @@ class CustomerFilesTab(QWidget):
         self.source, why = customer_files.pick_source(self.settings, self.auth)
         self._drop_index()                 # 창고가 바뀌면 검색 목록도 버린다
         self._sig = None
+        self._sig_key = None
+        self._cache_clear()
         if self.source is None:
             self._poll.stop()
             self._listing = False
@@ -560,7 +569,17 @@ class CustomerFilesTab(QWidget):
         # quiet 여부와 상관없이 '읽는 중' 으로 잡아 둔다. 안 그러면 조용한
         # 갱신끼리 겹쳐 돌고, 끝나기 전에 다음 폴링이 또 들어온다.
         self._listing = True
-        if not quiet:
+        hit = self._cache_get(node.key) if not quiet else None
+        if hit is not None:
+            # 다녀온 폴더 — 기다리지 않고 바로 그린다. 아래에서 조용히 새로 읽어 바뀐 것만 다시 그린다.
+            self.rows = customer_files.sort_nodes(hit)
+            self._sig = customer_files.signature(hit)
+            self._sig_key = node.key
+            if not self.ed_search.live_text().strip():
+                self._show_browse()
+            else:
+                self._update_where()
+        elif not quiet:
             self.btn_reload.setEnabled(False)
             self.lbl_count.setText("읽는 중…")
             self._update_where()
@@ -589,9 +608,15 @@ class CustomerFilesTab(QWidget):
                                 "폴더를 읽지 못했습니다:\n" + msg)
             return
         sig = customer_files.signature(nodes)
-        first = self._sig is None
-        changed = (sig != self._sig)
+        key = self.path[-1].key if self.path else None
+        self._cache_put(key, nodes)
+        # ⚠️ '바뀜' 은 **같은 폴더** 를 다시 읽었을 때만 견준다(v1.68.0). 예전엔 앞 폴더의 요약값과 견줘서
+        #    폴더를 옮길 때마다 '바뀌었다' 로 보고 검색 목록을 버린 뒤 고객정보 전체를 처음부터 다시 훑었다 —
+        #    옮길수록 훑기가 쌓여 드라이브 디스크를 붙잡아, 폴더 하나 여는 데도 한참 걸렸다.
+        first = self._sig is None or self._sig_key != key
+        changed = first or (sig != self._sig)
         self._sig = sig
+        self._sig_key = key
         self.rows = customer_files.sort_nodes(nodes)
         if changed and not first and self.index is not None:
             # 폴더 안이 바뀌었다 → 검색 목록도 낡았다. 사무실에서 올린 서류가
@@ -617,6 +642,46 @@ class CustomerFilesTab(QWidget):
             return
         if changed:
             self._show_browse()
+
+    # ---- 다녀온 폴더 기억(v1.68.0) ----
+    CACHE_MAX = 400
+
+    def _cache_get(self, key):
+        with self._cache_lock:
+            got = self._cache.get(key)
+            return list(got) if got is not None else None
+
+    def _cache_put(self, key, nodes) -> None:
+        if key is None or nodes is None:
+            return
+        with self._cache_lock:
+            self._cache.pop(key, None)
+            self._cache[key] = list(nodes)
+            while len(self._cache) > self.CACHE_MAX:
+                self._cache.pop(next(iter(self._cache)))
+
+    def _cache_clear(self) -> None:
+        with self._cache_lock:
+            self._cache.clear()
+
+    def _prefetch(self, node) -> None:
+        """한 번 눌러 고른 폴더를 뒤에서 미리 읽어 둔다 — 두 번 눌러 들어갈 때 기다리지 않게."""
+        if (node is None or not node.is_dir or self.source is None or self._prefetching
+                or self._cache_get(node.key) is not None):
+            return
+        self._prefetching = True
+        src = self.source
+
+        def worker():
+            try:
+                got = src.children(node)
+                if src is self.source:
+                    self._cache_put(node.key, got)
+            except Exception:
+                pass
+            finally:
+                self._prefetching = False
+        threading.Thread(target=worker, daemon=True).start()
 
     def _show_browse(self):
         keep = self._selected_name()
@@ -744,7 +809,16 @@ class CustomerFilesTab(QWidget):
                     if gen == self._index_gen:
                         self._partial = list(got)
                         self.sig_index_progress.emit(gen)
-                self.sig_indexed.emit(src.scan(on_batch=batch), str(gen))
+                def stop():
+                    return gen != self._index_gen        # 더 새 훑기가 시작됐다 — 이 훑기는 그만
+
+                def wait():
+                    # 화면이 폴더를 여는 중이면 잠깐 비켜 준다(최대 3초)
+                    for _ in range(100):
+                        if not self._listing or stop():
+                            return
+                        time.sleep(0.03)
+                self.sig_indexed.emit(src.scan(on_batch=batch, stop=stop, wait=wait), str(gen))
             except Exception as e:
                 self.sig_indexed.emit(None, f"{gen}\x00{e}")
 
@@ -1077,6 +1151,7 @@ class CustomerFilesTab(QWidget):
         if n.is_dir:
             self._preview_key = ""
             self.pv.show_message("폴더입니다. 두 번 누르면 들어갑니다.", title)
+            self._prefetch(n)
             return
         if not n.viewable:
             self._preview_key = ""
@@ -1480,6 +1555,7 @@ class CustomerFilesTab(QWidget):
         """넣거나 뺀 뒤 — 목록과 검색 목록을 다시 읽는다."""
         self._drop_index()           # 검색 목록이 낡았다
         self._sig = None             # 무조건 다시 그리게
+        self._cache_clear()          # 옮기거나 넣은 것이 다른 폴더에도 걸칠 수 있다
         self._list_current(quiet=False)
         if failed:
             QMessageBox.warning(

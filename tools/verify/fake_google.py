@@ -57,6 +57,8 @@ class World:
         self.cal_list = []       # 내 캘린더 목록 [{id, primary?, selected?}]
         self.created = []        # 새로 만든 스프레드시트 id
         self.trashed = []
+        self.folders = {}        # {폴더 이름: id} — 앱이 만든 드라이브 폴더(v1.64.4)
+        self.parents = {}        # {파일 id: 폴더 id} — addParents 로 옮긴 곳(v1.64.4)
         self.gids = {}           # {시트 id: [[gid, 탭 이름], …]}
         self.merges = {}         # {시트 id: {탭: [{startRowIndex, endRowIndex, startColumnIndex, endColumnIndex}]}} (v1.34)
         self.quota_429 = 0       # 이만큼 다음 시트 요청에 429(1분 한도)를 준다(v1.34)
@@ -179,11 +181,26 @@ class World:
                     if f["id"] == m.group(1):
                         f["content"] = data.decode("utf-8") if isinstance(data, (bytes, bytearray)) else str(data)
                         self.writes.append(("appdata", f["name"], f["content"]))
+                        # 드라이브가 남기는 옛 판(revisions, v1.67.0) — 올릴 때마다 하나씩
+                        revs = f.setdefault("revs", [])
+                        revs.append({"id": f"R{len(revs) + 1}", "content": f["content"],
+                                     "modifiedTime": f"2026-12-{10 + min(len(revs), 19):02d}T09:00:00.000Z"})
                         return Resp(200, {"id": f["id"]})
                 return Resp(404, {"error": {"message": "File not found"}})
             self.writes.append(("upload", u, None))
             return Resp(200, {"id": self._id(), "name": "up"})
         if "googleapis.com/drive/v3/files" in u:
+            mr = re.search(r"/files/([^/?]+)/revisions(?:/([^/?]+))?", u)
+            if mr:
+                f = next((x for x in self.appdata.values() if x["id"] == mr.group(1)), None)
+                if f is None:
+                    return Resp(404, {"error": {"message": "File not found"}})
+                revs = f.get("revs") or []
+                if mr.group(2):
+                    r = next((x for x in revs if x["id"] == mr.group(2)), None)
+                    return Resp(200, text=r["content"]) if r else Resp(404, {"error": {"message": "no rev"}})
+                return Resp(200, {"revisions": [{"id": x["id"], "modifiedTime": x["modifiedTime"],
+                                                 "size": str(len(x["content"]))} for x in revs]})
             m = re.search(r"/files/([^/?]+)", u)
             if m:
                 fid = m.group(1)
@@ -194,7 +211,13 @@ class World:
                         return Resp(200, {"id": fid, "name": f["name"]})
                 if fid in self.can_edit and "capabilities" in str(pdict.get("fields", "")):
                     return Resp(200, {"capabilities": {"canEdit": self.can_edit[fid]}})
-                if method in ("PATCH", "DELETE") and any(fid == c[0] for c in self.created):
+                mine = any(fid == c[0] for c in self.created)
+                if mine and method == "PATCH" and pdict.get("addParents"):
+                    self.parents[fid] = pdict["addParents"]          # 폴더로 옮기기(휴지통 아님)
+                    return Resp(200, {"id": fid})
+                if mine and method == "GET" and "parents" in str(pdict.get("fields", "")):
+                    return Resp(200, {"parents": [self.parents.get(fid, "ROOT")]})
+                if method in ("PATCH", "DELETE") and mine:
                     self.trashed.append(fid)
                     return Resp(200, {"id": fid})
                 return Resp(404, {"error": {"message": "File not found"}})
@@ -203,12 +226,22 @@ class World:
                 f = {"id": self._id(), "name": name, "content": ""}
                 if "appDataFolder" in ((json_body or {}).get("parents") or []):
                     self.appdata[name] = f
+                elif (json_body or {}).get("mimeType") == "application/vnd.google-apps.folder":
+                    self.folders[name] = f["id"]
                 return Resp(200, {"id": f["id"]})
             q = pdict.get("q", "")
             if pdict.get("spaces") == "appDataFolder":
                 mm = re.search(r"name='([^']+)'", q)
                 f = self.appdata.get(mm.group(1)) if mm else None
                 return Resp(200, {"files": [{"id": f["id"], "name": f["name"], "modifiedTime": "2026-11-10T00:00:00Z"}] if f else []})
+            mm = re.search(r"name='((?:[^'\\]|\\.)*)'", q)
+            want = re.sub(r"\\(.)", r"\1", mm.group(1)) if mm else None
+            if want is not None and "google-apps.folder" in q:
+                fid = self.folders.get(want)
+                return Resp(200, {"files": [{"id": fid}] if fid else []})
+            if want is not None and "google-apps.spreadsheet" in q:
+                hit = [c[0] for c in self.created if c[1] == want and c[0] not in self.trashed]
+                return Resp(200, {"files": [{"id": hit[0]}] if hit else []})
             return Resp(200, {"files": []})
         if "calendar/v3/users/me/calendarList" in u:
             return Resp(200, {"items": list(self.cal_list)})
@@ -258,7 +291,8 @@ class World:
             for j, v in enumerate(vr):
                 while len(row) <= c0 + j:
                     row.append("")
-                row[c0 + j] = v
+                # 시트(USER_ENTERED)처럼 — 맨 앞 작은따옴표는 '글자 그대로' 표시라 값에 남지 않는다
+                row[c0 + j] = v[1:] if isinstance(v, str) and v.startswith("'") else v
 
     @staticmethod
     def _beyond(rng, ncols):

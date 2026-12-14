@@ -155,8 +155,10 @@ ok("단추는 아이콘만", side.btn_primary.text() == "" and w.btn_settings.te
 ok("접은 것을 설정에 남긴다", w.settings.side_collapsed is True)
 cfg = [p for p in _pl.Path(os.environ["APPDATA"]).rglob("*.json")
        if "sideCollapsed" in p.read_text(encoding="utf-8", errors="replace")]
-ok("설정 파일에 적혔다", any(json.loads(p.read_text(encoding="utf-8")).get("sideCollapsed")
-                         for p in cfg), [str(p) for p in cfg])
+# v1.65.0 — 접기는 PC 전용 칸이라 pc_cfg.json 의 keys 에 적힌다
+ok("설정 파일에 적혔다(이 PC 전용 파일)", any(
+    (json.loads(p.read_text(encoding="utf-8")).get("keys") or {}).get("sideCollapsed")
+    for p in cfg if p.name == "pc_cfg.json"), [str(p) for p in cfg])
 w3 = MainWindow()
 pump()
 ok("다시 켜도 접힌 채", w3.sidebar.is_collapsed() and w3.sidebar.width() == side.W_SHUT)

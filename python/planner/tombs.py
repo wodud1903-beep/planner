@@ -18,19 +18,22 @@
 
 from __future__ import annotations
 
-import datetime
 import json
 
 from . import config
 
 FILE = "deleted.json"
 # 표식을 쓰는 목록 파일 → 항목의 열쇠
-KEYS = {"greetings.json": "name", "kb_mine.json": "title"}
+KEYS = {"greetings.json": "name", "kb_mine.json": "title",
+        # 할일 · PC 알람 · 할일 알람(v1.66.0, itemsync) — 열쇠는 uid · 구글 할일 id
+        "todos.json": "uid", "pcalarms.json": "uid", "taskalarms.json": "id"}
 _TS = "%Y-%m-%dT%H:%M:%SZ"
 
 
 def now() -> str:
-    return datetime.datetime.now(datetime.timezone.utc).strftime(_TS)
+    # 구글 서버 시각으로 맞춘 시각(v1.66.0) — PC 시계가 틀려도 지운 때 · 고친 때가 바르게 견줘진다
+    from . import itemsync
+    return itemsync.now()
 
 
 def _clean(o) -> dict:

@@ -245,8 +245,11 @@ boss = models.AppSettings.load(config.base_dir() / "accounts" / "boss@example.co
 ok("관리자 폴더의 설정은 그대로", (boss.sheet_id, boss.sheet_name) == ("BOSSSHEET", "지점장"), (boss.sheet_id, boss.sheet_name))
 w.sync_now_async()
 pump(2)
+# 지금 든 내용만 본다(v1.68.0) — 가짜 드라이브가 옛 판 기록(revs, v1.67.0)도 들고 있는데, 위에서 관리자가
+# 아직 로그인해 있는 동안 드라이브를 비운(W.appdata = {}) 뒤에 관리자 것이 한 번 쓰인 기록이 남을 수 있다.
+_now = {n: f.get("content", "") for n, f in W.appdata.items()}
 ok("직원 드라이브에 관리자 설정이 올라가지 않는다", bundle_cfg().get("sheetId") == "STAFFSHEET"
-   and "BOSSSHEET" not in json.dumps(W.appdata, ensure_ascii=False))
+   and "BOSSSHEET" not in json.dumps(_now, ensure_ascii=False), bundle_cfg().get("sheetId"))
 w = boot()
 ok("다시 켜면 직원 계정 · 직원 설정", wait(lambda: w._account_verified) and config.current_account() == "staff@example.com"
    and S(w) == WANT, (config.current_account(), S(w)))

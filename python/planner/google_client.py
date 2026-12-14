@@ -1077,11 +1077,40 @@ def drive_find(auth: GoogleAuth, name: str) -> Optional[str]:
     return files[0]["id"] if files else None
 
 
+def _note_clock(r) -> None:
+    """구글 응답의 시각으로 이 PC 시계 차이를 잰다(v1.66.0, itemsync.SKEW)."""
+    try:
+        d = (getattr(r, "headers", None) or {}).get("Date")
+        if d:
+            from . import itemsync
+            itemsync.note_server_date(d)
+    except Exception:
+        pass
+
+
 def drive_read(auth: GoogleAuth, file_id: str) -> str:
     r = _http().get(f"{config.DRIVE_FILES_URL}/{file_id}", headers=auth._headers(),
                      timeout=20, params={"alt": "media"})
     if r.status_code != 200:
         raise _drive_fail("Drive 다운로드 실패", r)
+    _note_clock(r)
+    return r.text
+
+
+def drive_revisions(auth: GoogleAuth, file_id: str) -> list:
+    """앱 전용 공간 파일의 옛 판들(드라이브가 약 30일 · 100개까지 남긴다, v1.67.0) → [{id, modifiedTime}] 옛것부터."""
+    r = _http().get(f"{config.DRIVE_FILES_URL}/{file_id}/revisions", headers=auth._headers(), timeout=20,
+                    params={"fields": "revisions(id,modifiedTime,size)", "pageSize": 200})
+    if r.status_code != 200:
+        raise _drive_fail("Drive 기록 조회 실패", r)
+    return [x for x in (r.json() or {}).get("revisions", []) if x.get("id")]
+
+
+def drive_read_revision(auth: GoogleAuth, file_id: str, rev_id: str) -> str:
+    r = _http().get(f"{config.DRIVE_FILES_URL}/{file_id}/revisions/{rev_id}", headers=auth._headers(),
+                    timeout=30, params={"alt": "media"})
+    if r.status_code != 200:
+        raise _drive_fail("Drive 기록 받기 실패", r)
     return r.text
 
 

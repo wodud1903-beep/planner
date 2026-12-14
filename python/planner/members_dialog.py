@@ -1,4 +1,5 @@
 """회원 목록 창(v1.37 · 지점장) — 일정관리기 · 업무자료검색에 로그인한 계정을 이메일로.
+v1.68.0 지점장: "전체 회원리스트를 보여주고, 현재 로그인한 사람들만 옆에 초록색 O" → '접속' 칸(members.online).
 
 목록은 서버(api/members)에서 받는다 — 지점장인지는 서버가 확인한다. [이메일 목록 복사] 로 한 줄에 하나씩 복사.
 v1.40 지점장: "로그인했던 사용자 중에 계정 리스트를 보고 해당 이메일에 사용 제한" · "내가 관리자로 지정할 이메일도 —
@@ -22,7 +23,9 @@ from PySide6.QtWidgets import (
 
 from . import config, members, theme
 
-COLS = ["이메일", "상태", "일정관리기 마지막", "업무자료검색 마지막", "판", "처음 로그인"]
+COLS = ["이메일", "접속", "상태", "일정관리기 마지막", "업무자료검색 마지막", "판", "처음 로그인"]
+ONLINE_MARK = "O"                     # 지금 켜 있는 사람(v1.68.0 지점장 — "현재 로그인한 사람들만 옆에 초록색 O")
+APP_SHORT = {"planner": "일정관리기", "kb": "업무자료검색"}
 SHEET_URL = "https://docs.google.com/spreadsheets/d/{}/edit"
 
 
@@ -46,6 +49,8 @@ class MembersDialog(QDialog):
         super().__init__(parent)
         self.auth = auth
         self.rows: list = []
+        self.online: dict = {}           # {이메일: {"planner", "kb"}} — 지금 켜 있는 앱(v1.68.0)
+        self.online_err = ""
         self.setWindowTitle("회원 목록 — 로그인한 계정")
         self.resize(860, 520)
         lay = QVBoxLayout(self)
@@ -100,9 +105,17 @@ class MembersDialog(QDialog):
 
         def work():
             try:
-                self._relay.done.emit(members.fetch(auth), "")
+                rows = members.fetch(auth)
             except Exception as e:
                 self._relay.done.emit(None, str(e) or "목록을 받지 못했습니다.")
+                return
+            try:
+                self.online = members.online(auth)      # 접속 중 — 못 받아도 목록은 그대로 보인다
+                self.online_err = ""
+            except Exception as e:
+                self.online = {}
+                self.online_err = str(e) or "접속 정보를 받지 못했습니다."
+            self._relay.done.emit(rows, "")
         threading.Thread(target=work, daemon=True).start()
 
     def _on_done(self, rows, err: str) -> None:
@@ -120,7 +133,8 @@ class MembersDialog(QDialog):
             vers = " · ".join(x for x in (f"일정 {p.get('ver')}" if p.get("ver") else "",
                                           f"자료 {k.get('ver')}" if k.get("ver") else "") if x)
             firsts = sorted(x.get("first", "") for x in (p, k) if x.get("first"))
-            cells = [m.get("email", ""), state_text(m), members.short(p.get("last", "")),
+            on = self.online.get(str(m.get("email", "")).lower()) or set()
+            cells = [m.get("email", ""), ONLINE_MARK if on else "", state_text(m), members.short(p.get("last", "")),
                      members.short(k.get("last", "")), vers, members.short(firsts[0]) if firsts else ""]
             tint = theme.row_tint("red") if m.get("blocked") else (
                 theme.row_tint("blue") if m.get("admin") and not m.get("owner") else "")
@@ -131,6 +145,12 @@ class MembersDialog(QDialog):
                 if tint:
                     it.setBackground(QColor(tint))
                     it.setForeground(QColor(theme.c("row_text")))
+                if c == 1 and on:
+                    it.setForeground(QColor(theme.c("status_ok")))      # 초록 O
+                    f = it.font()
+                    f.setBold(True)
+                    it.setFont(f)
+                    it.setToolTip("지금 켜 있음 — " + " · ".join(APP_SHORT.get(a, a) for a in sorted(on) if a))
                 self.tbl.setItem(r, c, it)
         self.tbl.resizeColumnsToContents()
         self.tbl.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
@@ -138,7 +158,9 @@ class MembersDialog(QDialog):
         nk = sum(1 for m in rows if (m.get("apps") or {}).get("kb"))
         nb = sum(1 for m in rows if m.get("blocked"))
         na = sum(1 for m in rows if m.get("admin") and not m.get("owner"))
-        self.lbl.setText(f"모두 {len(rows)}명 — 일정관리기 {np}명 · 업무자료검색 {nk}명 · 관리자 {na}명 · "
+        no = sum(1 for m in rows if self.online.get(str(m.get("email", "")).lower()))
+        on_txt = f"접속 중 {no}명(초록 O)" if not self.online_err else "접속 정보를 받지 못했습니다"
+        self.lbl.setText(f"모두 {len(rows)}명 — {on_txt} · 일정관리기 {np}명 · 업무자료검색 {nk}명 · 관리자 {na}명 · "
                          f"사용 제한 {nb}명 (최근 로그인 순)")
         if keep:
             for r, m in enumerate(rows):

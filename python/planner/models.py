@@ -52,6 +52,16 @@ def _days_text(weekdays: str) -> str:
     return out or "(요일없음)"
 
 
+def _sync_keys(it) -> dict:
+    """항목 단위 동기화 칸(v1.66.0) — 값이 있을 때만 적는다(옛 판 · 옛 검사와 같은 모양)."""
+    out = {}
+    if getattr(it, "uid", ""):
+        out["uid"] = it.uid
+    if getattr(it, "at", ""):
+        out["at"] = it.at
+    return out
+
+
 # ---------------------------------------------------------------------------
 # 로컬 할일
 # ---------------------------------------------------------------------------
@@ -67,6 +77,9 @@ class TodoItem:
     repeats: bool = False
     weekdays: str = "23456"
     last_alarm: Optional[datetime] = None
+    # 항목 단위 동기화(v1.66.0, itemsync) — 변하지 않는 열쇠 · 고친 때(UTC)
+    uid: str = ""
+    at: str = ""
 
     def days_text(self) -> str:
         if not self.repeats:
@@ -85,6 +98,7 @@ class TodoItem:
             "repeats": self.repeats,
             "weekdays": self.weekdays,
             "lastAlarm": self.last_alarm.strftime("%Y-%m-%d %H:%M:%S") if self.last_alarm else "",
+            **_sync_keys(self),
         }
 
     @classmethod
@@ -100,6 +114,8 @@ class TodoItem:
             repeats=bool(o.get("repeats", False)),
             weekdays=o.get("weekdays", "23456"),
             last_alarm=_parse_dt(o.get("lastAlarm", "")),
+            uid=str(o.get("uid") or ""),
+            at=str(o.get("at") or ""),
         )
 
     def due_alarm(self, now: datetime) -> bool:
@@ -127,6 +143,8 @@ class PcAlarm:
     run_time: time = field(default_factory=lambda: time(9, 0))
     ment: str = ""
     last_fire: Optional[datetime] = None
+    uid: str = ""            # v1.66.0 — itemsync
+    at: str = ""
 
     def days_text(self) -> str:
         return _days_text(self.weekdays)
@@ -139,6 +157,7 @@ class PcAlarm:
             "time": _fmt_time(self.run_time),
             "ment": self.ment,
             "lastFire": self.last_fire.strftime("%Y-%m-%d %H:%M:%S") if self.last_fire else "",
+            **_sync_keys(self),
         }
 
     @classmethod
@@ -150,6 +169,8 @@ class PcAlarm:
             run_time=_parse_time(o.get("time", "09:00")),
             ment=o.get("ment", ""),
             last_fire=_parse_dt(o.get("lastFire", "")),
+            uid=str(o.get("uid") or ""),
+            at=str(o.get("at") or ""),
         )
 
     def next_fire(self, now: datetime) -> Optional[datetime]:
@@ -189,6 +210,7 @@ class TaskAlarm:
     run_time: time = field(default_factory=lambda: time(9, 0))
     ment: str = ""
     last_alarm: Optional[datetime] = None
+    at: str = ""             # v1.66.0 — itemsync(열쇠는 구글 할일 id)
 
     def to_json(self) -> dict:
         return {
@@ -197,6 +219,7 @@ class TaskAlarm:
             "time": _fmt_time(self.run_time),
             "ment": self.ment,
             "lastAlarm": self.last_alarm.strftime("%Y-%m-%d %H:%M:%S") if self.last_alarm else "",
+            **_sync_keys(self),
         }
 
     @classmethod
@@ -207,6 +230,7 @@ class TaskAlarm:
             run_time=_parse_time(o.get("time", "09:00")),
             ment=o.get("ment", ""),
             last_alarm=_parse_dt(o.get("lastAlarm", "")),
+            at=str(o.get("at") or ""),
         )
 
     def due_alarm(self, now: datetime, due: Optional[date], has_due: bool) -> bool:
@@ -276,6 +300,10 @@ def load_list(path: Path, cls):
             return []
     if not isinstance(arr, list):
         return []
+    from . import itemsync
+    item_file = Path(path).name in itemsync.ITEM_FILES
+    if item_file:
+        arr = itemsync.legacy_ids(Path(path).name, arr)     # 옛 항목에 어느 PC 든 같은 열쇠(v1.66.0)
     out = []
     for o in arr:
         if isinstance(o, dict):
@@ -283,11 +311,18 @@ def load_list(path: Path, cls):
                 out.append(cls.from_json(o))
             except Exception:
                 pass
+    if item_file:
+        itemsync.remember(path, out)
     return out
 
 
 def save_list(path: Path, items) -> None:
-    data = [it.to_json() for it in items]
+    from . import itemsync
+    if Path(path).name in itemsync.ITEM_FILES:
+        # 항목 단위(v1.66.0) — 화면에서 고친 것만 적고, 그사이 동기화로 들어온 항목은 지킨다
+        data = itemsync.save_merge(path, items)
+    else:
+        data = [it.to_json() for it in items]
     config.atomic_write(path, json.dumps(data, ensure_ascii=False, indent=2))
 
 
@@ -406,6 +441,8 @@ class AppSettings:
     monthly_last: str = ""
     # 자료검색 즐겨찾기(v1.35) — 자료 제목(내 메모는 'm:' + 제목). 동기화 묶음에 실려 다른 PC 에도
     kb_favs: list = field(default_factory=list)
+    # 공용 파일(plan_cfg.json)에 적혀 있던 PC 전용 칸 값(v1.65.0) — 저장할 때 공용 값을 지키려고
+    _shared_pc: dict = field(default_factory=dict, repr=False, compare=False)
 
     def to_json(self) -> dict:
         return {
@@ -472,6 +509,44 @@ class AppSettings:
             "kbFavs": [str(x) for x in (self.kb_favs or []) if str(x).strip()],
         }
 
+    # ------------------------------------------------------------ PC 전용 칸(v1.65.0)
+    # 이 칸들은 PC 마다 다르게 쓴다(단축키 · 트레이 · 화면 폭 · 메뉴 접기 · 글자 크기 · 인증문자 켜기).
+    # 같은 폴더의 pc_cfg.json(동기화하지 않는다)에 두고, 읽을 때 plan_cfg.json 값 위에 얹는다.
+    #   · 처음 이 판을 켜면(pc_cfg.json 이 없고 plan_cfg.json 은 있으면) 지금 값 중 기본값과 다른 것을
+    #     그대로 옮겨 담는다 — 지금 쓰는 모습이 하나도 바뀌지 않게.
+    #   · 이 PC 에서 따로 정한 적이 없는 칸은 예전처럼 공용 값(plan_cfg.json)을 따른다 — 새 PC 도 그대로 뜬다.
+    #   · 저장할 때 이 PC 에서 바꾼 값은 pc_cfg.json 에만 적고, 공용 파일의 그 칸은 그대로 둔다
+    #     (다른 PC 로 넘어가 그 PC 설정을 바꾸지 않게 · 바꿀 때마다 동기화가 돌지 않게).
+    # 서류 폴더 경로(filesDir)는 넣지 않는다 — 계정 설정(account_settings)이 PC 마다 제 경로로 바꿔 준다.
+    PC_FILE = "pc_cfg.json"
+    PC_KEYS = ("hotOn", "hotCtrl", "hotAlt", "hotShift", "hotKey",
+               "kbHotOn", "kbHotCtrl", "kbHotAlt", "kbHotShift", "kbHotKey",
+               "closeToTray", "calSideW", "sideCollapsed", "custFont", "otpEnabled")
+
+    @classmethod
+    def _pc_path(cls, path: Path) -> Path:
+        return Path(path).with_name(cls.PC_FILE)
+
+    @classmethod
+    def _read_pc(cls, path: Path):
+        """pc_cfg.json → {칸: 값} | None(없음). 깨졌으면 {} (공용 값을 따른다)."""
+        p = cls._pc_path(path)
+        if not p.exists():
+            return None
+        try:
+            o = json.loads(p.read_text(encoding="utf-8"))
+            keys = o.get("keys") if isinstance(o, dict) else None
+            return {k: v for k, v in (keys or {}).items() if k in cls.PC_KEYS}
+        except Exception:
+            return {}
+
+    @classmethod
+    def _write_pc(cls, path: Path, pc: dict) -> None:
+        try:
+            config.atomic_write(cls._pc_path(path), json.dumps({"v": 1, "keys": pc}, ensure_ascii=False, indent=2))
+        except Exception:
+            pass
+
     @classmethod
     def load(cls, path: Path) -> "AppSettings":
         s = cls()
@@ -483,6 +558,16 @@ class AppSettings:
             return s
         if not isinstance(o, dict):
             return s
+        s._shared_pc = {k: o[k] for k in cls.PC_KEYS if k in o}
+        if Path(path).name == "plan_cfg.json":
+            pc = cls._read_pc(path)
+            if pc is None:                       # 이 판을 처음 켰다 — 지금 값을 옮겨 담는다
+                base = cls().to_json()
+                pc = {k: o[k] for k in cls.PC_KEYS if k in o and o[k] != base.get(k)}
+                cls._write_pc(path, pc)
+            if pc:
+                o = dict(o)
+                o.update(pc)
         s.auto_fetch = bool(o.get("autoFetch", False))
         s.follow_on = bool(o.get("followOn", True))
         s.deliver_to_calendar = bool(o.get("deliverToCalendar", True))
@@ -567,9 +652,23 @@ class AppSettings:
         return s
 
     def save(self, path: Path) -> None:
+        j = self.to_json()
+        if Path(path).name == "plan_cfg.json":
+            shared = dict(getattr(self, "_shared_pc", None) or {})
+            pc = self._read_pc(path) or {}
+            before = dict(pc)
+            for k in self.PC_KEYS:
+                v = j.get(k)
+                if k in pc or (k in shared and v != shared[k]):
+                    pc[k] = v                    # 이 PC 의 값 — pc_cfg.json 에만
+                    if k in shared:
+                        j[k] = shared[k]         # 공용 파일은 그대로
+            if pc != before or not self._pc_path(path).exists():
+                self._write_pc(path, pc)
+            self._shared_pc = {k: j[k] for k in self.PC_KEYS if k in j}
         try:
             config.atomic_write(
-                path, json.dumps(self.to_json(), ensure_ascii=False, indent=2))
+                path, json.dumps(j, ensure_ascii=False, indent=2))
         except Exception:
             pass
 
