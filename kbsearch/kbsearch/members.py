@@ -89,6 +89,76 @@ def report_async(auth, account: str, app: str, ver: str) -> bool:
     return True
 
 
+# ---------------------------------------------------------------------------
+# 접속 표시(v1.68.0 · kb-v1.26.0) — 회원 목록에서 '지금 켜 있는' 사람 옆에 초록 O
+# ---------------------------------------------------------------------------
+# 켜 있는 앱이 PING_SEC 마다 '나 여기 있다' 를 알리고(끌 때는 '나간다'), 지점장 회원 목록이 그것을 묻는다.
+# 게임 서버(Supabase 함수 omok — 이미 구글 토큰을 확인한다)의 표 하나에 사람 · 앱마다 한 줄만 고쳐 쓴다.
+# 서버는 10분 안에 알린 사람만 '접속 중' 으로 본다(알림을 한두 번 놓쳐도 깜빡이지 않게).
+ONLINE_URL = "https://tviswxsnhmsgwbujrlbk.supabase.co/functions/v1/omok"
+ONLINE_KEY = "sb_publishable_RYwAEsQlsiGhAgy_rAnOOA_4e6K24un"    # 공개용 열쇠(두 앱 config.OMOK_KEY 와 같다)
+PING_SEC = 240
+
+
+def _bearer(auth) -> str:
+    a = str(dict(auth._headers()).get("Authorization") or "")
+    return a[7:].strip() if a.startswith("Bearer ") else ""
+
+
+def ping(auth, app: str, ver: str = "", bye: bool = False, post=None, timeout: float = 10) -> bool:
+    """'이 계정이 이 앱을 켜 두었다'(bye 면 '껐다') — 실패해도 조용히 False."""
+    if post is None and not ENABLED:
+        return False
+    try:
+        tok = _bearer(auth)
+        if not tok:
+            return False
+        r = (post or requests.post)(ONLINE_URL, json={"action": "seen", "app": app, "ver": ver, "bye": bool(bye)},
+                                    headers={"x-google-token": tok, "apikey": ONLINE_KEY,
+                                             "Content-Type": "application/json"}, timeout=timeout)
+        return getattr(r, "status_code", 0) == 200
+    except Exception:
+        return False
+
+
+def ping_async(auth, app: str, ver: str = "") -> bool:
+    if not ENABLED or auth is None or not auth.is_connected():
+        return False
+    threading.Thread(target=ping, args=(auth, app, ver), daemon=True).start()
+    return True
+
+
+def bye(auth, app: str, wait: float = 3.0) -> None:
+    """앱을 끌 때 — 바로 '접속 중' 에서 빠지게. 끄는 것을 오래 붙잡지 않는다(wait 초까지만)."""
+    if not ENABLED or auth is None or not auth.is_connected():
+        return
+    t = threading.Thread(target=ping, args=(auth, app, "", True), kwargs={"timeout": wait}, daemon=True)
+    t.start()
+    t.join(wait)
+
+
+def online(auth, post=None) -> dict:
+    """지점장 — 지금 접속 중인 사람 {이메일: {"planner", "kb"}}. 못 받으면 MembersError."""
+    try:
+        tok = _bearer(auth)
+        r = (post or requests.post)(ONLINE_URL, json={"action": "online"},
+                                    headers={"x-google-token": tok, "apikey": ONLINE_KEY,
+                                             "Content-Type": "application/json"}, timeout=15)
+    except Exception as e:
+        raise MembersError(f"접속 정보를 받지 못했습니다 ({type(e).__name__}).")
+    if getattr(r, "status_code", 0) != 200:
+        raise MembersError(f"접속 정보를 받지 못했습니다 (HTTP {getattr(r, 'status_code', 0)}).")
+    out: dict = {}
+    try:
+        for x in (r.json() or {}).get("online") or []:
+            e = str(x.get("email") or "").strip().lower()
+            if e:
+                out.setdefault(e, set()).add(str(x.get("app") or ""))
+    except Exception:
+        raise MembersError("접속 정보를 읽지 못했습니다.")
+    return out
+
+
 def fetch(auth, get=None) -> list:
     """관리자 — 회원 목록 [{email, apps: {planner|kb: {first, last, ver, n}}}]. 못 받으면 MembersError."""
     try:

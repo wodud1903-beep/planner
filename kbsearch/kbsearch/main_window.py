@@ -286,6 +286,15 @@ class MainWindow(QMainWindow):
         if self.gauth.is_connected():
             # 회원 목록 — 이 계정이 업무자료검색을 쓴다고 서버에 알린다(하루 한 번 · 조용히)
             members.report_async(self.gauth, self.gauth.email, "kb", config.APP_VERSION)
+            # 접속 표시(kb-v1.26.0) — 지금 켜 있음을 알리고 4분마다 다시(지점장 회원 목록의 초록 O)
+            if getattr(self, "_online_timer", None) is None:
+                self._online_timer = QTimer(self)
+                self._online_timer.setInterval(members.PING_SEC * 1000)
+                self._online_timer.timeout.connect(
+                    lambda: self.gauth.is_connected() and members.ping_async(self.gauth, "kb", config.APP_VERSION))
+            if not self._online_timer.isActive():
+                members.ping_async(self.gauth, "kb", config.APP_VERSION)
+                self._online_timer.start()
             self._omok_account(self.gauth.email)    # 숨은 게임 — 초대가 오면 화면 맨 위에 묻는다
             who = self.gauth.email or "구글 계정"
             role = " (관리자)" if config.is_admin(who) else ""
@@ -295,6 +304,8 @@ class MainWindow(QMainWindow):
             self.btn_logout.setVisible(not self._busy and self._login_cancel is None)
         else:
             self._omok_account("")
+            if getattr(self, "_online_timer", None) is not None:
+                self._online_timer.stop()
             self.lbl_account.setText(f"로그인 안 함  ·  {shared}  ·  내 메모는 이 PC 에만 저장 "
                                      "([동기화] 로 구글 계정과 맞춤)")
             self.btn_logout.hide()
@@ -597,6 +608,10 @@ class MainWindow(QMainWindow):
             self._omok_hub.stop()
         self._omok_close_popups()
         self.tray.hide()
+        # 접속 표시에서 바로 빠진다(kb-v1.26.0) — 3초까지만 기다린다
+        if getattr(self, "_online_timer", None) is not None:
+            self._online_timer.stop()
+            members.bye(self.gauth, "kb")
 
     # ------------------------------------------------------------ 창 크기 기억
     def _restore_geometry(self) -> None:
