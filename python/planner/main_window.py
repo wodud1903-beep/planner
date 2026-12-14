@@ -754,6 +754,15 @@ class MainWindow(QMainWindow):
         self.account_email = email
         # 회원 목록(v1.37) — 이 계정이 일정관리기를 쓴다고 서버에 알린다(하루 한 번 · 조용히). 지점장이면 [회원 목록]
         members.report_async(self.gauth, email, "planner", config.APP_VERSION)
+        # 접속 표시(v1.68.0) — 지금 켜 있음을 알리고 4분마다 다시(지점장 회원 목록의 초록 O)
+        members.ping_async(self.gauth, "planner", config.APP_VERSION)
+        if getattr(self, "_online_timer", None) is None:
+            self._online_timer = QTimer(self)
+            self._online_timer.setInterval(members.PING_SEC * 1000)
+            self._online_timer.timeout.connect(
+                lambda: getattr(self, "_account_verified", False)
+                and members.ping_async(self.gauth, "planner", config.APP_VERSION))
+        self._online_timer.start()
         self.sidebar.btn_members.setVisible(config.is_owner(email))
         self._check_member(email)            # 사용 제한 · 관리자 지정(v1.40)
         self._omok_account(email)            # 숨은 오목 — 초대가 오면 화면 맨 위에 묻는다
@@ -899,7 +908,13 @@ class MainWindow(QMainWindow):
             # 설정 객체를 통째로 새로 읽었으므로 탭에도 새것을 넘긴다.
             # (탭은 창의 설정을 직접 보기도 하지만, 여기서도 확실히 맞춰 둔다)
             self.tab_files.set_settings(self.settings)
-            self._files_loaded = False       # 계정이 바뀌면 폴더도 달라진다
+            # 계정 · 서류 폴더 설정이 바뀌었을 때만 처음부터 다시 읽는다(v1.68.0).
+            # 예전엔 동기화로 다른 PC 의 할일 하나만 받아도 여기서 고객정보 탭을 처음 상태로 돌려,
+            # 다시 열면 맨 위 폴더부터 · 검색 목록까지 처음부터 읽느라 한참 기다렸다.
+            fkey = self._files_key_now()
+            if fkey != getattr(self, "_files_key", None):
+                self._files_key = fkey
+                self._files_loaded = False
         if hasattr(self, "tab_promo"):
             # 계정이 바뀌면 저장본(계정 폴더)·볼 권한도 다르다 — 처음 상태로, 시트도 그 계정 설정대로
             self.tab_promo.set_where(self.settings.promo_sheet, self.settings.promo_tab)
@@ -1555,11 +1570,19 @@ class MainWindow(QMainWindow):
         self.tabs.setCurrentWidget(self.tab_files)   # 여기서 첫 훑기가 돈다
         self.tab_files.search_for(name)
 
+    def _files_key_now(self) -> tuple:
+        """고객정보 탭이 무엇을 읽는가 — 이것이 바뀔 때만 처음부터 다시 읽는다."""
+        s = self.settings
+        return (getattr(self, "account_email", "") or config.current_account(),
+                (s.files_dir or "").strip(), bool(getattr(s, "drive_api_on", True)),
+                (getattr(s, "files_drive_folder", "") or "").strip())
+
     def _on_tab_changed(self, idx: int):
         """'고객정보' 탭은 처음 열 때 한 번 읽는다(그 뒤엔 [새로고침])."""
         if (not self._files_loaded and hasattr(self, "tab_files")
                 and self.tabs.widget(idx) is self.tab_files):
             self._files_loaded = True
+            self._files_key = self._files_key_now()
             self.tab_files.reload()
         if hasattr(self, "tab_promo") and self.tabs.widget(idx) is self.tab_promo:
             self.tab_promo.on_shown()
@@ -6702,3 +6725,8 @@ class MainWindow(QMainWindow):
             self._omok_hub.stop()
         self._omok_close_popups()
         self.tray.hide()
+        # 접속 표시에서 바로 빠진다(v1.68.0) — 3초까지만 기다린다
+        if getattr(self, "_online_timer", None) is not None:
+            self._online_timer.stop()
+        if getattr(self, "_account_verified", False):
+            members.bye(self.gauth, "planner")

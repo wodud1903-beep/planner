@@ -54,7 +54,7 @@ ok("두 창고의 scan 이 같은 인자를 받는다",
    f"{list(sig_local.parameters)} vs {list(sig_drive.parameters)}")
 ok("DriveSource.scan 이 on_batch 를 받는다", "on_batch" in sig_drive.parameters)
 src = open(str(_ROOT / "python" / "planner") + "/customer_files_tab.py", encoding="utf-8").read()
-ok("탭은 여전히 on_batch 로 부른다", "src.scan(on_batch=batch)" in src)
+ok("탭은 여전히 on_batch 로 부른다(+ 그만두기 · 비켜 주기, v1.68.0)", "src.scan(on_batch=batch, stop=stop, wait=wait)" in src)
 
 
 # ---------------------------------------------------------------- [B] 미리보기

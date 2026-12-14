@@ -33,6 +33,9 @@
 //   실시간: 판이 바뀌면 방 채널(omok-room-<방 id>)과 상대 초대함으로 'room' 을 보낸다(Realtime 브로드캐스트).
 //   승리 사진: 비공개 저장소(Storage 'omok' 통 · win.jpg — 공개 저장소에는 넣지 않는다)를 이 함수만 읽어 준다.
 //   방 id(무작위 uuid)와 초대함 이름은 이 함수가 확인한 사람에게만 알려 준다. 표는 RLS 로 막아 이 함수만 읽고 쓴다.
+//   접속 표시(v1.68.0 — 회원 목록의 초록 O): 켜 있는 앱이 몇 분마다 알린다.
+//     seen {app, ver, bye?} → {ok}     app = planner | kb. bye 면 지운다(앱을 끌 때). 표 app_online(이메일 · 앱 하나에 한 줄).
+//     online                → {online:[{email, app, seen_at}]}   지점장만 · ONLINE_MIN 분 안에 알린 것.
 import { createClient } from "npm:@supabase/supabase-js@2";
 import {
   alive, alkCheck, alkInit, BIL_CUE, BIL_TARGET, bilCheck, bilInit, bilJudge, bilSpin, cleanChat, cleanNick, doubleThree,
@@ -43,6 +46,9 @@ const SB_URL = Deno.env.get("SUPABASE_URL")!;
 const KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
 const db = createClient(SB_URL, KEY, { auth: { persistSession: false } });
 const KEEP_DAYS = 7;
+const OWNER = "wodud1903@gmail.com";               // 지점장 — api/_members.js OWNER 와 같다
+const ONLINE_APPS = new Set(["planner", "kb"]);
+const ONLINE_MIN = 10;                             // 앱은 4분마다 알린다 — 두 번 놓쳐도 '접속 중' 으로 남게
 const TOKENINFO = "https://oauth2.googleapis.com/tokeninfo";
 // 우리 앱(일정관리기 · 업무자료검색 PC · 웹)이 받은 토큰만 믿는다(v1.64.3) — 예전엔 '누구냐' 만 물어, 아무 구글
 // 계정이나 다른 곳에서 받은 토큰으로 방을 만들고 직원들에게 초대(맨 위 창 + 소리)를 마구 보낼 수 있었다.
@@ -258,6 +264,23 @@ Deno.serve(async (req) => {
     }
     await broadcast(msgs);
     return json({ nick: nk });
+  }
+  if (act === "seen") {
+    const app = String(b.app || "");
+    if (!ONLINE_APPS.has(app)) return json({ error: "app" }, 400);
+    if (b.bye) {
+      await db.from("app_online").delete().eq("email", me).eq("app", app);
+    } else {
+      await db.from("app_online").upsert({ email: me, app, ver: String(b.ver || "").slice(0, 20),
+        seen_at: new Date().toISOString() }, { onConflict: "email,app" });
+    }
+    return json({ ok: true });
+  }
+  if (act === "online") {
+    if (me !== OWNER) return json({ error: "owner" }, 403);
+    const since = new Date(Date.now() - ONLINE_MIN * 60e3).toISOString();
+    const { data } = await db.from("app_online").select("email,app,seen_at").gte("seen_at", since).limit(500);
+    return json({ online: data || [] });
   }
   if (act === "list") return json({ rooms: await myRooms(me) });
   if (act === "trophy") {

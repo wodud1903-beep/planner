@@ -231,6 +231,10 @@ def check_followups(settings, cal_events, todos: list[TodoItem],
             ment=ment + "\n\n" + f"(출고일: {ev.start.strftime('%Y-%m-%d')} / 원 일정: {ev.summary})",
         )
         it.src_uid = ev.uid           # 원 일정 UID — 캘린더에 올린 뒤에야 '처리함' 으로 굳힌다(main_window, v1.64.1)
+        # 열쇠는 원 일정으로 정한다(v1.68.0) — 두 PC 가 동기화 전에 같은 팔로업을 만들어도 열쇠가 같아
+        # 항목 단위 동기화(v1.66)가 한 건으로 합친다(예전엔 파일째 최신 쪽만 남아서 겹치지 않았다).
+        import hashlib
+        it.uid = "F" + hashlib.sha1(str(ev.uid).encode("utf-8")).hexdigest()[:15]
         todos.append(it)
         tracker.done.add(ev.uid)
         taken.add(name)

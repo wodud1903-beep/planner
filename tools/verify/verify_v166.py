@@ -238,6 +238,30 @@ ok("어느 쪽 항목도 사라지지 않는다", {"A", "B", "새 판에서 만�
 ok("옛 판 PC 파일이 더 새로우면 그 고친 내용", next(d for d in m if d["title"] == "A")["ment"] == "옛 판 PC 에서 고침")
 ok("같은 옛 항목은 한 건으로", names.count("A") == 1 and names.count("B") == 1)
 
+# 옛 판 PC 가 올린 파일(열쇠 없음)에 이미 지운 옛 항목이 남아 있어도 지운 표식으로 뺀다(v1.68.0)
+dead_uid = itemsync.legacy_ids("todos.json", [legacy("지운 옛 할일")])[0]["uid"]
+tb = json.dumps({"todos.json": {dead_uid: "2099-01-01T00:00:00Z"}})
+got = sync._drop_dead({"todos.json": json.dumps([legacy("지운 옛 할일"), legacy("남는 옛 할일")], ensure_ascii=False),
+                       tombs.FILE: tb})
+ok("옛 판 PC 파일 속 지운 옛 항목도 빠진다", "todos.json" in got
+   and [d["title"] for d in json.loads(got["todos.json"])] == ["남는 옛 할일"], got)
+
+# 두 PC 가 동기화 전에 같은 팔로업을 만들어도 한 건(v1.68.0 — 열쇠를 원 일정으로)
+from planner import followup  # noqa: E402
+from planner.google_client import CalEvent  # noqa: E402
+from planner.models import AppSettings  # noqa: E402
+from datetime import datetime as _dt, timedelta as _td  # noqa: E402
+_ev = CalEvent(start=_dt.combine(date.today() - _td(days=25), dtime(10, 0)), has_time=True,
+               summary="홍길동 출고", uid="EV-123")
+_made = []
+for _pc in range(2):
+    _todos = []
+    followup.check_followups(AppSettings(), [_ev], _todos,
+                             followup.FollowupTracker(_pl.Path(tempfile.mkdtemp()) / "f.json"))
+    _made.append([t.to_json() for t in _todos])
+ok("두 PC 의 팔로업이 같은 열쇠", _made[0] and _made[0][0]["uid"] == _made[1][0]["uid"], _made)
+ok("합치면 한 건", len(itemsync.merge("todos.json", _made[0], _made[1])) == 1)
+
 # ---------------------------------------------------------------- [7]
 print("[7] 두 PC 가 거의 같이 올려도")
 pc(PC_A)

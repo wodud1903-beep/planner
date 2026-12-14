@@ -119,8 +119,11 @@ CACHE_DAYS = 60
 
 
 def _seen(d: Path) -> None:
+    """'지금 쓴 것' 으로 — 하루에 한 번만 적는다(목록을 그릴 때마다 불려서, 매번 디스크에 쓰지 않게)."""
     try:
-        os.utime(d, None)
+        import time as _t
+        if _t.time() - d.stat().st_mtime > 86400:
+            os.utime(d, None)
     except OSError:
         pass
 

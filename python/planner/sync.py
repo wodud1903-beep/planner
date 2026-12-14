@@ -318,6 +318,11 @@ def merge_text(name: str, new_txt: str, old_txt: str, new_time: str = "", old_ti
         return new_txt
 
 
+def itemsync_files() -> dict:
+    from . import itemsync
+    return itemsync.ITEM_FILES
+
+
 def _drop_dead(files: dict) -> dict:
     """지운 표식(deleted.json)보다 나중에 고치지 않은 항목을 목록 파일에서 뺀다.
     files = {파일 이름: 글} — 바뀐 파일만 새 글로 돌려준다."""
@@ -334,6 +339,10 @@ def _drop_dead(files: dict) -> dict:
             items = json.loads(txt)
         except Exception:
             continue
+        if n in itemsync_files():
+            # 옛 판 PC 가 올린 할일엔 열쇠(uid)가 없다 — 어느 PC 든 같은 열쇠를 붙여 지운 표식과 견준다(v1.68.0)
+            from . import itemsync
+            items = itemsync.legacy_ids(n, items)
         kept = tombs.keep(n, items, t)
         if isinstance(items, list) and len(kept) != len(items):
             out[n] = json.dumps(kept, ensure_ascii=False, indent=2)
@@ -471,7 +480,10 @@ def _write_checked(auth, b, out: dict) -> dict:
     드라이브엔 '그사이 바뀌었으면 쓰지 마' 가 없다. 두 PC 가 거의 같이 올리면 늦게 쓴 쪽만 남아,
     먼저 쓴 PC 의 변경이 사라질 수 있었다. 올린 뒤 읽은 묶음의 표(writer)가 내 것이 아니면
     그 묶음과 다시 합쳐 올린다(몇 번까지). 반환: 마지막으로 올린 묶음."""
+    acct = config.current_account()
     for i in range(WRITE_TRIES):
+        if config.current_account() != acct:
+            return out              # 그사이 계정을 바꿨다 — 새 계정 폴더 · 드라이브에 옛 계정 것을 쓰지 않는다
         out["writer"] = uuid.uuid4().hex
         google_client.drive_write(auth, SYNC_FILE, json.dumps(out, ensure_ascii=False))
         try:
@@ -480,7 +492,7 @@ def _write_checked(auth, b, out: dict) -> dict:
             return out
         if not back or back.get("writer") == out["writer"]:
             return out
-        if i + 1 < WRITE_TRIES:
+        if i + 1 < WRITE_TRIES and config.current_account() == acct:
             # 다른 PC 가 그사이 올렸다 — 그 묶음을 받아 이 PC 에도 반영하고, 다시 합쳐 올린다
             apply_remote(back)
             out = merged_bundle(back)

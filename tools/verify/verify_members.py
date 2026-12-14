@@ -120,11 +120,25 @@ ok("시각은 한국 시각으로 짧게", members.short("2026-11-27T01:00:00.00
 
 print("[3] 회원 목록 창 — 이메일 · 앱마다 마지막 로그인 · 판 · [이메일 목록 복사]")
 members.fetch = lambda auth, get=None: rows
+members.online = lambda auth, post=None: {"lee@example.com": {"kb"}}     # v1.68.0 — 지금 켜 있는 사람
 d = MembersDialog(Auth())
 d.show()
 ok("다 받으면 표로", (pump(0.5) or True) and d.tbl.rowCount() == 2 and d.tbl.item(0, 0).text() == "kim@example.com"
-   and d.tbl.item(0, 2).text() == "11/27 10:00" and d.tbl.item(1, 2).text() == "" and "자료 1.10.0" in d.tbl.item(0, 4).text())
-ok("모두 · 앱마다 몇 명", d.lbl.text().startswith("모두 2명 — 일정관리기 1명 · 업무자료검색 2명"), d.lbl.text())
+   and d.tbl.item(0, 3).text() == "11/27 10:00" and d.tbl.item(1, 3).text() == "" and "자료 1.10.0" in d.tbl.item(0, 5).text())
+ok("모두 · 접속 중 · 앱마다 몇 명", d.lbl.text().startswith("모두 2명 — 접속 중 1명(초록 O) · 일정관리기 1명 · 업무자료검색 2명"),
+   d.lbl.text())
+print("[3-2] 접속 중인 사람만 옆에 초록 O(v1.68.0)")
+from planner import members_dialog as _md  # noqa: E402
+ok("'접속' 칸이 이메일 바로 옆", _md.COLS[1] == "접속")
+ok("켜 있는 사람만 O", d.tbl.item(0, 1).text() == "" and d.tbl.item(1, 1).text() == "O")
+ok("O 는 초록(테마의 '정상' 색) · 굵게", d.tbl.item(1, 1).foreground().color().name().lower() == theme.c("status_ok").lower()
+   and d.tbl.item(1, 1).font().bold())
+ok("어느 앱인지 풍선 도움말", "업무자료검색" in d.tbl.item(1, 1).toolTip())
+members.online = lambda auth, post=None: (_ for _ in ()).throw(members.MembersError("x"))
+d.btn_reload.click()
+ok("접속 정보를 못 받아도 전체 목록은 그대로", (pump(0.5) or True) and d.tbl.rowCount() == 2
+   and "접속 정보를 받지 못했습니다" in d.lbl.text() and d.tbl.item(1, 1).text() == "")
+members.online = lambda auth, post=None: {}
 d.btn_copy.click()
 ok("이메일 목록 복사(한 줄에 하나)", QGuiApplication.clipboard().text() == "kim@example.com\nlee@example.com")
 members.fetch = lambda auth, get=None: (_ for _ in ()).throw(members.MembersError("관리자 계정만 볼 수 있습니다."))
@@ -219,7 +233,7 @@ QMessageBox.question = staticmethod(lambda *a, **k: QMessageBox.Yes)
 d2 = MembersDialog(Auth())
 d2.show()
 pump(0.5)
-ok("상태 칸 — 지점장 · 관리자 · 사용 제한", [d2.tbl.item(i, 1).text() for i in range(4)] == ["지점장", "", "관리자", "사용 제한"])
+ok("상태 칸 — 지점장 · 관리자 · 사용 제한", [d2.tbl.item(i, 2).text() for i in range(4)] == ["지점장", "", "관리자", "사용 제한"])
 ok("위 줄에 몇 명씩", "관리자 1명 · 사용 제한 1명" in d2.lbl.text(), d2.lbl.text())
 ok("줄을 고르기 전엔 단추가 꺼져 있다", not any(b.isEnabled() for b in (d2.btn_block, d2.btn_unblock, d2.btn_admin, d2.btn_unadmin)))
 d2.tbl.selectRow(0)
