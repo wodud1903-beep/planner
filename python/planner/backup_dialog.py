@@ -6,6 +6,16 @@
 
 백업 파일 이름은 `20260820_134501_todos.json` 처럼 **시각 + 원래 이름** 이다.
 그래서 시각별로 묶으면 그대로 '복원 시점' 이 된다.
+
+v1.67.0 — 복원을 고쳤다.
+  · **고른 것만 되살리기**: 시점을 고르면 지금과 다른 항목(지운 할일 · 바뀐 알람 · 인사말 · 내 메모 등)만
+    보여 주고, 체크한 것만 되살린다. 나머지는 지금 그대로.
+  · 되살린 항목은 '지금 고침' 으로 적고 지운 표식을 지운다 — 예전엔 지운 인사말 · 메모를 되살려도
+    지운 표식이 남아 다음 동기화에 다시 사라졌다.
+  · **전체 복원**도 같은 방법으로 적어, 다른 PC 와 합쳐질 때 되돌린 모습이 그대로 남는다.
+  · **구글 드라이브 기록**: 드라이브가 동기화 파일의 옛 판을 약 30일 남긴다. 다른 PC(고장 난 PC 포함)에서
+    올린 시점으로도 되살릴 수 있다.
+  · 어느 쪽이든 되살리기 직전 모습을 먼저 백업한다(되돌리기의 되돌리기).
 """
 
 from __future__ import annotations
@@ -17,12 +27,15 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMessageBox,
-    QPushButton, QVBoxLayout,
+    QApplication, QDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMessageBox,
+    QPushButton, QSplitter, QVBoxLayout, QWidget,
 )
 
-from . import config, sync, theme
+import json
+
+from . import config, itemsync, sync, theme, tombs
 
 # 복원 직전에 남기는 자동 백업의 표시. 시각 뒤에 붙여 목록에서 구분한다.
 BEFORE_MARK = "-복원전"
@@ -95,47 +108,272 @@ def _label(stamp: str, count: int) -> str:
     return f"{when}   (파일 {count}개){mark}"
 
 
-def restore(files: list) -> tuple:
-    """백업 파일들을 계정 폴더로 되돌린다. (성공 수, 실패한 이름들)"""
-    dst_dir = config.data_dir()
-    okc, bad = 0, []
+# ---------------------------------------------------------------- 시점의 파일 글
+# 파일 이름 → 사람이 읽는 이름(되살리기 목록에 쓴다)
+NAMES = {"todos.json": "할일", "pcalarms.json": "PC 알람", "taskalarms.json": "구글 할일 알람",
+         "plan_cfg.json": "설정", "followups.json": "팔로업 기록", "ment_copied.json": "멘트 복사 기록",
+         "customer_notes.json": "고객 메모", "terms_presets.json": "조건 모음", "commission_rates.json": "수당율",
+         "greetings.json": "인사말", "kb_shared.json": "공통 자료", "kb_mine.json": "내 메모",
+         "customer_docs.json": "서류 체크", "deliver_events.json": "출고 일정 기록", "renewals.json": "재계약 상태"}
+# 목록에 내놓지 않는 파일(사람이 고를 일이 없는 내부 기록)
+_HIDDEN = {tombs.FILE, "auto_done.json"}
+
+
+def local_texts(files: list) -> dict:
+    """로컬 백업 시점의 [(이름, 경로)] → {이름: 글}."""
+    out = {}
     for name, path in files:
         try:
-            data = Path(path).read_bytes()
-            tmp = dst_dir / (name + ".tmp")
-            with open(tmp, "wb") as f:
-                f.write(data)
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(tmp, dst_dir / name)
+            out[name] = Path(path).read_text(encoding="utf-8")
+        except Exception:
+            pass
+    return out
+
+
+def drive_points(auth) -> list:
+    """구글 드라이브에 남은 동기화 파일의 옛 판들 → [(표시, 파일 id, 기록 id)] 최근 순."""
+    from . import google_client
+    fid = google_client.drive_find(auth, sync.SYNC_FILE)
+    if not fid:
+        return []
+    out = []
+    for r in reversed(google_client.drive_revisions(auth, fid)):
+        when = str(r.get("modifiedTime") or "")
+        try:
+            t = datetime.strptime(when[:19], "%Y-%m-%dT%H:%M:%S")
+            from datetime import timezone
+            when = t.replace(tzinfo=timezone.utc).astimezone().strftime("%Y-%m-%d %H:%M:%S")
+        except Exception:
+            pass
+        out.append((f"{when}   (구글 드라이브 기록 — 다른 PC 포함)", fid, r["id"]))
+    return out
+
+
+def drive_texts(auth, fid: str, rev_id: str) -> dict:
+    from . import google_client
+    try:
+        b = json.loads(google_client.drive_read_revision(auth, fid, rev_id))
+    except ValueError:
+        return {}
+    files = (b or {}).get("files") or {}
+    return {n: t for n, t in files.items() if n in sync._FILES and str(t or "").strip()}
+
+
+# ---------------------------------------------------------------- 무엇이 다른가
+def _items(name: str, text: str) -> list:
+    try:
+        arr = json.loads(text) if str(text or "").strip() else []
+    except ValueError:
+        return []
+    if not isinstance(arr, list):
+        return []
+    if name in itemsync.ITEM_FILES:
+        return itemsync.legacy_ids(name, arr)
+    return [d for d in arr if isinstance(d, dict)]
+
+
+def _key(name: str, d: dict) -> str:
+    return str(d.get(tombs.KEYS[name]) or "").strip() if isinstance(d, dict) else ""
+
+
+def item_label(name: str, d: dict) -> str:
+    if name == "todos.json":
+        when = "반복 " + "".join(config.DAY_NAMES[int(c)] for c in str(d.get("weekdays") or "") if c in "1234567") \
+            if d.get("repeats") else str(d.get("date") or "")
+        return f"{d.get('title') or '(제목 없음)'} · {when} {d.get('time') or ''}".strip()
+    if name == "pcalarms.json":
+        return f"{d.get('title') or '알람'} · {d.get('time') or ''}"
+    if name == "taskalarms.json":
+        return f"{d.get('time') or ''} {str(d.get('ment') or '')[:20]}".strip() or str(d.get("id") or "")
+    return _key(name, d)
+
+
+def _live(name: str) -> str:
+    try:
+        return config.data_file(name).read_text(encoding="utf-8")
+    except Exception:
+        return ""
+
+
+def changes(texts: dict) -> list:
+    """시점의 글 → 지금과 다른 것 [{file, key, label, kind}].
+
+    항목으로 나눌 수 있는 파일(할일 · 알람 · 인사말 · 내 메모)은 항목마다 —
+      kind = "gone"(지금은 없음) · "diff"(내용이 다름).
+    나머지 파일은 통째로(kind = "file")."""
+    out = []
+    for name in sync._FILES:
+        if name in _HIDDEN or name not in texts:
+            continue
+        txt = texts[name]
+        if name in tombs.KEYS:
+            cur = {_key(name, d): d for d in _items(name, _live(name)) if _key(name, d)}
+            for d in _items(name, txt):
+                k = _key(name, d)
+                if not k:
+                    continue
+                c = cur.get(k)
+                if c is None:
+                    out.append({"file": name, "key": k, "label": item_label(name, d), "kind": "gone"})
+                elif itemsync._body(c) != itemsync._body(d):
+                    out.append({"file": name, "key": k, "label": item_label(name, d), "kind": "diff"})
+        else:
+            try:
+                same = json.loads(txt) == json.loads(_live(name) or "null")
+            except ValueError:
+                same = txt == _live(name)
+            if not same:
+                out.append({"file": name, "key": "", "label": "파일 전체", "kind": "file"})
+    return out
+
+
+# ---------------------------------------------------------------- 되살리기
+def _write(name: str, data) -> None:
+    text = data if isinstance(data, str) else json.dumps(data, ensure_ascii=False, indent=2)
+    config.atomic_write(config.data_file(name), text)     # 시각은 '지금' — 동기화가 다른 PC 로 퍼뜨린다
+
+
+def _bring_back(name: str, point: list, keys, full: bool) -> list:
+    """항목 파일 하나를 되살린 새 목록 + 지운 표식 정리. keys=None 이면 시점의 모든 항목."""
+    cur = _items(name, _live(name))
+    cur_by = {_key(name, d): d for d in cur if _key(name, d)}
+    pt_by = {_key(name, d): d for d in point if _key(name, d)}
+    want = set(pt_by) if keys is None else {k for k in keys if k in pt_by}
+    ts = itemsync.now()
+
+    def revived(k):
+        d = pt_by[k]
+        c = cur_by.get(k)
+        if c is not None and itemsync._body(c) == itemsync._body(d):
+            return c                                  # 지금과 같다 — 그대로
+        nd = dict(d)
+        nd["at"] = ts                                 # '지금 고침' — 다른 PC 의 옛 판을 이긴다
+        return nd
+
+    if full:
+        out, seen = [], set()
+        for d in point:
+            k = _key(name, d)
+            if not k:
+                out.append(d)
+            elif k not in seen:
+                seen.add(k)
+                out.append(revived(k))
+        gone = [k for k in cur_by if k not in pt_by]
+    else:
+        out, placed = [], set()
+        for d in cur:
+            k = _key(name, d)
+            if k in want:
+                out.append(revived(k))
+                placed.add(k)
+            else:
+                out.append(d)
+        out += [revived(k) for k in pt_by if k in want and k not in placed]
+        gone = []
+    t = tombs.load()
+    dead = t.setdefault(name, {})
+    for k in want:
+        dead.pop(k, None)                             # 되살린 것 — 지운 표식을 지운다
+    for k in gone:
+        dead[k] = ts                                  # 전체 복원으로 빠지는 것 — 다른 PC 에서도 빠지게
+    if not dead:
+        t.pop(name, None)
+    tombs.save(t)
+    itemsync.forget(config.data_file(name))           # 화면이 다시 읽게(reload_data)
+    return out
+
+
+def restore_pick(texts: dict, picks: list) -> tuple:
+    """고른 것만 되살린다. picks = changes() 의 항목들. → (되살린 수, 실패한 이름들)"""
+    by_file: dict = {}
+    for c in picks:
+        by_file.setdefault(c["file"], []).append(c)
+    okc, bad = 0, []
+    for name, cs in by_file.items():
+        try:
+            if name in tombs.KEYS:
+                _write(name, _bring_back(name, _items(name, texts[name]), [c["key"] for c in cs], full=False))
+                okc += len(cs)
+            else:
+                _write(name, texts[name])
+                okc += 1
+        except Exception:
+            bad.append(NAMES.get(name, name))
+    return okc, bad
+
+
+def restore_texts(texts: dict) -> tuple:
+    """시점 전체로 되돌린다(시점에 든 파일만). → (파일 수, 실패한 이름들)"""
+    okc, bad = 0, []
+    for name, txt in texts.items():
+        if name not in sync._FILES or name == tombs.FILE:
+            continue                  # 지운 표식은 아래에서 항목마다 맞춘다(통째로 옛것을 쓰면 남의 지움이 되살아난다)
+        try:
+            if name in tombs.KEYS:
+                _write(name, _bring_back(name, _items(name, txt), None, full=True))
+            else:
+                _write(name, txt)
             okc += 1
         except Exception:
             bad.append(name)
     return okc, bad
 
 
-class BackupDialog(QDialog):
-    """복원 시점을 고르는 창."""
+def restore(files: list) -> tuple:
+    """로컬 백업 파일들로 시점 전체를 되돌린다(예전 이름 그대로). (성공 수, 실패한 이름들)"""
+    return restore_texts(local_texts(files))
 
-    def __init__(self, parent=None, on_restored=None):
+
+class BackupDialog(QDialog):
+    """복원 시점을 고르고 — 고른 것만 또는 전체를 — 되살리는 창."""
+
+    def __init__(self, parent=None, on_restored=None, auth=None):
         super().__init__(parent)
         self.setWindowTitle("백업 / 복원")
-        self.resize(560, 480)
+        self.resize(820, 560)
         self._on_restored = on_restored
+        self._auth = auth
+        self._drive: list = []          # [(표시, fid, rev)]
+        self._texts_cache: dict = {}
+        self._changes: list = []
 
         root = QVBoxLayout(self)
-
         self.lbl_head = QLabel(
-            "데이터가 매일 자동으로 백업됩니다. 되돌릴 시점을 고르세요.")
+            "데이터가 매일 자동으로 백업됩니다. 왼쪽에서 시점을 고르면 오른쪽에 지금과 다른 것이 나옵니다.")
+        self.lbl_head.setWordWrap(True)
         root.addWidget(self.lbl_head)
 
+        split = QSplitter(Qt.Horizontal)
+        left = QWidget()
+        lv = QVBoxLayout(left)
+        lv.setContentsMargins(0, 0, 0, 0)
+        lv.addWidget(QLabel("복원 시점"))
         self.lst = QListWidget()
-        root.addWidget(self.lst, 1)
+        self.lst.currentRowChanged.connect(self._on_point)
+        lv.addWidget(self.lst, 1)
+        self.btn_drive = QPushButton("구글 드라이브 기록도 보기")
+        self.btn_drive.setToolTip("드라이브가 남긴 동기화 파일의 옛 판(약 30일) — 다른 PC 에서 올린 시점 포함")
+        self.btn_drive.clicked.connect(self._load_drive)
+        self.btn_drive.setEnabled(auth is not None)
+        lv.addWidget(self.btn_drive)
+        split.addWidget(left)
+        right = QWidget()
+        rv = QVBoxLayout(right)
+        rv.setContentsMargins(0, 0, 0, 0)
+        self.lbl_items = QLabel("이 시점과 지금이 다른 것 — 되살릴 것을 체크하세요")
+        rv.addWidget(self.lbl_items)
+        self.lst_items = QListWidget()
+        rv.addWidget(self.lst_items, 1)
+        split.addWidget(right)
+        split.setSizes([320, 500])
+        root.addWidget(split, 1)
 
         self.lbl_warn = QLabel(
-            "· 백업에 들어 있는 파일만 되돌립니다(그 뒤에 생긴 파일은 그대로 둡니다).\n"
-            "· 복원 직전 상태도 자동으로 백업하므로 되돌리기를 다시 되돌릴 수 있습니다.\n"
-            "⚠ 복원한 내용은 잠시 뒤 구글 드라이브로 올라가 다른 PC 에도 반영됩니다.")
+            "· [고른 것만 되살리기] 는 체크한 것만 되살리고 나머지는 지금 그대로 둡니다.\n"
+            "· [이 시점 전체로 복원] 은 그 시점에 든 파일을 모두 그때로 되돌립니다.\n"
+            "· 어느 쪽이든 직전 상태를 먼저 자동 백업하므로 다시 되돌릴 수 있습니다.\n"
+            "⚠ 되살린 내용은 잠시 뒤 구글 드라이브로 올라가 다른 PC 에도 반영됩니다.")
         self.lbl_warn.setWordWrap(True)
         root.addWidget(self.lbl_warn)
 
@@ -144,13 +382,16 @@ class BackupDialog(QDialog):
         self.btn_now.clicked.connect(self._backup_now)
         self.btn_open = QPushButton("백업 폴더 열기")
         self.btn_open.clicked.connect(self._open_folder)
-        self.btn_restore = QPushButton("이 시점으로 복원")
+        self.btn_pick = QPushButton("고른 것만 되살리기")
+        self.btn_pick.clicked.connect(self._restore_pick)
+        self.btn_restore = QPushButton("이 시점 전체로 복원")
         self.btn_restore.clicked.connect(self._restore)
         self.btn_close = QPushButton("닫기")
         self.btn_close.clicked.connect(self.accept)
         row.addWidget(self.btn_now)
         row.addWidget(self.btn_open)
         row.addStretch()
+        row.addWidget(self.btn_pick)
         row.addWidget(self.btn_restore)
         row.addWidget(self.btn_close)
         root.addLayout(row)
@@ -161,21 +402,92 @@ class BackupDialog(QDialog):
     # ------------------------------------------------------------ 목록
     def _reload(self):
         self._points = list_points()
+        self._texts_cache = {}
+        self.lst.blockSignals(True)
         self.lst.clear()
         for _stamp, label, _files in self._points:
             self.lst.addItem(QListWidgetItem(label))
-        has = bool(self._points)
+        for label, _fid, _rev in self._drive:
+            self.lst.addItem(QListWidgetItem(label))
+        self.lst.blockSignals(False)
+        has = bool(self._points or self._drive)
         self.btn_restore.setEnabled(has)
+        self.btn_pick.setEnabled(has)
         if has:
             self.lst.setCurrentRow(0)
+            self._on_point(0)
         else:
             self.lst.addItem("아직 백업이 없습니다. [지금 백업] 을 눌러 하나 만들어 두세요.")
+            self.lst_items.clear()
 
     def _sel(self):
         i = self.lst.currentRow()
-        if not self._points or not (0 <= i < len(self._points)):
-            return None
-        return self._points[i]
+        n = len(self._points)
+        if 0 <= i < n:
+            return self._points[i]
+        if n <= i < n + len(self._drive):
+            label, fid, rev = self._drive[i - n]
+            return (rev, label, ("drive", fid, rev))
+        return None
+
+    def _texts(self, got) -> dict:
+        stamp, _label, files = got
+        if stamp in self._texts_cache:
+            return self._texts_cache[stamp]
+        if isinstance(files, tuple) and files and files[0] == "drive":
+            QApplication.setOverrideCursor(Qt.WaitCursor)
+            try:
+                t = drive_texts(self._auth, files[1], files[2])
+            finally:
+                QApplication.restoreOverrideCursor()
+        else:
+            t = local_texts(files)
+        self._texts_cache[stamp] = t
+        return t
+
+    def _on_point(self, _row=None):
+        self.lst_items.clear()
+        got = self._sel()
+        if not got:
+            return
+        try:
+            self._changes = changes(self._texts(got))
+        except Exception as e:
+            self._changes = []
+            self.lst_items.addItem(f"이 시점을 읽지 못했습니다: {str(e).splitlines()[0][:120]}")
+            return
+        if not self._changes:
+            self.lst_items.addItem("지금과 다른 것이 없습니다.")
+            return
+        mark = {"gone": "지금은 없음", "diff": "내용이 다름", "file": "지금과 다름"}
+        for c in self._changes:
+            it = QListWidgetItem(f"[{NAMES.get(c['file'], c['file'])}] {c['label']} — {mark[c['kind']]}")
+            it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
+            it.setCheckState(Qt.Unchecked)
+            it.setData(Qt.UserRole, c)
+            self.lst_items.addItem(it)
+
+    def _load_drive(self):
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            self._drive = drive_points(self._auth)
+        except Exception as e:
+            QApplication.restoreOverrideCursor()
+            QMessageBox.warning(self, config.APP_NAME, "구글 드라이브 기록을 받지 못했습니다:\n" + str(e)[:300])
+            return
+        QApplication.restoreOverrideCursor()
+        self.btn_drive.setEnabled(False)
+        self.btn_drive.setText(f"구글 드라이브 기록 {len(self._drive)}개를 아래에 더했습니다")
+        self._reload()
+
+    def picked(self) -> list:
+        out = []
+        for i in range(self.lst_items.count()):
+            it = self.lst_items.item(i)
+            c = it.data(Qt.UserRole)
+            if c and it.checkState() == Qt.Checked:
+                out.append(c)
+        return out
 
     # ------------------------------------------------------------ 동작
     def _backup_now(self):
@@ -199,25 +511,7 @@ class BackupDialog(QDialog):
         except Exception:
             QMessageBox.information(self, config.APP_NAME, "백업 폴더:\n" + d)
 
-    def _restore(self):
-        got = self._sel()
-        if not got:
-            return
-        _stamp, label, files = got
-        names = "\n".join("  · " + n for n, _p in files)
-        if QMessageBox.question(
-                self, config.APP_NAME,
-                f"{label}\n\n이 시점으로 되돌릴까요?\n\n되돌릴 파일:\n{names}\n\n"
-                "지금 상태는 '복원 직전 자동 백업' 으로 남습니다."
-        ) != QMessageBox.Yes:
-            return
-
-        try:
-            make_backup(BEFORE_MARK)     # 되돌리기의 되돌리기
-        except Exception:
-            pass                          # 자동 백업 실패로 복원을 막지는 않는다
-
-        okc, bad = restore(files)
+    def _done(self, okc: int, bad: list, what: str):
         self._reload()
         if callable(self._on_restored):
             try:
@@ -225,14 +519,52 @@ class BackupDialog(QDialog):
             except Exception:
                 pass
         if bad:
-            QMessageBox.warning(
-                self, config.APP_NAME,
-                f"{okc}개를 되돌렸습니다.\n되돌리지 못한 파일:\n"
-                + "\n".join("  · " + b for b in bad))
+            QMessageBox.warning(self, config.APP_NAME,
+                                f"{okc}{what} 되살렸습니다.\n되살리지 못한 것:\n" + "\n".join("  · " + b for b in bad))
         else:
-            QMessageBox.information(
+            QMessageBox.information(self, config.APP_NAME, f"{okc}{what} 되살렸습니다.\n화면에 바로 반영됩니다.")
+
+    def _restore_pick(self):
+        got = self._sel()
+        picks = self.picked()
+        if not got or not picks:
+            QMessageBox.information(self, config.APP_NAME, "오른쪽 목록에서 되살릴 것을 체크하세요.")
+            return
+        names = "\n".join(f"  · [{NAMES.get(c['file'], c['file'])}] {c['label']}" for c in picks[:15])
+        more = f"\n  … 외 {len(picks) - 15}개" if len(picks) > 15 else ""
+        if QMessageBox.question(self, config.APP_NAME,
+                                f"체크한 {len(picks)}개를 되살릴까요?\n\n{names}{more}\n\n"
+                                "나머지는 지금 그대로 둡니다. 지금 상태는 '복원 직전 자동 백업' 으로 남습니다."
+                                ) != QMessageBox.Yes:
+            return
+        texts = self._texts(got)
+        try:
+            make_backup(BEFORE_MARK)
+        except Exception:
+            pass
+        okc, bad = restore_pick(texts, picks)
+        self._done(okc, bad, "개를")
+
+    def _restore(self):
+        got = self._sel()
+        if not got:
+            return
+        _stamp, label, _files = got
+        texts = self._texts(got)
+        names = "\n".join("  · " + NAMES.get(n, n) for n in texts if n not in _HIDDEN)
+        if QMessageBox.question(
                 self, config.APP_NAME,
-                f"{okc}개 파일을 되돌렸습니다.\n화면에 바로 반영됩니다.")
+                f"{label}\n\n이 시점 전체로 되돌릴까요?\n\n되돌릴 것:\n{names}\n\n"
+                "그 뒤에 새로 생긴 할일 · 알람 · 인사말 · 내 메모는 빠집니다.\n"
+                "지금 상태는 '복원 직전 자동 백업' 으로 남습니다."
+        ) != QMessageBox.Yes:
+            return
+        try:
+            make_backup(BEFORE_MARK)     # 되돌리기의 되돌리기
+        except Exception:
+            pass                          # 자동 백업 실패로 복원을 막지는 않는다
+        okc, bad = restore_texts(texts)
+        self._done(okc, bad, "개 파일을")
 
     # ------------------------------------------------------------ 테마
     def apply_theme(self):

@@ -181,11 +181,26 @@ class World:
                     if f["id"] == m.group(1):
                         f["content"] = data.decode("utf-8") if isinstance(data, (bytes, bytearray)) else str(data)
                         self.writes.append(("appdata", f["name"], f["content"]))
+                        # 드라이브가 남기는 옛 판(revisions, v1.67.0) — 올릴 때마다 하나씩
+                        revs = f.setdefault("revs", [])
+                        revs.append({"id": f"R{len(revs) + 1}", "content": f["content"],
+                                     "modifiedTime": f"2026-12-{10 + min(len(revs), 19):02d}T09:00:00.000Z"})
                         return Resp(200, {"id": f["id"]})
                 return Resp(404, {"error": {"message": "File not found"}})
             self.writes.append(("upload", u, None))
             return Resp(200, {"id": self._id(), "name": "up"})
         if "googleapis.com/drive/v3/files" in u:
+            mr = re.search(r"/files/([^/?]+)/revisions(?:/([^/?]+))?", u)
+            if mr:
+                f = next((x for x in self.appdata.values() if x["id"] == mr.group(1)), None)
+                if f is None:
+                    return Resp(404, {"error": {"message": "File not found"}})
+                revs = f.get("revs") or []
+                if mr.group(2):
+                    r = next((x for x in revs if x["id"] == mr.group(2)), None)
+                    return Resp(200, text=r["content"]) if r else Resp(404, {"error": {"message": "no rev"}})
+                return Resp(200, {"revisions": [{"id": x["id"], "modifiedTime": x["modifiedTime"],
+                                                 "size": str(len(x["content"]))} for x in revs]})
             m = re.search(r"/files/([^/?]+)", u)
             if m:
                 fid = m.group(1)

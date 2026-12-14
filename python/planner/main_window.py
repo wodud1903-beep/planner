@@ -6306,7 +6306,9 @@ class MainWindow(QMainWindow):
             self.refresh_todo()
             self.refresh_alarm()
             self._touch_sync()          # 되돌린 상태를 다른 PC 에도 전파
-        backup_dialog.BackupDialog(self, on_restored=after_restore).exec()
+        # 구글 드라이브 기록(v1.67.0) — 계정을 확인한 뒤에만(남의 계정 묶음을 보지 않게)
+        auth = self.gauth if (self.gauth.is_connected() and getattr(self, "_account_verified", False)) else None
+        backup_dialog.BackupDialog(self, on_restored=after_restore, auth=auth).exec()
 
     def open_changelog(self):
         """변경 이력 창을 연다."""

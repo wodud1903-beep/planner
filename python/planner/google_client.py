@@ -1097,6 +1097,23 @@ def drive_read(auth: GoogleAuth, file_id: str) -> str:
     return r.text
 
 
+def drive_revisions(auth: GoogleAuth, file_id: str) -> list:
+    """앱 전용 공간 파일의 옛 판들(드라이브가 약 30일 · 100개까지 남긴다, v1.67.0) → [{id, modifiedTime}] 옛것부터."""
+    r = _http().get(f"{config.DRIVE_FILES_URL}/{file_id}/revisions", headers=auth._headers(), timeout=20,
+                    params={"fields": "revisions(id,modifiedTime,size)", "pageSize": 200})
+    if r.status_code != 200:
+        raise _drive_fail("Drive 기록 조회 실패", r)
+    return [x for x in (r.json() or {}).get("revisions", []) if x.get("id")]
+
+
+def drive_read_revision(auth: GoogleAuth, file_id: str, rev_id: str) -> str:
+    r = _http().get(f"{config.DRIVE_FILES_URL}/{file_id}/revisions/{rev_id}", headers=auth._headers(),
+                    timeout=30, params={"alt": "media"})
+    if r.status_code != 200:
+        raise _drive_fail("Drive 기록 받기 실패", r)
+    return r.text
+
+
 def drive_write(auth: GoogleAuth, name: str, content: str) -> str:
     """appDataFolder 에 name 파일을 만들거나 갱신. file_id 반환."""
     fid = drive_find(auth, name)
