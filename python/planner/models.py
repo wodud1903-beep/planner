@@ -406,6 +406,8 @@ class AppSettings:
     monthly_last: str = ""
     # 자료검색 즐겨찾기(v1.35) — 자료 제목(내 메모는 'm:' + 제목). 동기화 묶음에 실려 다른 PC 에도
     kb_favs: list = field(default_factory=list)
+    # 공용 파일(plan_cfg.json)에 적혀 있던 PC 전용 칸 값(v1.65.0) — 저장할 때 공용 값을 지키려고
+    _shared_pc: dict = field(default_factory=dict, repr=False, compare=False)
 
     def to_json(self) -> dict:
         return {
@@ -472,6 +474,44 @@ class AppSettings:
             "kbFavs": [str(x) for x in (self.kb_favs or []) if str(x).strip()],
         }
 
+    # ------------------------------------------------------------ PC 전용 칸(v1.65.0)
+    # 이 칸들은 PC 마다 다르게 쓴다(단축키 · 트레이 · 화면 폭 · 메뉴 접기 · 글자 크기 · 인증문자 켜기).
+    # 같은 폴더의 pc_cfg.json(동기화하지 않는다)에 두고, 읽을 때 plan_cfg.json 값 위에 얹는다.
+    #   · 처음 이 판을 켜면(pc_cfg.json 이 없고 plan_cfg.json 은 있으면) 지금 값 중 기본값과 다른 것을
+    #     그대로 옮겨 담는다 — 지금 쓰는 모습이 하나도 바뀌지 않게.
+    #   · 이 PC 에서 따로 정한 적이 없는 칸은 예전처럼 공용 값(plan_cfg.json)을 따른다 — 새 PC 도 그대로 뜬다.
+    #   · 저장할 때 이 PC 에서 바꾼 값은 pc_cfg.json 에만 적고, 공용 파일의 그 칸은 그대로 둔다
+    #     (다른 PC 로 넘어가 그 PC 설정을 바꾸지 않게 · 바꿀 때마다 동기화가 돌지 않게).
+    # 서류 폴더 경로(filesDir)는 넣지 않는다 — 계정 설정(account_settings)이 PC 마다 제 경로로 바꿔 준다.
+    PC_FILE = "pc_cfg.json"
+    PC_KEYS = ("hotOn", "hotCtrl", "hotAlt", "hotShift", "hotKey",
+               "kbHotOn", "kbHotCtrl", "kbHotAlt", "kbHotShift", "kbHotKey",
+               "closeToTray", "calSideW", "sideCollapsed", "custFont", "otpEnabled")
+
+    @classmethod
+    def _pc_path(cls, path: Path) -> Path:
+        return Path(path).with_name(cls.PC_FILE)
+
+    @classmethod
+    def _read_pc(cls, path: Path):
+        """pc_cfg.json → {칸: 값} | None(없음). 깨졌으면 {} (공용 값을 따른다)."""
+        p = cls._pc_path(path)
+        if not p.exists():
+            return None
+        try:
+            o = json.loads(p.read_text(encoding="utf-8"))
+            keys = o.get("keys") if isinstance(o, dict) else None
+            return {k: v for k, v in (keys or {}).items() if k in cls.PC_KEYS}
+        except Exception:
+            return {}
+
+    @classmethod
+    def _write_pc(cls, path: Path, pc: dict) -> None:
+        try:
+            config.atomic_write(cls._pc_path(path), json.dumps({"v": 1, "keys": pc}, ensure_ascii=False, indent=2))
+        except Exception:
+            pass
+
     @classmethod
     def load(cls, path: Path) -> "AppSettings":
         s = cls()
@@ -483,6 +523,16 @@ class AppSettings:
             return s
         if not isinstance(o, dict):
             return s
+        s._shared_pc = {k: o[k] for k in cls.PC_KEYS if k in o}
+        if Path(path).name == "plan_cfg.json":
+            pc = cls._read_pc(path)
+            if pc is None:                       # 이 판을 처음 켰다 — 지금 값을 옮겨 담는다
+                base = cls().to_json()
+                pc = {k: o[k] for k in cls.PC_KEYS if k in o and o[k] != base.get(k)}
+                cls._write_pc(path, pc)
+            if pc:
+                o = dict(o)
+                o.update(pc)
         s.auto_fetch = bool(o.get("autoFetch", False))
         s.follow_on = bool(o.get("followOn", True))
         s.deliver_to_calendar = bool(o.get("deliverToCalendar", True))
@@ -567,9 +617,23 @@ class AppSettings:
         return s
 
     def save(self, path: Path) -> None:
+        j = self.to_json()
+        if Path(path).name == "plan_cfg.json":
+            shared = dict(getattr(self, "_shared_pc", None) or {})
+            pc = self._read_pc(path) or {}
+            before = dict(pc)
+            for k in self.PC_KEYS:
+                v = j.get(k)
+                if k in pc or (k in shared and v != shared[k]):
+                    pc[k] = v                    # 이 PC 의 값 — pc_cfg.json 에만
+                    if k in shared:
+                        j[k] = shared[k]         # 공용 파일은 그대로
+            if pc != before or not self._pc_path(path).exists():
+                self._write_pc(path, pc)
+            self._shared_pc = {k: j[k] for k in self.PC_KEYS if k in j}
         try:
             config.atomic_write(
-                path, json.dumps(self.to_json(), ensure_ascii=False, indent=2))
+                path, json.dumps(j, ensure_ascii=False, indent=2))
         except Exception:
             pass
 
