@@ -24,6 +24,8 @@ import datetime
 import json
 import os
 
+import uuid
+
 from . import config, google_client, tombs
 
 SYNC_FILE = "planner_sync.json"
@@ -42,7 +44,8 @@ _FILES = ["todos.json", "pcalarms.json", "taskalarms.json", "plan_cfg.json",
 #             auto_done.json(자동 규칙 기록)은 기능을 없앤 뒤(v1.28)에도 주고받는다 — 아직 옛 판인 PC 가
 #             같은 할일을 다시 만들지 않고, 그 PC 가 만든 것도 거둘 수 있게(autorule_cleanup).
 # 여기 없는 파일은 파일 단위로 최신인 쪽을 그대로 쓴다.
-# 할일·서류체크를 넣지 않은 이유: 완료·삭제가 정상 동작이라 합치면 지운 것이 되살아난다.
+# 서류체크를 넣지 않은 이유: 완료·삭제가 정상 동작이라 합치면 지운 것이 되살아난다.
+# (할일 · 알람도 예전엔 같은 까닭으로 뺐다 — v1.66.0 부터 지운 표식과 함께 항목 단위로 합친다)
 # list 로 합치는 인사말·내 메모는 지운 표식(deleted.json)으로 지운 것을 빼고 남긴다(v1.26).
 _MERGE = {
     "greetings.json": ("list", "name"),
@@ -55,6 +58,10 @@ _MERGE = {
     "auto_done.json": ("keyed", None),
     "renewals.json": ("keyed", None),
     "plan_cfg.json": ("cfg", None),
+    # 할일 · PC 알람 · 할일 알람 — 항목 단위(v1.66.0, itemsync). 지운 것은 deleted.json 으로 뺀다
+    "todos.json": ("items", None),
+    "pcalarms.json": ("items", None),
+    "taskalarms.json": ("items", None),
 }
 
 # 설정(plan_cfg.json) — 파일은 최신 쪽을 쓰되, **정해 둔 칸을 빈 값이 덮지 못하게** 묶음별로 고른다(v1.32.1).
@@ -274,7 +281,7 @@ def _merge_set(new, old):
     return sorted({str(x) for x in new} | {str(x) for x in old})
 
 
-def merge_text(name: str, new_txt: str, old_txt: str) -> str:
+def merge_text(name: str, new_txt: str, old_txt: str, new_time: str = "", old_time: str = "") -> str:
     """같은 파일의 두 판을 합친다. 합칠 수 없으면 최신(new) 쪽을 그대로.
 
     `new` 는 더 최신인 쪽, `old` 는 그보다 오래된 쪽이다.
@@ -299,6 +306,9 @@ def merge_text(name: str, new_txt: str, old_txt: str) -> str:
             got = _merge_keyed(new, old)
         elif kind == "cfg":
             got = merge_cfg(new, old)
+        elif kind == "items":
+            from . import itemsync
+            got = itemsync.merge(name, new, old, new_time, old_time)
         else:
             got = _merge_set(new, old)
         if got == new:
@@ -385,9 +395,9 @@ def apply_remote(b: dict) -> bool:
         if not lt:                       # 이 PC 엔 없는 파일
             text, stamp = content, rt
         elif rt > lt:                    # 원격이 더 최신 → 원격을 앞에 두고 합친다
-            text, stamp = merge_text(n, content, cur), rt
+            text, stamp = merge_text(n, content, cur, rt, lt), rt
         elif _MERGE.get(n):              # 내가 더 최신 → 내 것을 앞에 두고 합친다
-            text, stamp = merge_text(n, cur, content), lt
+            text, stamp = merge_text(n, cur, content, lt, rt), lt
         else:
             continue                     # 목록이 아니고 내 것이 최신 → 그대로
         if text != cur:
@@ -415,10 +425,10 @@ def merged_bundle(b) -> dict:
             out["files"][n] = content
             out["times"][n] = rt
         elif rt > lt:                    # 원격이 더 최신 → 합쳐서 올린다
-            out["files"][n] = merge_text(n, content, out["files"].get(n, ""))
+            out["files"][n] = merge_text(n, content, out["files"].get(n, ""), rt, lt)
             out["times"][n] = rt
         elif _MERGE.get(n):              # 내가 더 최신이라도 목록은 합쳐 둔다
-            out["files"][n] = merge_text(n, out["files"].get(n, ""), content)
+            out["files"][n] = merge_text(n, out["files"].get(n, ""), content, lt, rt)
     # 합치다 되살아난 '지운 항목' 을 뺀다(인사말·내 메모 — tombs)
     out["files"].update(_drop_dead(out["files"]))
     return out
@@ -452,6 +462,31 @@ def _account_settings(auth) -> bool:
         return False
 
 
+WRITE_TRIES = 3
+
+
+def _write_checked(auth, b, out: dict) -> dict:
+    """묶음을 올리고 **다시 읽어 내 것이 남았는지** 본다(v1.66.0).
+
+    드라이브엔 '그사이 바뀌었으면 쓰지 마' 가 없다. 두 PC 가 거의 같이 올리면 늦게 쓴 쪽만 남아,
+    먼저 쓴 PC 의 변경이 사라질 수 있었다. 올린 뒤 읽은 묶음의 표(writer)가 내 것이 아니면
+    그 묶음과 다시 합쳐 올린다(몇 번까지). 반환: 마지막으로 올린 묶음."""
+    for i in range(WRITE_TRIES):
+        out["writer"] = uuid.uuid4().hex
+        google_client.drive_write(auth, SYNC_FILE, json.dumps(out, ensure_ascii=False))
+        try:
+            back = _remote_bundle(auth)
+        except Exception:
+            return out
+        if not back or back.get("writer") == out["writer"]:
+            return out
+        if i + 1 < WRITE_TRIES:
+            # 다른 PC 가 그사이 올렸다 — 그 묶음을 받아 이 PC 에도 반영하고, 다시 합쳐 올린다
+            apply_remote(back)
+            out = merged_bundle(back)
+    return out
+
+
 def pull(auth) -> bool:
     """원격에서 더 최신인 파일을 내려받는다. 바뀌면 True."""
     b = _remote_bundle(auth)
@@ -467,8 +502,7 @@ def pull(auth) -> bool:
 def push(auth) -> None:
     """로컬을 올린다. **먼저 원격을 읽어 합친다** — 남의 최신 파일을 지우지 않게."""
     b = _remote_bundle(auth)
-    out = merged_bundle(b)
-    google_client.drive_write(auth, SYNC_FILE, json.dumps(out, ensure_ascii=False))
+    out = _write_checked(auth, b, merged_bundle(b))
     _set_local_updated(out["updatedAt"])
     _kb_edits(auth)
     _account_settings(auth)
@@ -481,8 +515,9 @@ def sync_now(auth) -> bool:
     """
     b = _remote_bundle(auth)
     changed = apply_remote(b) if b else False
-    out = merged_bundle(b)
-    google_client.drive_write(auth, SYNC_FILE, json.dumps(out, ensure_ascii=False))
+    before = {n: _read(n) for n in _FILES}
+    out = _write_checked(auth, b, merged_bundle(b))
+    changed = changed or any(_read(n) != t for n, t in before.items())
     _set_local_updated(out["updatedAt"])
     kb_changed = _kb_edits(auth)
     _account_settings(auth)

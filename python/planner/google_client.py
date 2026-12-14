@@ -1077,11 +1077,23 @@ def drive_find(auth: GoogleAuth, name: str) -> Optional[str]:
     return files[0]["id"] if files else None
 
 
+def _note_clock(r) -> None:
+    """구글 응답의 시각으로 이 PC 시계 차이를 잰다(v1.66.0, itemsync.SKEW)."""
+    try:
+        d = (getattr(r, "headers", None) or {}).get("Date")
+        if d:
+            from . import itemsync
+            itemsync.note_server_date(d)
+    except Exception:
+        pass
+
+
 def drive_read(auth: GoogleAuth, file_id: str) -> str:
     r = _http().get(f"{config.DRIVE_FILES_URL}/{file_id}", headers=auth._headers(),
                      timeout=20, params={"alt": "media"})
     if r.status_code != 200:
         raise _drive_fail("Drive 다운로드 실패", r)
+    _note_clock(r)
     return r.text
 
 

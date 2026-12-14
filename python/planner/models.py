@@ -52,6 +52,16 @@ def _days_text(weekdays: str) -> str:
     return out or "(요일없음)"
 
 
+def _sync_keys(it) -> dict:
+    """항목 단위 동기화 칸(v1.66.0) — 값이 있을 때만 적는다(옛 판 · 옛 검사와 같은 모양)."""
+    out = {}
+    if getattr(it, "uid", ""):
+        out["uid"] = it.uid
+    if getattr(it, "at", ""):
+        out["at"] = it.at
+    return out
+
+
 # ---------------------------------------------------------------------------
 # 로컬 할일
 # ---------------------------------------------------------------------------
@@ -67,6 +77,9 @@ class TodoItem:
     repeats: bool = False
     weekdays: str = "23456"
     last_alarm: Optional[datetime] = None
+    # 항목 단위 동기화(v1.66.0, itemsync) — 변하지 않는 열쇠 · 고친 때(UTC)
+    uid: str = ""
+    at: str = ""
 
     def days_text(self) -> str:
         if not self.repeats:
@@ -85,6 +98,7 @@ class TodoItem:
             "repeats": self.repeats,
             "weekdays": self.weekdays,
             "lastAlarm": self.last_alarm.strftime("%Y-%m-%d %H:%M:%S") if self.last_alarm else "",
+            **_sync_keys(self),
         }
 
     @classmethod
@@ -100,6 +114,8 @@ class TodoItem:
             repeats=bool(o.get("repeats", False)),
             weekdays=o.get("weekdays", "23456"),
             last_alarm=_parse_dt(o.get("lastAlarm", "")),
+            uid=str(o.get("uid") or ""),
+            at=str(o.get("at") or ""),
         )
 
     def due_alarm(self, now: datetime) -> bool:
@@ -127,6 +143,8 @@ class PcAlarm:
     run_time: time = field(default_factory=lambda: time(9, 0))
     ment: str = ""
     last_fire: Optional[datetime] = None
+    uid: str = ""            # v1.66.0 — itemsync
+    at: str = ""
 
     def days_text(self) -> str:
         return _days_text(self.weekdays)
@@ -139,6 +157,7 @@ class PcAlarm:
             "time": _fmt_time(self.run_time),
             "ment": self.ment,
             "lastFire": self.last_fire.strftime("%Y-%m-%d %H:%M:%S") if self.last_fire else "",
+            **_sync_keys(self),
         }
 
     @classmethod
@@ -150,6 +169,8 @@ class PcAlarm:
             run_time=_parse_time(o.get("time", "09:00")),
             ment=o.get("ment", ""),
             last_fire=_parse_dt(o.get("lastFire", "")),
+            uid=str(o.get("uid") or ""),
+            at=str(o.get("at") or ""),
         )
 
     def next_fire(self, now: datetime) -> Optional[datetime]:
@@ -189,6 +210,7 @@ class TaskAlarm:
     run_time: time = field(default_factory=lambda: time(9, 0))
     ment: str = ""
     last_alarm: Optional[datetime] = None
+    at: str = ""             # v1.66.0 — itemsync(열쇠는 구글 할일 id)
 
     def to_json(self) -> dict:
         return {
@@ -197,6 +219,7 @@ class TaskAlarm:
             "time": _fmt_time(self.run_time),
             "ment": self.ment,
             "lastAlarm": self.last_alarm.strftime("%Y-%m-%d %H:%M:%S") if self.last_alarm else "",
+            **_sync_keys(self),
         }
 
     @classmethod
@@ -207,6 +230,7 @@ class TaskAlarm:
             run_time=_parse_time(o.get("time", "09:00")),
             ment=o.get("ment", ""),
             last_alarm=_parse_dt(o.get("lastAlarm", "")),
+            at=str(o.get("at") or ""),
         )
 
     def due_alarm(self, now: datetime, due: Optional[date], has_due: bool) -> bool:
@@ -276,6 +300,10 @@ def load_list(path: Path, cls):
             return []
     if not isinstance(arr, list):
         return []
+    from . import itemsync
+    item_file = Path(path).name in itemsync.ITEM_FILES
+    if item_file:
+        arr = itemsync.legacy_ids(Path(path).name, arr)     # 옛 항목에 어느 PC 든 같은 열쇠(v1.66.0)
     out = []
     for o in arr:
         if isinstance(o, dict):
@@ -283,11 +311,18 @@ def load_list(path: Path, cls):
                 out.append(cls.from_json(o))
             except Exception:
                 pass
+    if item_file:
+        itemsync.remember(path, out)
     return out
 
 
 def save_list(path: Path, items) -> None:
-    data = [it.to_json() for it in items]
+    from . import itemsync
+    if Path(path).name in itemsync.ITEM_FILES:
+        # 항목 단위(v1.66.0) — 화면에서 고친 것만 적고, 그사이 동기화로 들어온 항목은 지킨다
+        data = itemsync.save_merge(path, items)
+    else:
+        data = [it.to_json() for it in items]
     config.atomic_write(path, json.dumps(data, ensure_ascii=False, indent=2))
 
 

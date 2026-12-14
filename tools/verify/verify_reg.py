@@ -90,7 +90,9 @@ a = json.dumps([{"name": "A", "after": "1", "miss": "2"}], ensure_ascii=False)
 b = json.dumps([{"name": "B", "after": "3", "miss": "4"}], ensure_ascii=False)
 merged = json.loads(sync.merge_text("greetings.json", a, b))
 ok("양쪽 채널이 다 남는다", {x["name"] for x in merged} == {"A", "B"}, merged)
-ok("할일은 합치지 않는다", "todos.json" not in sync._MERGE)
+# v1.66.0 — 할일은 항목 단위로 합치고, 지운 것은 지운 표식으로 뺀다(되살아나지 않는다 — verify_v166 이 자세히 본다)
+ok("할일은 항목 단위로 합친다(지운 표식과 함께)", sync._MERGE.get("todos.json", ("",))[0] == "items"
+   and "todos.json" in sync.tombs.KEYS)
 ok("깨진 JSON 이 멀쩡한 쪽을 안 지운다",
    sync.merge_text("greetings.json", "{{{", b) in (b, "{{{") )
 ok("window.json 은 동기화 대상이 아님", "window.json" not in sync._FILES)
