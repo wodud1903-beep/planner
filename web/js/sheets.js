@@ -282,6 +282,11 @@ export function colLetter(i) {
   return out;
 }
 
+// 글로 적는 칸 — 적은 그대로 저장한다(v1.64.4, planner/sheets.py TEXT_FIELDS 와 같다).
+// 앞에 작은따옴표를 붙이면 시트가 '3-5' 를 날짜로, '=…' 를 수식으로 바꾸지 않는다(따옴표는 안 보인다).
+export const TEXT_KEYS = ["note"];
+export const asText = (v) => { const s = v == null ? "" : String(v); return s ? "'" + s : ""; };
+
 /** 고객 한 줄의 직접기재 칸을 고친다. values 에 **든 키만** 쓴다. */
 export async function writeCells(sheetId, tab, row, values, fields, moneyKeys) {
   const data = [];
@@ -289,6 +294,7 @@ export async function writeCells(sheetId, tab, row, values, fields, moneyKeys) {
     if (!(key in values)) continue;             // 안 고친 칸은 안 보낸다
     let v = values[key];
     if (moneyKeys.includes(key)) v = digitsOnly(v);   // 콤마를 떼고 숫자로
+    else if (TEXT_KEYS.includes(key)) v = asText(v);  // 적은 그대로
     data.push({ range: `'${tab}'!${colLetter(ci)}${row}`, values: [[v]] });
   }
   if (!data.length) return 0;

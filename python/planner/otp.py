@@ -362,16 +362,29 @@ def clean_old(auth, sheet_id: str, tab: str = "", today: date | None = None) -> 
     if pick is None:
         return 0
     title = pick.get("title", "")
-    r = _http().get(config.SHEETS_VALUES_URL.format(
-        sheet_id=sheet_id, rng=urllib.parse.quote(f"'{title}'!A1:A", safe="")), headers=h, timeout=15,
-        params={"valueRenderOption": "FORMATTED_VALUE"})
-    sheets._check(r)
-    span = old_tail((r.json() or {}).get("values", []) or [], today)
+
+    def col_a() -> list:
+        r = _http().get(config.SHEETS_VALUES_URL.format(
+            sheet_id=sheet_id, rng=urllib.parse.quote(f"'{title}'!A1:A", safe="")), headers=h, timeout=15,
+            params={"valueRenderOption": "FORMATTED_VALUE"})
+        sheets._check(r)
+        return [str((x[0] if x else "") or "").strip() for x in ((r.json() or {}).get("values", []) or [])]
+
+    first = col_a()
+    span = old_tail([[v] for v in first], today)
     if not span:
+        return 0
+    # 지우기 직전에 한 번 더 읽는다(v1.64.4) — 그 사이 폰이 맨 위에 새 문자를 넣으면 줄이 아래로 밀려,
+    # 처음 센 줄 번호를 그대로 지우면 지우면 안 되는 줄(아직 이틀이 안 된 문자)이 지워진다.
+    # 밀린 만큼(k) 옮겨서, 지울 줄들이 처음 읽은 것과 똑같을 때만 지운다. 다르면 이번엔 건너뛴다(6시간 뒤 다시).
+    again = col_a()
+    k = len(again) - len(first)
+    a, b = span[0] + k, span[1] + k
+    if k < 0 or again[a:b] != first[span[0]:span[1]]:
         return 0
     body = {"requests": [{"deleteDimension": {"range": {
         "sheetId": int(pick.get("sheetId", 0)), "dimension": "ROWS",
-        "startIndex": span[0], "endIndex": span[1]}}}]}
+        "startIndex": a, "endIndex": b}}}]}
     w = _http().post(config.SHEETS_BATCH_UPDATE_URL.format(sheet_id=sheet_id), headers=h, json=body, timeout=20)
     sheets._check(w)
-    return span[1] - span[0]
+    return b - a

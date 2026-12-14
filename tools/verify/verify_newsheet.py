@@ -73,6 +73,11 @@ class Sheet:
 SH = Sheet()
 
 
+def sheets_user_entered(v):
+    """시트(USER_ENTERED)처럼 — 맨 앞 작은따옴표는 '글자 그대로' 표시라 저장하지 않는다."""
+    return v[1:] if isinstance(v, str) and v.startswith("'") else v
+
+
 class Session:
     def get(self, url, headers=None, timeout=None, params=None):
         SH.calls.append(("GET", url, params))
@@ -121,7 +126,7 @@ class Session:
             for d in json["data"]:
                 a1 = d["range"].split("!", 1)[1]
                 m = re.fullmatch(r"([A-Z])(\d+)", a1)
-                SH.cells[(int(m.group(2)), ord(m.group(1)) - 65)] = d["values"][0][0]
+                SH.cells[(int(m.group(2)), ord(m.group(1)) - 65)] = sheets_user_entered(d["values"][0][0])
         return Resp(200, {})
 
     def put(self, url, headers=None, timeout=None, params=None, json=None):
@@ -204,8 +209,14 @@ src = (_ROOT / "python" / "planner" / "main_window.py").read_text(encoding="utf-
 add = src[src.index("def on_customer_add"):src.index("def on_customer_edit")]
 ok("시트를 읽었으면 고객이 0명이어도 등록 창을 연다",
    "if not self._sheet_loaded and not self.sheet_rows and not self._sheet_pending:" in add)
-ok("순번·서식 판단에 머리글 줄을 넘긴다", "sheets.next_seq(self.gauth, sid, sname, last, rows_snapshot, header_row=hdr_row)" in add
+ok("순번은 쓰기 직전에 시트에서 센다(SEQ_AUTO) · 머리글 줄을 넘긴다", "seq = sheets.SEQ_AUTO" in add
    and "seq=seq, uid=uid, header_row=hdr_row)" in add)
+print("[4-2] 순번 — 폰 · 다른 PC 가 그사이 넣은 고객까지 센다(v1.64.4)")
+SH.cells[(hdr + 3, 1)] = "폰에서 넣은 고객"
+SH.cells[(hdr + 3, 0)] = "7"
+new3 = sheets.append_row(A, "SID", TAB, {"customer": "셋째"}, hdr + 2, seq=sheets.SEQ_AUTO, header_row=hdr)
+ok("실제 마지막 줄 다음 · 시트 A열 최대값 + 1", new3 == hdr + 4 and SH.cells.get((hdr + 4, 0)) == "8",
+   (new3, SH.cells.get((hdr + 4, 0))))
 ok("불러올 때 드롭다운도 읽어 후보에 더한다", "sheets.read_dropdowns(" in src
    and src.count("sheets.merge_choices(sheets.choices(") >= 3)
 from PySide6.QtWidgets import QApplication  # noqa: E402

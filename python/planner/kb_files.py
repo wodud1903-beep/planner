@@ -97,6 +97,7 @@ def cached(att: dict) -> Path | None:
     p = cache_path(att)
     try:
         if p.exists() and p.stat().st_size > 0:
+            _seen(p.parent)
             return p
         d = p.parent
         if d.is_dir():
@@ -108,6 +109,47 @@ def cached(att: dict) -> Path | None:
     except OSError:
         pass
     return None
+
+
+# ---------------------------------------------------------------- 캐시 정리(v1.64.4)
+# 받아 둔 첨부(kb_files/<id>/<이름>)가 끝없이 쌓였다 — 지운 자료 · 바뀐 자료의 옛 파일도 그대로.
+# 쓸 때마다 그 폴더의 수정 시각을 '지금' 으로 바꿔 두고(_seen), 앱을 켤 때 CACHE_DAYS 일 넘게 안 쓴 폴더를 지운다.
+# 지워도 필요하면 드라이브에서 다시 받는다(자료는 드라이브가 원본).
+CACHE_DAYS = 60
+
+
+def _seen(d: Path) -> None:
+    try:
+        os.utime(d, None)
+    except OSError:
+        pass
+
+
+def prune_cache(days: int = CACHE_DAYS, now: float | None = None) -> int:
+    """오래 안 쓴 캐시 폴더를 지운다 → 지운 폴더 수. 받다 만 .part 도 하루 지나면 지운다."""
+    import shutil
+    import time as _t
+    now = _t.time() if now is None else now
+    gone = 0
+    try:
+        root = config.base_dir() / "kb_files"
+        if not root.is_dir():
+            return 0
+        for d in list(root.iterdir()):
+            try:
+                if not d.is_dir():
+                    continue
+                for x in d.glob("*.part"):
+                    if now - x.stat().st_mtime > 86400:
+                        x.unlink()
+                if now - d.stat().st_mtime > days * 86400:
+                    shutil.rmtree(d, ignore_errors=True)
+                    gone += 1
+            except OSError:
+                continue
+    except OSError:
+        pass
+    return gone
 
 
 def fix_name(new: str, old: str) -> str:

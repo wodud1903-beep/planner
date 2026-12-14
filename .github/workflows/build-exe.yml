@@ -43,7 +43,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
-          pip install pyinstaller
+          pip install pyinstaller==6.22.3   # 판 고정(v1.64.4)
 
       # ⚠️ exe 안에 토큰을 넣지 않는다. 릴리스는 누구나 받을 수 있어서, 안에 든
       #    토큰은 꺼내 쓸 수 있다(쓰기 권한이 있으면 가짜 업데이트를 올릴 수 있다).

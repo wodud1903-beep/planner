@@ -129,6 +129,19 @@ FIELDS: list[tuple[int, str, str]] = [
 FORMULA_COLS = [0, 7, 15, 16, 17, 19]
 FORMULA_NAMES = ["순번", "합계", "고객센터 번호", "사고접수연락처", "고객안내멘트", "등록완료"]
 
+# 메모(내용) 칸 — 시트가 날짜 · 숫자 · 수식으로 바꾸지 않게 **적은 그대로** 저장한다(v1.64.4).
+# 예전엔 '3-5' 가 3월 5일로, '+82 10…' · '=…' 가 수식으로 바뀌었다. 앞에 작은따옴표(')를 붙여 보내면
+# 시트는 그 글을 글자 그대로 두고 작은따옴표는 보이지 않는다(한 번에 같이 쓰려고 RAW 대신 이 방법).
+# ⚠️ web/js/sheets.js TEXT_KEYS 와 같아야 한다(검사가 대조).
+TEXT_FIELDS = ["note"]
+
+
+def as_text(v) -> str:
+    """적은 그대로 저장할 글 — 비었으면 빈 칸, 아니면 앞에 작은따옴표."""
+    v = "" if v is None else str(v)
+    return "'" + v if v else ""
+
+
 # 콤보박스로 제공할 필드 (기존 시트 값에서 후보를 뽑는다)
 CHOICE_FIELDS = ["finance", "channel", "status", "kind"]
 
@@ -744,38 +757,45 @@ def read_extras(auth: GoogleAuth, sheet_id: str, sheet_name: str) -> tuple:
     return (col(0, lambda x: True), col(1, lambda x: True), col(2, lambda x: x.startswith("{")))
 
 
+SEQ_AUTO = "\x00auto"        # append_row 에 주면 쓰기 직전에 순번을 정한다(v1.64.4)
+
+
 def next_seq(auth: GoogleAuth, sheet_id: str, sheet_name: str,
              last_row: int, rows: list, header_row: int = 0) -> str:
     """새 행에 넣을 순번. A열이 수식이면 "" (건드리지 않고 수식에 맡긴다).
 
-    A열이 그냥 숫자면 직전까지의 최대값 + 1 을 돌려준다.
-    (수식 복사만 하던 예전 방식은 A열이 '값'일 때 직전 번호를 그대로 베껴 왔다)
+    A열이 그냥 숫자면 **시트 A열 전체의** 최대값 + 1 을 돌려준다(v1.64.4 — 예전엔 불러올 때의 목록만
+    봐서, 폰 · 다른 PC 가 그사이 고객을 넣었으면 순번이 겹쳤다). 못 읽으면 rows 로 센다.
 
     고객이 아직 없는 새 시트(last_row 가 머리글 줄)면 새 줄의 A 를 본다 — 수식이 미리 걸려
     있으면 "", 아니면 "1"(v1.28.4 — 예전엔 머리글 '순번' 을 보고 비워 둬 순번이 영영 안 붙었다).
     """
     empty = bool(header_row) and last_row <= header_row
     probe = last_row + 1 if empty else last_row
-    prev = ""
+    col: list = []
+    got = False
     try:
-        url = config.SHEETS_VALUES_URL.format(
-            sheet_id=sheet_id, rng=_rng(sheet_name, f"A{probe}"))
+        url = config.SHEETS_VALUES_URL.format(sheet_id=sheet_id, rng=_rng(sheet_name, "A1:A"))
         r = _http().get(url, headers=_headers(auth), timeout=20,
-                         params={"valueRenderOption": "FORMULA"})
+                        params={"valueRenderOption": "FORMULA"})
         if r.status_code == 200:
-            vals = (r.json() or {}).get("values", [])
-            prev = str(vals[0][0]) if (vals and vals[0]) else ""
-            if prev.strip().startswith("="):
-                return ""            # 수식이 알아서 계산한다
+            col = [str(v[0]) if v else "" for v in ((r.json() or {}).get("values", []) or [])]
+            got = True
     except Exception:
         pass
+    prev = col[probe - 1] if 0 < probe <= len(col) else ""
+    if prev.strip().startswith("="):
+        return ""            # 수식이 알아서 계산한다
     if empty:
         return "1"
-    mx = int(prev.strip()) if prev.strip().isdigit() else 0   # 방금 넣은 고객(아직 목록에 없음)
+    mx = 0
+    for v in col[header_row:] if got else []:
+        if v.strip().isdigit():
+            mx = max(mx, int(v.strip()))
     for cr in rows or []:
-        s = (cr.seq or "").strip()
-        if s.isdigit():
-            mx = max(mx, int(s))
+        s2 = (cr.seq or "").strip()
+        if s2.isdigit():
+            mx = max(mx, int(s2))
     return str(mx + 1) if mx else ""
 
 
@@ -1090,6 +1110,8 @@ def _write_cells(auth: GoogleAuth, sheet_id: str, sheet_name: str,
         if key in MONEY_FIELDS:
             # 콤마를 떼고 숫자로 보내야 시트의 통화 서식이 그대로 적용된다
             val = digits_only(val)
+        elif key in TEXT_FIELDS:
+            val = as_text(val)               # 적은 그대로(날짜 · 수식으로 바뀌지 않게)
         a1 = f"'{sheet_name}'!{col_letter(ci)}{row}"
         data.append({"range": a1, "values": [[val]]})
     if not data:
@@ -1257,6 +1279,9 @@ def append_row(auth: GoogleAuth, sheet_id: str, sheet_name: str,
             except Exception:
                 # 서식/수식 복사가 안 되어도(권한/구조 문제) 값 입력은 진행한다
                 pass
+        if seq == SEQ_AUTO:
+            # 순번은 쓰기 직전에 — 실제 마지막 줄을 다시 본 뒤 시트 A열 전체에서 센다(겹치지 않게)
+            seq = next_seq(auth, sheet_id, sheet_name, last_row, [], header_row=header_row)
         extra = {0: seq} if seq else None   # A열 순번 (수식이면 seq="" 라 건너뜀)
         _write_cells(auth, sheet_id, sheet_name, new_row, values, extra)
         if uid:

@@ -1223,6 +1223,8 @@ class MainWindow(QMainWindow):
         """남은 우리 임시 폴더(_MEI…)를 after_sec 뒤 뒤에서 지운다(updater.cleanup_old_temp)."""
         def run():
             threading.Thread(target=updater.cleanup_old_temp, daemon=True).start()
+            # 오래 안 쓴 첨부 캐시도 함께(v1.64.4, kb_files.prune_cache — 60일)
+            threading.Thread(target=kb_files.prune_cache, daemon=True).start()
         QTimer.singleShot(int(after_sec * 1000), run)
 
     # ---- 업데이트 진행 창(v1.27, update_progress) ----
@@ -3566,14 +3568,14 @@ class MainWindow(QMainWindow):
 
         sid, sname = self.settings.sheet_id.strip(), self.settings.sheet_name.strip()
 
-        rows_snapshot = list(self.sheet_rows)
         hdr_row = self._sheet_header_row
 
         def worker():
             try:
                 v = dict(vals)
-                # 순번은 앱이 계산해서 넣는다(A열이 수식이면 "" → 수식에 맡김)
-                seq = sheets.next_seq(self.gauth, sid, sname, last, rows_snapshot, header_row=hdr_row)
+                # 순번은 앱이 계산해서 넣는다(A열이 수식이면 "" → 수식에 맡김). 쓰기 직전에 시트에서
+                # 센다(SEQ_AUTO, v1.64.4) — 폰 · 다른 PC 와 동시에 추가해도 겹치지 않게.
+                seq = sheets.SEQ_AUTO
                 try:
                     # U열이 없는 시트면 여기서 만들어 둔다(실패해도 등록은 진행)
                     if hdr_row:
