@@ -101,6 +101,9 @@ TITLE_MAX = 100                     # 문구 제목 길이(예전 문구 서버�
 # v1.41 지점장: "업데이트 이력 로그는 현재 너무 긴데, 최대한 간결하게 — OO기능 추가/제거/변경 정도로만."
 # ---------------------------------------------------------------------------
 CHANGE_LOG = (
+    ("2026-12-15", "일정관리기 v1.70.1 · 업무자료검색 v1.28.1", (
+        "이미지 보낼 때 파일 이름 오류 수정",
+    )),
     ("2026-12-01", "일정관리기 v1.56.0 · 업무자료검색 v1.19.0", (
         "같은 사람 연속 3번 건너뛰면 중지 추가",
     )),
@@ -212,6 +215,11 @@ def speed_text(success: int, elapsed_min: float) -> str:
     speed = success / elapsed_min if elapsed_min > 0 else 0.0
     return f"{_round_half_up(speed, 1):.1f}건/분"
 
+
+
+def win_path(p: str) -> str:
+    """'C:/Users/a/b.jpg' → 'C:\\Users\\a\\b.jpg' — 윈도 '열기' 창에 붙여 넣을 경로(앞뒤 빈칸 · 따옴표 없이)."""
+    return str(p or "").strip().strip('"').replace("/", "\\")
 
 def stamp(dt: datetime) -> str:
     return dt.strftime(DT_FMT)
@@ -1018,8 +1026,11 @@ class MacroEngine:
         self.advance_and_check_end()
 
     def attach_image(self) -> str:
-        """Ctrl+T → 파일 열기 창이 뜨는지 확인 → Ctrl+V(경로) → Enter. → 'ok' · 'skip' · 'fatal'"""
-        self.set_clipboard_safe(self.ui.image_path())
+        """Ctrl+T → 파일 열기 창이 뜨는지 확인 → Ctrl+V(경로) → Enter. → 'ok' · 'skip' · 'fatal'
+
+        경로는 윈도 모양(\\)으로 붙인다 — Qt 가 준 'C:/Users/…/a.jpg' 를 그대로 붙이면 카카오톡의 '열기' 창이
+        '파일 이름이 올바르지 않습니다' 로 막았다(v1.70.1 지점장 화면). A1Auto(델파이)는 처음부터 \\ 였다."""
+        self.set_clipboard_safe(win_path(self.ui.image_path()))
         self.delay(100)
         if not self.safe_send_key_combo(kw.VK_CONTROL, kw.VK_T):
             return "fatal"
