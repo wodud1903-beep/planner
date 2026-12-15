@@ -302,6 +302,12 @@ dialog input:focus, dialog textarea:focus { border-color: var(--accent); box-sha
 .views button:hover { background: var(--hover); }
 .views button[aria-selected="true"] { background: var(--select); color: var(--select-text); border-color: transparent; font-weight: 700; }
 .pview { height: 100%; max-width: 980px; margin: 0 auto; }
+/* 직원 정산(2026-12-15 지점장: "좌우 크기 박스가 너무 작아 — 많이 늘려서") — 표가 넓어 다른 화면보다 훨씬 넓게 쓴다.
+   카드 안쪽 여백을 두고, 내용이 길면 카드 안에서 내린다. */
+.pview.sview { max-width: 1880px; }
+.views:has(button[data-v="settle"][aria-selected="true"]) { max-width: 1928px; }  /* 위 화면 단추 줄도 같은 폭 */
+.scard { height: 100%; overflow: auto; padding: 18px 22px 22px; box-sizing: border-box; }
+@media (max-width: 760px) { .scard { padding: 12px; } }
 .pcard, .ccard { height: 100%; display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
 /* ⚠️ 수당계산기 카드는 세로 flex 로 두면 칸들이 카드 높이에 맞춰 **눌린다** — 차량가 입력칸이 납작해지고
       차종 목록이 두 줄만 보였다(v1.35 에서 고침). 이 카드는 그냥 위에서 아래로 쌓고 넘치면 스크롤한다. */
