@@ -153,7 +153,12 @@ class MembersDialog(QDialog):
             firsts = sorted(x.get("first", "") for x in (p, k) if x.get("first"))
             on = self.online.get(str(m.get("email", "")).lower()) or set()
             se = self.settle_map.get(str(m.get("email", "")).lower())
-            st_txt = (f"{se.get('name', '')} {se.get('rank', '')}" + ("" if se.get("active") else " (사용 안 함)")) if se else ""
+            st_txt = ""
+            if se:
+                tm = se.get("team")
+                st_txt = ((f"{tm}팀 " if tm else "") + f"{se.get('name', '')} {se.get('rank', '')}"
+                          + (" · 관리자" if se.get("role") == "admin" else "")
+                          + ("" if se.get("active") else " (사용 안 함)"))
             cells = [m.get("email", ""), ONLINE_MARK if on else "", state_text(m), members.short(p.get("last", "")),
                      members.short(k.get("last", "")), vers, members.short(firsts[0]) if firsts else "", st_txt]
             tint = theme.row_tint("red") if m.get("blocked") else (

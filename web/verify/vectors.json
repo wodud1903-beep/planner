@@ -9921,6 +9921,8 @@
       "id": "e1",
       "name": "홍길동",
       "rank": "주임",
+      "team": null,
+      "role": "staff",
       "status": "submitted",
       "updated_at": "2026-12-14T05:00:00Z",
       "support": 515000.0,
@@ -9938,6 +9940,8 @@
       "id": "e2",
       "name": "김민수",
       "rank": "과장",
+      "team": null,
+      "role": "staff",
       "status": "none",
       "updated_at": null,
       "support": 0,
@@ -9955,6 +9959,8 @@
       "id": "e3",
       "name": "박영희",
       "rank": "차장",
+      "team": null,
+      "role": "staff",
       "status": "draft",
       "updated_at": null,
       "support": 1352872.0,
@@ -9986,6 +9992,242 @@
      "expected": 2069018.3333333333,
      "final": 714911.8641666668,
      "cars": 1.6666666666666667
+    }
+   }
+  ],
+  "summary_team": [
+   [
+    {
+     "employee": {
+      "id": "t1",
+      "name": "가팀원",
+      "rank": "과장",
+      "rate": 0.5,
+      "desk_fee": 400000,
+      "role": "staff",
+      "team": 2
+     },
+     "items": [],
+     "settlement": null
+    },
+    {
+     "employee": {
+      "id": "t2",
+      "name": "나무소속",
+      "rank": "과장",
+      "rate": 0.5,
+      "desk_fee": 400000,
+      "role": "staff",
+      "team": null
+     },
+     "items": [],
+     "settlement": null
+    },
+    {
+     "employee": {
+      "id": "t3",
+      "name": "다관리",
+      "rank": "과장",
+      "rate": 0.5,
+      "desk_fee": 400000,
+      "role": "admin",
+      "team": 1
+     },
+     "items": [
+      {
+       "db_route": "",
+       "finance": "",
+       "product": "일시불",
+       "customer": "가나상사",
+       "car_model": "그랜저",
+       "car_price": 0,
+       "fee": 777777,
+       "supplies": 12345,
+       "payback": 0,
+       "deduction": 0
+      }
+     ],
+     "settlement": {
+      "status": "submitted",
+      "rate": 0.5,
+      "desk_fee": 0,
+      "promo_amount": 0
+     }
+    },
+    {
+     "employee": {
+      "id": "t4",
+      "name": "라관리",
+      "rank": "과장",
+      "rate": 0.5,
+      "desk_fee": 400000,
+      "role": "admin",
+      "team": 2
+     },
+     "items": [],
+     "settlement": null
+    },
+    {
+     "employee": {
+      "id": "t5",
+      "name": "마팀원",
+      "rank": "과장",
+      "rate": 0.5,
+      "desk_fee": 400000,
+      "role": "staff",
+      "team": 1
+     },
+     "items": [],
+     "settlement": null
+    },
+    {
+     "employee": {
+      "id": "t6",
+      "name": "바팀원",
+      "rank": "과장",
+      "rate": 0.5,
+      "desk_fee": 400000,
+      "role": "staff",
+      "team": "1"
+     },
+     "items": [],
+     "settlement": null
+    }
+   ],
+   {
+    "rows": [
+     {
+      "id": "t3",
+      "name": "다관리",
+      "rank": "과장",
+      "team": 1,
+      "role": "admin",
+      "status": "submitted",
+      "updated_at": null,
+      "support": 12345.0,
+      "ag": 777777.0,
+      "expected": 765432.0,
+      "final": 370628.99086363637,
+      "avgPerCar": 777777.0,
+      "rentLease": 0,
+      "installment": 1,
+      "cars": 1,
+      "dealFee": 777777.0,
+      "memo": ""
+     },
+     {
+      "id": "t5",
+      "name": "마팀원",
+      "rank": "과장",
+      "team": 1,
+      "role": "staff",
+      "status": "none",
+      "updated_at": null,
+      "support": 0,
+      "ag": 0.0,
+      "expected": 0.0,
+      "final": 0,
+      "avgPerCar": 0,
+      "rentLease": 0,
+      "installment": 0,
+      "cars": 0,
+      "dealFee": 0,
+      "memo": ""
+     },
+     {
+      "id": "t6",
+      "name": "바팀원",
+      "rank": "과장",
+      "team": 1,
+      "role": "staff",
+      "status": "none",
+      "updated_at": null,
+      "support": 0,
+      "ag": 0.0,
+      "expected": 0.0,
+      "final": 0,
+      "avgPerCar": 0,
+      "rentLease": 0,
+      "installment": 0,
+      "cars": 0,
+      "dealFee": 0,
+      "memo": ""
+     },
+     {
+      "id": "t4",
+      "name": "라관리",
+      "rank": "과장",
+      "team": 2,
+      "role": "admin",
+      "status": "none",
+      "updated_at": null,
+      "support": 0,
+      "ag": 0.0,
+      "expected": 0.0,
+      "final": 0,
+      "avgPerCar": 0,
+      "rentLease": 0,
+      "installment": 0,
+      "cars": 0,
+      "dealFee": 0,
+      "memo": ""
+     },
+     {
+      "id": "t1",
+      "name": "가팀원",
+      "rank": "과장",
+      "team": 2,
+      "role": "staff",
+      "status": "none",
+      "updated_at": null,
+      "support": 0,
+      "ag": 0.0,
+      "expected": 0.0,
+      "final": 0,
+      "avgPerCar": 0,
+      "rentLease": 0,
+      "installment": 0,
+      "cars": 0,
+      "dealFee": 0,
+      "memo": ""
+     },
+     {
+      "id": "t2",
+      "name": "나무소속",
+      "rank": "과장",
+      "team": null,
+      "role": "staff",
+      "status": "none",
+      "updated_at": null,
+      "support": 0,
+      "ag": 0.0,
+      "expected": 0.0,
+      "final": 0,
+      "avgPerCar": 0,
+      "rentLease": 0,
+      "installment": 0,
+      "cars": 0,
+      "dealFee": 0,
+      "memo": ""
+     }
+    ],
+    "totals": {
+     "support": 12345.0,
+     "ag": 777777.0,
+     "expected": 765432.0,
+     "final": 370628.99086363637,
+     "rentLease": 0,
+     "installment": 1,
+     "cars": 1,
+     "dealFee": 777777.0,
+     "avgPerCar": 777777.0
+    },
+    "averages": {
+     "support": 2057.5,
+     "ag": 129629.5,
+     "expected": 127572.0,
+     "final": 61771.498477272726,
+     "cars": 0.16666666666666666
     }
    }
   ],
