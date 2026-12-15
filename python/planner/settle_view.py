@@ -13,6 +13,7 @@ from __future__ import annotations
 import csv
 import re
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
@@ -82,6 +83,16 @@ def _bg(owner, relay: _Relay, fn, on_ok, on_err=None):
         except Exception as e:                   # 정산 서버 오류 · 인터넷 — 글로 보여 준다
             relay.done.emit(on_err, None, e)
     threading.Thread(target=work, daemon=True).start()
+
+
+def _bg_q(pool: ThreadPoolExecutor, relay: _Relay, fn, on_ok, on_err=None):
+    """_bg 와 같되 한 줄로 세운다 — 보낸 차례대로 저장 · 읽기(자동 저장 뒤에 읽어야 방금 고친 것이 보인다)."""
+    def work():
+        try:
+            relay.done.emit(on_ok, fn(), None)
+        except Exception as e:
+            relay.done.emit(on_err, None, e)
+    return pool.submit(work)
 
 
 def _label(text="", bold=False, sub=False, size=0) -> QLabel:
@@ -195,13 +206,48 @@ class _ChoiceDelegate(QStyledItemDelegate):
         model.setData(index, text, Qt.EditRole)
 
 
+# 칸 기본 너비 — 창이 넓어지면 이 비율대로 같이 넓어진다(v1.70.0 · 좁으면 이 너비 그대로 · 옆으로 밀기)
+BASE_W = {"no": 40, "db_route": 90, "finance": 104, "product": 110, "customer": 140, "car_model": 104}
+AUTOSAVE_MS = 1200                               # 고치고 이만큼 쉬면 자동 저장(v1.70.0)
+
+
+def fit_widths(base: list, avail: int) -> list:
+    """보이는 칸의 기본 너비(base) → 창 너비(avail)에 맞춘 너비. 좁으면 기본 너비 그대로, 넓으면 비율대로 늘린다."""
+    total = sum(base)
+    if total <= 0 or avail <= total:
+        return list(base)
+    out = [int(b * avail / total) for b in base]
+    out[-1] += avail - sum(out)                  # 끝 칸이 남는 몇 픽셀을 받는다(오른쪽 빈틈 없이)
+    return out
+
+
 class _Sheet(QTableWidget):
-    """Enter 로 아래 칸 · 마지막 줄에서 Enter 면 줄을 하나 더(홈페이지와 같게)."""
+    """Enter 로 아래 칸 · 마지막 줄에서 Enter 면 줄을 하나 더(홈페이지와 같게). 창을 넓히면 칸도 같이 넓어진다."""
     need_row = Signal(int)                       # 열
 
     def __init__(self, owner):
         super().__init__(0, len(COLS))
         self._owner = owner
+        self._fitting = False
+        # 줄이 늘어 세로 막대가 생기거나 없어지면 쓸 수 있는 너비가 바뀐다 — 다시 맞춘다
+        self.verticalScrollBar().rangeChanged.connect(lambda *_a: QTimer.singleShot(0, self.fit_columns))
+
+    def fit_columns(self):
+        """보이는 칸을 창 너비에 맞춘다(v1.70.0 지점장: "창크기를 늘리면 각 셀의 크기가 같이 커지도록")."""
+        if self._fitting:
+            return
+        self._fitting = True
+        try:
+            cols = [i for i in range(self.columnCount()) if not self.isColumnHidden(i)]
+            base = [BASE_W.get(COLS[i][0], 94) for i in cols]
+            for i, w in zip(cols, fit_widths(base, self.viewport().width())):
+                self.setColumnWidth(i, w)
+        finally:
+            self._fitting = False
+
+    def resizeEvent(self, ev):                   # noqa: N802
+        super().resizeEvent(ev)
+        self.fit_columns()
 
     def item_rows(self) -> int:
         return len(self._owner.items)
@@ -238,9 +284,19 @@ class SettleEditor(QWidget):
         self.desk = 0.0
         self.dirty = False
         self.locked = False
+        self.deleted: list = []                         # 지운 행 [(자리, 행, 채운 빈 줄)] — [삭제 되돌리기](v1.70.0)
+        self._rev = 0                                   # 고칠 때마다 +1 — 저장한 뒤에 또 고쳤나
+        self._gen = 0                                   # 불러올 때마다 +1 — 다른 정산서로 넘어갔나
+        self._saving = False
+        self._pool = ThreadPoolExecutor(max_workers=1)  # 저장 · 읽기는 한 줄로(보낸 차례대로)
         self._painting = False
         self._relay = _Relay(self)
         self.loaded = False
+        # 자동 저장(v1.70.0 지점장: "저장은 실시간으로 자동저장 · X버튼을 눌러도 자동저장") — 고치고 잠깐 멈추면 저장
+        self._autosave = QTimer(self)
+        self._autosave.setSingleShot(True)
+        self._autosave.setInterval(AUTOSAVE_MS)
+        self._autosave.timeout.connect(lambda: self._save(auto=True))
         self._build()
         self.set_bundle({})
         self._busy(True)                                 # 불러오기 전에는 저장하지 않는다
@@ -281,9 +337,8 @@ class SettleEditor(QWidget):
         self.tbl.setSelectionMode(QAbstractItemView.SingleSelection)
         hh = self.tbl.horizontalHeader()
         hh.setSectionResizeMode(QHeaderView.Interactive)
-        widths = {"no": 36, "db_route": 84, "finance": 104, "product": 70, "customer": 132, "car_model": 104}
-        for i, (key, _t, kind) in enumerate(COLS):
-            self.tbl.setColumnWidth(i, widths.get(key, 94))
+        hh.setDefaultAlignment(Qt.AlignCenter)
+        self.tbl.fit_columns()
         self.tbl.itemChanged.connect(self._on_item)
         self.tbl.need_row.connect(self._grow)
         v.addWidget(self.tbl, 1)
@@ -294,10 +349,14 @@ class SettleEditor(QWidget):
         self.btn_add = QPushButton("+ 행 추가")
         self.btn_add5 = QPushButton("+ 5행 추가")
         self.btn_del = QPushButton("고른 행 삭제")
+        self.btn_undo = QPushButton("↶ 삭제 되돌리기")
+        self.btn_undo.setToolTip("방금 지운 행을 제자리에 되살립니다(Ctrl+Z) — 지운 차례 거꾸로 몇 번이든")
         self.btn_add.clicked.connect(lambda: self.add_rows(1))
         self.btn_add5.clicked.connect(lambda: self.add_rows(5))
         self.btn_del.clicked.connect(self.delete_row)
-        for b in (self.btn_add, self.btn_add5, self.btn_del):
+        self.btn_undo.clicked.connect(self.undo_delete)
+        self.btn_undo.setEnabled(False)
+        for b in (self.btn_add, self.btn_add5, self.btn_del, self.btn_undo):
             rb.addWidget(b)
         rb.addStretch(1)
         hint = _label("차량 건은 '상품'을 꼭 입력해 주세요(대수 집계 기준). 대리점수당 · 기본급 · 페이백 일괄은 상품을 "
@@ -350,7 +409,7 @@ class SettleEditor(QWidget):
         bar = QHBoxLayout()
         self.lbl_status = QLabel("")
         bar.addWidget(self.lbl_status)
-        self.lbl_dirty = QLabel("● 저장되지 않은 변경사항")
+        self.lbl_dirty = QLabel("● 저장 중…")
         self.lbl_dirty.setStyleSheet(f"color:{theme.strong('orange')};font-weight:bold;")
         self.lbl_dirty.hide()
         bar.addWidget(self.lbl_dirty)
@@ -358,38 +417,42 @@ class SettleEditor(QWidget):
         bar.addWidget(self.lbl_msg)
         bar.addStretch(1)
         self.btn_reload = QPushButton("다시 불러오기")
-        self.btn_save = QPushButton("저장 (Ctrl+S)")
         self.btn_submit = QPushButton("제출하기")
-        self.btn_confirm = QPushButton("확정하기")
+        # [저장] · [확정하기] 는 뺐다(v1.70.0 지점장: "확정은 필요없어 · 저장은 실시간으로 자동저장").
+        # [확정 해제] 는 예전에 확정해 둔 정산서에만 보인다(직원이 다시 고칠 수 있게).
         self.btn_unconfirm = QPushButton("확정 해제")
-        for b, tone in ((self.btn_submit, "blue"), (self.btn_confirm, "green")):
+        for b, tone in ((self.btn_submit, "blue"),):
             b.setStyleSheet(f"QPushButton {{ background:{theme.fill(tone)}; color:{theme.fill_text()};"
                             f" border:none; border-radius:6px; padding:6px 14px; font-weight:bold; }}"
                             f" QPushButton:hover {{ background:{theme.fill_hover(tone)}; }}"
                             f" QPushButton:disabled {{ background:{theme.c('border')}; }}")
         self.btn_reload.clicked.connect(self.reload)
-        self.btn_save.clicked.connect(lambda: self.save())
         self.btn_submit.clicked.connect(self._submit)
-        self.btn_confirm.clicked.connect(self._confirm)
         self.btn_unconfirm.clicked.connect(lambda: self.save("submitted"))
-        for b in (self.btn_reload, self.btn_save, self.btn_submit, self.btn_confirm, self.btn_unconfirm):
+        for b in (self.btn_reload, self.btn_submit, self.btn_unconfirm):
             bar.addWidget(b)
         v.addLayout(bar)
-        QShortcut(QKeySequence("Ctrl+S"), self, activated=lambda: self.save())
+        QShortcut(QKeySequence("Ctrl+S"), self, activated=lambda: self.save())      # 기다리지 않고 바로 저장
+        QShortcut(QKeySequence("Ctrl+Z"), self.tbl, activated=self.undo_delete)
         self._paint_detail(False)
 
     # ------------------------------------------------------------ 불러오기
     def load(self, employee_id, month: str):
+        self.flush()                                    # 지금 정산서에 고친 것이 남았으면 먼저 저장을 보낸다
         if employee_id != self.employee_id:
             self.loaded = False
         self.employee_id, self.month = employee_id, month
         self.reload()
 
     def reload(self):
+        self.flush()                                    # 고친 것이 남았으면 먼저 저장을 보낸다
+        self._gen += 1
+        gen = self._gen
         self._msg("불러오는 중…")
         self._busy(True)
         eid, m = self.employee_id, self.month
-        _bg(self, self._relay, lambda: self.s.get(eid, m), self._loaded, self._failed)
+        _bg_q(self._pool, self._relay, lambda: self.s.get(eid, m), lambda b: gen == self._gen and self._loaded(b),
+              lambda e: gen == self._gen and self._failed(e))
 
     def _loaded(self, b: dict):
         self.loaded = True
@@ -404,6 +467,7 @@ class SettleEditor(QWidget):
         if self.employee_id is None and e.get("id"):
             self.employee_id = e.get("id")
         self.items = st.clean_items(b.get("items") or [])
+        self.deleted = []                               # 다른 정산서 · 다시 불러옴 — 되돌릴 것은 없다
         self.status = s.get("status") or "none"
         self.rate = st.bundle_rate(b)
         self.desk = st.bundle_desk(b)
@@ -444,8 +508,8 @@ class SettleEditor(QWidget):
         if editable and not self.locked:
             fl |= Qt.ItemIsEditable
         it.setFlags(fl)
-        if align_right:
-            it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        # 글자는 가운데 · 숫자(금액)는 오른쪽(v1.70.0 지점장 요청)
+        it.setTextAlignment((Qt.AlignRight if align_right else Qt.AlignHCenter) | Qt.AlignVCenter)
         if calc:
             it.setBackground(QColor(theme.c("header_bg")))
         if bold:
@@ -462,9 +526,12 @@ class SettleEditor(QWidget):
             t = self.tbl
             t.clearSpans()
             n = len(self.items)
+            # ⚠️ 먼저 0줄로 — 줄 수만 늘리면 예전 P · C 줄의 드롭다운(칸 위젯)이 그 자리(이제 일반 줄)에
+            #    그대로 남아 프로모션 · 카판 드롭다운이 두 벌로 보였다(v1.70.0 지점장 신고)
+            t.setRowCount(0)
             t.setRowCount(n + 3)
             for r, it in enumerate(self.items):
-                self._cell(r, 0, r + 1, align_right=True)
+                self._cell(r, 0, r + 1)
                 for c, (key, _t, kind) in enumerate(COLS):
                     if kind == "text":
                         self._cell(r, c, it.get(key, ""), editable=True)
@@ -476,7 +543,7 @@ class SettleEditor(QWidget):
             p = n
             for c in range(len(COLS)):
                 self._cell(p, c, "", align_right=c >= COL["car_price"], calc=c >= COL["I"])
-            self._cell(p, 0, "P", align_right=True)
+            self._cell(p, 0, "P")
             self._cell(p, 1, "프로모션 (50% 지급)", bold=True)
             t.setSpan(p, 1, 1, 2)
             t.setSpan(p, 3, 1, 3)
@@ -492,7 +559,7 @@ class SettleEditor(QWidget):
             c_ = n + 1
             for c in range(len(COLS)):
                 self._cell(c_, c, "", align_right=True, calc=c >= COL["I"])
-            self._cell(c_, 0, "C", align_right=True)
+            self._cell(c_, 0, "C")
             self._cell(c_, 1, "카판결제 여부", bold=True)
             t.setSpan(c_, 1, 1, 2)
             t.setSpan(c_, 3, 1, 3)
@@ -511,6 +578,7 @@ class SettleEditor(QWidget):
         finally:
             self._painting = False
         self.bar_rows.setVisible(not self.locked)
+        self.btn_undo.setEnabled(bool(self.deleted) and not self.locked)
         self._refresh()
 
     def _refresh(self):
@@ -571,6 +639,7 @@ class SettleEditor(QWidget):
         for i, (_k, _t, kind) in enumerate(COLS):
             if kind == "detail":
                 self.tbl.setColumnHidden(i, not on)
+        self.tbl.fit_columns()
 
     def _paint_status(self):
         _badge(self.lbl_status, self.status)
@@ -580,9 +649,7 @@ class SettleEditor(QWidget):
             self._notice("제출된 정산서입니다. 관리자 확정 전까지는 수정 후 다시 저장할 수 있습니다.", "blue")
         else:
             self.lbl_notice.hide()
-        self.btn_save.setVisible(not self.locked)
-        self.btn_submit.setVisible(not self.is_admin and not self.locked)
-        self.btn_confirm.setVisible(self.is_admin and self.status != "confirmed")
+        self.btn_submit.setVisible(not self.is_admin and not self.locked and self.status != "submitted")
         self.btn_unconfirm.setVisible(self.is_admin and self.status == "confirmed")
 
     def _notice(self, text, tone):
@@ -659,53 +726,133 @@ class SettleEditor(QWidget):
         if not st.is_blank(self.items[r]) and QMessageBox.question(
                 self, "행 삭제", f"{r + 1}번 행을 삭제할까요?") != QMessageBox.Yes:
             return
-        del self.items[r]
-        while len(self.items) < st.MIN_ROWS:
+        row = self.items.pop(r)
+        pad = 0
+        while len(self.items) < st.MIN_ROWS:            # 5줄은 늘 보인다 — 채운 빈 줄 수를 같이 적어 둔다
             self.items.append(st.blank_item())
+            pad += 1
+        self.deleted.append((r, row, pad))
         self._set_dirty(True)
         self._rebuild()
+        self._msg(f"{r + 1}번 행을 지웠습니다 — [↶ 삭제 되돌리기] 로 되살릴 수 있습니다.")
+
+    def undo_delete(self):
+        """마지막으로 지운 행을 제자리에(v1.70.0 지점장: "실수로 삭제한걸 복구할수 있도록 되돌리기 버튼")."""
+        if self.locked or not self.deleted:
+            return
+        r, row, pad = self.deleted.pop()
+        for _ in range(pad):                            # 지울 때 채운 빈 줄은 거둔다(아직 비어 있을 때만)
+            if self.items and st.is_blank(self.items[-1]):
+                self.items.pop()
+        self.items.insert(min(r, len(self.items)), row)
+        self._set_dirty(True)
+        self._rebuild()
+        self.tbl.setCurrentCell(min(r, len(self.items) - 1), 1)
+        self._msg(f"{r + 1}번 행을 되살렸습니다.", good=True)
 
     def _set_dirty(self, on: bool):
         self.dirty = on
         self.lbl_dirty.setVisible(on)
         if on:
+            self._rev += 1
             self.lbl_msg.setText("")
+            if not self.locked and self.loaded:
+                self._autosave.start()                  # 멈춘 뒤 잠깐 있다가 저장(칠 때마다 다시 센다)
 
     # ------------------------------------------------------------ 저장
     def _submit(self):
-        if QMessageBox.question(self, "제출", "정산서를 관리자에게 제출할까요?\n(확정 전까지는 계속 수정할 수 있습니다)"
+        if QMessageBox.question(self, "제출", "정산서를 관리자에게 제출할까요?\n(제출한 뒤에도 계속 수정할 수 있습니다)"
                                 ) == QMessageBox.Yes:
             self.save("submitted")
 
-    def _confirm(self):
-        e = self.bundle.get("employee") or {}
-        if QMessageBox.question(self, "확정", f"{e.get('name', '')} {e.get('rank', '')}의 {st.month_label(self.month)} "
-                                f"정산을 확정할까요?\n확정 후에는 직원이 수정할 수 없습니다.") == QMessageBox.Yes:
-            self.save("confirmed")
-
     def save(self, status: str | None = None):
-        if self.locked or not self.loaded or self.employee_id is None or not self.btn_save.isEnabled():
-            return
+        """바로 저장(제출 · 확정 해제 · Ctrl+S). 평소에는 고치면 저절로 저장된다(_save auto)."""
+        self._save(status=status)
+
+    def flush(self):
+        """고친 것이 남았으면 지금 저장을 보낸다(다른 달 · 다른 직원으로 넘어갈 때) — 기다리지 않는다."""
+        if self.dirty and not self.locked and self.loaded:
+            self._save(auto=True, force=True)
+            self.dirty = False                          # 보냈다 — 넘어가는 정산서는 다시 보내지 않는다
+
+    def flush_sync(self, ask: bool = True) -> bool:
+        """창을 닫을 때 — 고친 것을 저장하고 끝날 때까지 기다린다. 못 했으면 False(닫을지 묻는다)."""
+        self._autosave.stop()
         self.tbl.setCurrentCell(-1, -1)                 # 고치던 칸을 먼저 넣는다
-        if status is None and self.status == "none":
-            status = "draft"
-        data = st.payload(self.items, self.promo_level, self.promo_amount, self.card,
+        if not (self.dirty and not self.locked and self.loaded and self.employee_id is not None):
+            try:
+                self._pool.submit(lambda: None).result(timeout=30)   # 보낸 자동 저장이 끝날 때까지는 기다린다
+            except Exception:
+                pass
+            return True
+        data = self._payload(None if self.status != "none" else "draft")
+        eid, m = self.employee_id, self.month
+        try:
+            self._pool.submit(lambda: self.s.save(eid, m, data)).result(timeout=40)
+        except Exception as e:                           # 인터넷 · 서버 — 닫을지 묻는다
+            if not ask:
+                return True
+            return QMessageBox.question(self, "직원 정산", f"정산서를 저장하지 못했습니다.\n{e}\n\n저장하지 않고 닫을까요?"
+                                        ) == QMessageBox.Yes
+        self._set_dirty(False)
+        self._autosave.stop()
+        return True
+
+    def _payload(self, status):
+        return st.payload(self.items, self.promo_level, self.promo_amount, self.card,
                           self.ed_memo.toPlainText(), status=status,
                           rate=self.rate if self.is_admin else None, desk_fee=self.desk if self.is_admin else None)
-        eid, m = self.employee_id, self.month
-        self._busy(True)
-        self._msg("저장 중…")
-        done = {"submitted": "제출되었습니다.", "confirmed": "확정되었습니다."}.get(status or "", "저장되었습니다.")
+
+    def _save(self, status: str | None = None, auto: bool = False, force: bool = False):
+        if self.locked or not self.loaded or self.employee_id is None:
+            return
+        if auto and not self.dirty:
+            return
+        if auto and self._saving and not force:
+            self._autosave.start()                      # 앞 저장이 아직 — 끝난 뒤에 다시
+            return
+        self._autosave.stop()
+        if not auto:
+            self.tbl.setCurrentCell(-1, -1)             # 단추로 저장할 때만 고치던 칸을 먼저 넣는다
+        if status is None and self.status == "none":
+            status = "draft"
+        data = self._payload(status)
+        eid, m, rev, gen = self.employee_id, self.month, self._rev, self._gen
+        self._saving = True
+        self.lbl_dirty.setVisible(True)
+        done = {"submitted": "제출되었습니다.", "confirmed": "확정되었습니다."}.get(status or "", "자동 저장됨")
+
+        def work():
+            return self.s.save(eid, m, data)
 
         def ok(b):
-            self._busy(False)
-            self.set_bundle(b or {})
+            self._saving = False
+            if gen != self._gen:                        # 그새 다른 정산서로 넘어갔다 — 화면은 그대로
+                return
+            sv_ = (b or {}).get("settlement") or {}
+            if sv_:
+                self.bundle["settlement"] = sv_
+                self.status = sv_.get("status") or self.status
+            elif status:
+                self.status = status
+            self.locked = self.status == "confirmed" and not self.is_admin
+            if rev == self._rev:                        # 보낸 뒤로 더 고친 것이 없다
+                self._set_dirty(False)
+            self._paint_status()
             self._msg(f"{done} ({datetime.now().strftime('%H:%M')})", good=True)
             self.saved.emit()
-        _bg(self, self._relay, lambda: self.s.save(eid, m, data), ok, self._failed)
+
+        def bad(err):
+            self._saving = False
+            if gen != self._gen:
+                return
+            self._msg(f"자동 저장하지 못했습니다 — 잠시 뒤 다시 합니다. ({err})", bad=True)
+            if self.dirty:
+                self._autosave.start(15000)             # 15초 뒤 다시
+        _bg_q(self._pool, self._relay, work, ok, bad)
 
     def _busy(self, on: bool):
-        for b in (self.btn_save, self.btn_submit, self.btn_confirm, self.btn_unconfirm, self.btn_reload):
+        for b in (self.btn_submit, self.btn_unconfirm, self.btn_reload):
             b.setEnabled(not on)
 
     def _msg(self, text, good=False, bad=False):
@@ -714,11 +861,10 @@ class SettleEditor(QWidget):
         self.lbl_msg.setText(text)
 
     def ask_leave(self) -> bool:
-        """저장 안 한 것이 있으면 묻는다 — 떠나도 되면 True."""
-        if not self.dirty:
-            return True
-        return QMessageBox.question(self, "직원 정산", "저장되지 않은 변경사항이 있습니다. 저장하지 않고 넘어갈까요?"
-                                    ) == QMessageBox.Yes
+        """다른 달 · 다른 직원으로 넘어갈 때 — 고친 것은 저장을 보내고 넘어간다(묻지 않는다 · v1.70.0 자동 저장)."""
+        self.tbl.setCurrentCell(-1, -1)
+        self.flush()
+        return True
 
 
 SUM_COLS = ["이름", "상태", "용품지원\n대납/페이백", "AG 수수료\n대리점수당", "예상금액\n<공제전>", "실 지급\n급여액",
@@ -784,12 +930,14 @@ class SummaryPage(QWidget):
         self.sm = st.summarize(bundles or [])
         rows, t, a = self.sm["rows"], self.sm["totals"], self.sm["averages"]
         self.tbl.setRowCount(len(rows) + 2)
+        today = datetime.now().astimezone().date()
         for r, x in enumerate(rows):
-            upd = ""
+            upd, fresh = "", False
             if x.get("updated_at"):
                 try:
                     d = datetime.fromisoformat(str(x["updated_at"]).replace("Z", "+00:00")).astimezone()
                     upd = d.strftime("%m/%d %H:%M")
+                    fresh = d.date() == today
                 except ValueError:
                     upd = ""
             vals = [f"{x['name']} {x['rank']}", st.STATUS_LABEL.get(x["status"], x["status"]), st.won(x["support"]),
@@ -800,12 +948,15 @@ class SummaryPage(QWidget):
                 it.setData(Qt.UserRole, x["id"])
                 if x["memo"]:
                     it.setToolTip(x["memo"])
-                if c >= 2:
-                    it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter if c < 7 else Qt.AlignCenter)
+                # 글자(이름 · 상태 · 최근 수정)는 가운데, 숫자는 오른쪽(v1.70.0)
+                it.setTextAlignment((Qt.AlignRight if 2 <= c <= 9 else Qt.AlignHCenter) | Qt.AlignVCenter)
                 if c == 1:
                     tone = STATUS_TONE.get(x["status"], "gray")
                     it.setForeground(QColor(theme.strong(tone)))
-                    it.setTextAlignment(Qt.AlignCenter)
+                if c == 10 and fresh:                  # 오늘 고친 정산서 — 노랗게(v1.70.0 지점장 요청)
+                    it.setBackground(QColor(theme.row_tint("yellow")))
+                    it.setForeground(QColor(theme.c("text")))
+                    it.setToolTip((x["memo"] + "\n" if x["memo"] else "") + "오늘 수정됨")
                 if c == 5:
                     f = it.font()
                     f.setBold(True)
@@ -823,8 +974,7 @@ class SummaryPage(QWidget):
                 f.setBold(True)
                 it.setFont(f)
                 it.setBackground(QColor(theme.strong_bg("gray")))
-                if c >= 2:
-                    it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter if c < 7 else Qt.AlignCenter)
+                it.setTextAlignment((Qt.AlignRight if 2 <= c <= 9 else Qt.AlignHCenter) | Qt.AlignVCenter)
                 self.tbl.setItem(len(rows) + i, c, it)
         sub = len([x for x in rows if x["status"] == "submitted"])
         conf = len([x for x in rows if x["status"] == "confirmed"])
@@ -857,7 +1007,7 @@ class SummaryPage(QWidget):
         self.lbl_msg.setText(f"저장했습니다 — {path}")
 
 
-STAFF_COLS = ["이름", "직급", "개별 지급률(%)", "책상비", "권한", "사용", "구글 계정"]
+STAFF_COLS = ["이름", "직급", "지급률", "책상비", "권한", "사용", "구글 계정"]
 
 
 class StaffPage(QWidget):
@@ -872,7 +1022,7 @@ class StaffPage(QWidget):
         v = QVBoxLayout(self)
         v.setContentsMargins(0, 0, 0, 0)
         v.addWidget(_label("사용을 끄면 정산 메뉴가 사라지고 다음 달 현황에서 빠집니다(지난 정산 기록은 그대로). "
-                           "구글 계정은 지점장이 [회원 목록]에서 이어 줍니다. 개별 지급률을 비우면 직급 기준(사원·주임·"
+                           "구글 계정은 지점장이 [회원 목록]에서 이어 줍니다. 지급률이 '자동'이면 직급 기준(사원·주임·"
                            "대리 40%, 그 위 50%)입니다.", sub=True))
         self.tbl = QTableWidget(0, len(STAFF_COLS))
         self.tbl.setHorizontalHeaderLabels(STAFF_COLS)
@@ -915,9 +1065,18 @@ class StaffPage(QWidget):
         rank.setCurrentText(e.get("rank") or "주임")
         self.tbl.setCellWidget(r, 1, rank)
         ro = e.get("rate_override")
-        rate = QLineEdit("" if ro is None else st.pct(ro).rstrip("%"))
-        rate.setPlaceholderText(f"자동({st.pct(st.rank_rate(rank.currentText()))})")
-        rank.currentTextChanged.connect(lambda t, ed=rate: ed.setPlaceholderText(f"자동({st.pct(st.rank_rate(t))})"))
+        # 지급률은 40% · 50% 둘 중에서만 고른다(v1.70.0 지점장 요청). '자동' = 직급 기준.
+        rate = QComboBox()
+        rate.addItem(f"자동({st.pct(st.rank_rate(rank.currentText()))})", None)
+        for x in st.RATES:
+            rate.addItem(st.pct(x), x)
+        if ro is not None:
+            i = next((k for k in range(1, rate.count()) if abs(rate.itemData(k) - st.num(ro)) < 1e-9), -1)
+            if i < 0:                                  # 예전에 넣어 둔 다른 값 — 그대로 보이게만
+                rate.addItem(st.pct(ro) + " (예전 값)", st.num(ro))
+                i = rate.count() - 1
+            rate.setCurrentIndex(i)
+        rank.currentTextChanged.connect(lambda t, cb=rate: cb.setItemText(0, f"자동({st.pct(st.rank_rate(t))})"))
         self.tbl.setCellWidget(r, 2, rate)
         desk = QLineEdit(f"{st.js_round(e.get('desk_fee', 400000)):,}")
         self.tbl.setCellWidget(r, 3, desk)
@@ -943,10 +1102,10 @@ class StaffPage(QWidget):
 
     def _row_data(self, r: int) -> dict:
         w = self.tbl.cellWidget
-        rate = w(r, 2).text().strip()
+        rate = w(r, 2).currentData()
         return {"id": self.tbl.item(r, 0).data(Qt.UserRole) or "", "name": (self.tbl.item(r, 0).text() or "").strip(),
                 "rank": w(r, 1).currentText(), "role": w(r, 4).currentData(),
-                "rate_override": "" if not rate else parse_num(rate) / 100,
+                "rate_override": "" if rate is None else float(rate),
                 "desk_fee": parse_num(w(r, 3).text()), "active": w(r, 5).isChecked()}
 
     @staticmethod
@@ -1104,7 +1263,8 @@ class SettleWindow(QWidget):
             self.editor.load(self.editor.employee_id, m)
 
     def closeEvent(self, ev):                   # noqa: N802
-        if not self.editor.ask_leave():
+        # X 를 눌러도 고친 것은 저장하고 닫는다(v1.70.0 지점장 요청)
+        if not self.editor.flush_sync():
             ev.ignore()
             return
         super().closeEvent(ev)
@@ -1325,6 +1485,16 @@ class SettleMenu(QObject):
         self.btn.setVisible(bool(ok))
         if not ok or (self.win is not None and self.win.is_admin != self.session.is_admin and not self.win.isVisible()):
             self._close_window()                 # 권한이 없어졌다 / 직원 ↔ 관리자가 바뀌었다(다음에 새로 연다)
+
+    def shutdown(self) -> None:
+        """프로그램을 끌 때 — 열린 정산서에 고친 것이 남았으면 저장하고 끈다(못 하면 묻지 않고 그냥 · v1.70.0)."""
+        w = self.win
+        if w is None or not w.editor.dirty:
+            return
+        try:
+            w.editor.flush_sync(ask=False)               # 끄는 중 — 묻지 않는다
+        except Exception:
+            pass
 
     def _close_window(self) -> None:
         w, self.win = self.win, None

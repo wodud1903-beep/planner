@@ -1,0 +1,831 @@
+// 직원 정산(v1.70.0) — PC 일정관리기 · 업무자료검색의 [직원 정산] 을 웹에서도 보고 고친다(자동 저장).
+// 일정관리기 웹(jyplanner)과 업무자료검색 웹(kbsearch)이 **같은 파일**을 쓴다
+// (kbsearch/web/public/settle.js 는 이 파일의 사본이다 — 고치면 둘 다. 검사가 같은지 본다).
+//
+// 지점장(v1.70.0): "kbsearch와 jyplanner 홈페이지에서도 모두 정산내역 조회가 가능하도록 만들어줘."
+//                   "웹에서 보기만 하는게 아니라 고칠수 있는 권한도 같이 줘."
+//   · 로그인: 웹의 구글 토큰을 정산 서버(Supabase 함수 settle)에 보낸다 → 서버가 구글에 직접 물어 이메일을 정하고,
+//     지점장이 이어 둔 직원이면 정산 세션(12시간)을 준다. 아니면 no_access — 메뉴를 숨긴다(PC 와 같다).
+//   · 그 뒤는 PC 와 같은 st_* 함수(rpc)를 부른다 — 읽기(st_get_settlement · st_admin_month)와 정산서 저장
+//     (st_save_settlement)만. 직원 관리 · 권한 주기는 PC 에서만. 확정 잠금 · 관리자만 지급률/책상비 같은 규칙은
+//     서버 함수가 지킨다(여기서 막는 것은 보기 좋게 하려는 것뿐).
+//   · 저장은 PC 처럼 자동 — 고치고 잠깐 멈추면 · 다른 달/직원으로 넘어갈 때 · 화면을 닫거나 숨길 때.
+//   · 계산식은 PC settle.py(= 홈페이지 calc.ts)를 한 줄씩 옮겼다(검사가 PC 와 같은 값을 내는지 본다).
+//   · 직원은 내 정산서, 관리자는 정산 현황(직원별 합계) + 직원을 눌러 그 사람 정산서.
+
+export const SB_URL = "https://tviswxsnhmsgwbujrlbk.supabase.co";
+export const LOGIN_URL = SB_URL + "/functions/v1/settle";
+export const RPC_URL = SB_URL + "/rest/v1/rpc/";
+export const KEY = "sb_publishable_RYwAEsQlsiGhAgy_rAnOOA_4e6K24un";   // 공개용 열쇠(PC settle.KEY 와 같다)
+
+// ------------------------------------------------------------------ 계산(PC settle.py 그대로)
+export const CARD_PAYMENT = { "미결제": 0, "1개월": -66000, "3개월": -198000, "6개월": -396000, "1년": -792000 };
+export const STATUS_LABEL = { none: "미작성", draft: "작성중", submitted: "제출완료", confirmed: "확정" };
+export const PROMO_LEVELS = ["미달성", "주임_5대이상", "과장_9대이상", "과장_12대이상", "과장_15대이상", "과장_18대이상",
+  "과장_21대이상", "과장_24대이상"];
+export const DB_ROUTES = ["에이원", "기존거래처", "소개건"];
+export const PRODUCTS = ["렌트", "리스", "할부", "일시불", "중고할부"];
+export const FINANCES = ["KB캐피탈", "현대캐피탈", "농협캐피탈", "하나캐피탈", "신한카드", "우리카드", "현대카드", "BNK캐피탈",
+  "IM캐피탈", "MG캐피탈", "메리츠캐피탈", "롯데캐피탈", "롯데렌터카", "SK렌터카", "JB우리캐피탈", "우리금융캐피탈"];
+export const RATES = [0.4, 0.5];                // 고를 수 있는 지급률(PC 와 같다 — 지점장: "40%, 50% 두가지만")
+export const MIN_ROWS = 5;
+export const AUTOSAVE_MS = 1200;
+const TEXT_FIELDS = ["db_route", "finance", "product", "customer", "car_model"];
+const NUM_FIELDS = ["car_price", "fee", "supplies", "payback", "deduction"];
+
+export function num(v) {
+  if (typeof v === "boolean") return 0;
+  if (typeof v === "number") return Number.isFinite(v) ? v : 0;
+  if (v == null || String(v).trim() === "") return 0;
+  const s = String(v).trim();
+  if (!/^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(s)) return 0;     // 파이썬 float() 처럼 — '1,000' 은 0
+  const f = Number(s);
+  return Number.isFinite(f) ? f : 0;
+}
+export const jsRound = (v) => Math.floor(num(v) + 0.5);
+export const rankRate = (rank) => (["사원", "주임", "대리"].includes(rank) ? 0.4 : 0.5);
+export function pct(rate) {
+  const v = jsRound(num(rate) * 1000) / 10;
+  return v.toFixed(1).replace(/0$/, "").replace(/\.$/, "") + "%";
+}
+export function won(v) {
+  const r = jsRound(v);
+  return r === 0 ? "-" : r.toLocaleString("en-US");
+}
+export function monthLabel(m) {
+  const [y, mm] = String(m || "").split("-");
+  return `${y}년 ${Number(mm)}월`;
+}
+export function thisMonth(d = new Date()) {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+}
+export function shiftMonth(m, k) {
+  const [y, mm] = m.split("-").map(Number);
+  const t = y * 12 + (mm - 1) + k;
+  return `${String(Math.floor(t / 12)).padStart(4, "0")}-${String((t % 12) + 1).padStart(2, "0")}`;
+}
+export const validMonth = (m) => /^\d{4}-(0[1-9]|1[0-2])$/.test(String(m || ""));
+
+/** 서버 항목 → 보기용(빈 글자 · 숫자로). 웹은 보기만 하므로 빈 줄을 채우지 않는다. */
+export function cleanItems(items) {
+  return (items || []).map((a) => {
+    const it = {};
+    for (const k of TEXT_FIELDS) it[k] = String(a[k] || "");
+    for (const k of NUM_FIELDS) it[k] = num(a[k]);
+    return it;
+  });
+}
+
+export const blankItem = () => ({ db_route: "", finance: "", product: "", customer: "", car_model: "",
+  car_price: 0, fee: 0, supplies: 0, payback: 0, deduction: 0 });
+export const isBlank = (it) => !TEXT_FIELDS.some((k) => String(it[k] || "").trim())
+  && !NUM_FIELDS.some((k) => num(it[k]));
+/** 편집용 — 5줄은 채운다(PC clean_items). */
+export function editItems(items) {
+  const out = cleanItems(items);
+  while (out.length < MIN_ROWS) out.push(blankItem());
+  return out;
+}
+/** 입력칸 숫자 — '1,234' · '-50,000' · '' (PC parse_num 과 같다: 숫자 · 점 · 빼기만 본다). */
+export function parseNum(text) {
+  const c = String(text || "").replace(/[^0-9.\-]/g, "");
+  const neg = c.startsWith("-");
+  const body = c.replace(/-/g, "");
+  const f = body ? Number(body) : 0;
+  const v = Number.isFinite(f) ? f : 0;
+  return neg ? -v : v;
+}
+/** 저장할 내용 — PC settle.payload 와 같다(빈 줄은 뺀다). */
+export function payload(items, promoLevel, promoAmount, cardPayment, memo, { status = null, rate = null, deskFee = null } = {}) {
+  const d = {
+    promo_level: promoLevel || "미달성", promo_amount: num(promoAmount),
+    card_payment: cardPayment in CARD_PAYMENT ? cardPayment : "미결제", memo: memo || "",
+    items: items.filter((it) => !isBlank(it)).map((it) => {
+      const o = {};
+      for (const k of TEXT_FIELDS) o[k] = String(it[k] || "").trim();
+      for (const k of NUM_FIELDS) o[k] = num(it[k]);
+      return o;
+    }),
+  };
+  if (status) d.status = status;
+  if (rate != null) d.rate = num(rate);
+  if (deskFee != null) d.desk_fee = num(deskFee);
+  return d;
+}
+
+export function calcRow(fee, supplies, payback, rate) {
+  const e = num(fee), g = num(supplies), h = num(payback);
+  const i = 1.1 * e, j = i - g, k = j / 1.1, l = k - h, m = l * rate, n = 0.033 * m, o = l * rate;
+  return { I: i, K: j, L: k, N: l, O: m, P: n, Q: o, R: o - n };
+}
+const isCar = (it) => String(it.product || "").trim() !== "";
+const isRent = (it) => /렌트|리스/.test(String(it.product || ""));
+
+export function calcSettlement(items, rate, deskFee, promoAmount, cardPayment) {
+  const g = num(rate);
+  items = items || [];
+  const rows = items.map((a) => calcRow(a.fee, a.supplies, a.payback, g));
+  const promo = calcRow(promoAmount, 0, 0, 0.5);
+  const sum = (arr, f) => arr.reduce((s, x) => s + f(x), 0);
+  const sumQ = sum(rows, (r) => r.Q) + promo.Q;
+  const sumR = sum(rows, (r) => r.R) + promo.R;
+  const sumTax = sum(rows, (r) => r.P) + promo.P;
+  const itemDeduction = sum(items, (a) => num(a.deduction));
+  const cardDeduction = CARD_PAYMENT[cardPayment || ""] || 0;
+  const sumS = itemDeduction + cardDeduction;
+  const desk = num(deskFee);
+  const support = sum(items, (a) => num(a.supplies) + num(a.payback));
+  const ag = sum(items, (a) => num(a.fee)) + num(promoAmount);
+  const cars = items.filter(isCar);
+  const rentLease = cars.filter(isRent).length;
+  const dealFee = sum(cars, (a) => num(a.fee));
+  return { rows, promo, sumQ, sumR, sumTax, itemDeduction, cardDeduction, sumS, deskFee: desk,
+           final: sumR - desk + 0.5 * sumS, support, ag, expected: ag - support, rentLease,
+           installment: cars.length - rentLease, cars: cars.length, dealFee,
+           avgPerCar: cars.length ? dealFee / cars.length : 0 };
+}
+
+export function bundleRate(b) {
+  const s = (b && b.settlement) || {}, e = (b && b.employee) || {};
+  return s.rate != null ? num(s.rate) : num(e.rate);
+}
+export function bundleDesk(b) {
+  const s = (b && b.settlement) || {}, e = (b && b.employee) || {};
+  return s.desk_fee != null ? num(s.desk_fee) : num(e.desk_fee);
+}
+
+/** 관리자 '정산 현황' — PC summarize 와 같다(정산서가 없는 직원의 실 지급액은 0). */
+export function summarize(bundles) {
+  const rows = (bundles || []).map((b) => {
+    const s = b.settlement, e = b.employee || {};
+    const c = calcSettlement(b.items || [], s && s.rate != null ? num(s.rate) : num(e.rate),
+                             s ? num(s.desk_fee) : 0, num((s || {}).promo_amount), (s || {}).card_payment || "미결제");
+    return { id: e.id, name: e.name || "", rank: e.rank || "", status: (s || {}).status || "none",
+             updated_at: (s || {}).updated_at || null, support: c.support, ag: c.ag, expected: c.expected,
+             final: s ? c.final : 0, avgPerCar: c.avgPerCar, rentLease: c.rentLease, installment: c.installment,
+             cars: c.cars, dealFee: c.dealFee, memo: (s || {}).memo || "" };
+  });
+  const tot = (k) => rows.reduce((a, r) => a + num(r[k]), 0);
+  const n = rows.length || 1;
+  const totals = {};
+  for (const k of ["support", "ag", "expected", "final", "rentLease", "installment", "cars", "dealFee"]) totals[k] = tot(k);
+  totals.avgPerCar = totals.cars ? totals.dealFee / totals.cars : 0;
+  const averages = {};
+  for (const k of ["support", "ag", "expected", "final", "cars"]) averages[k] = totals[k] / n;
+  return { rows, totals, averages };
+}
+
+/** 그 시각이 오늘(이 기기 시계)인가 — 정산 현황 '최근 수정' 을 노랗게(PC 와 같다). */
+export function isToday(iso, now = new Date()) {
+  if (!iso) return false;
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return false;
+  return d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
+}
+
+// ------------------------------------------------------------------ 서버
+export const ERRORS = {
+  no_access: "직원 정산 권한이 없는 계정입니다. 지점장에게 권한을 요청해 주세요.",
+  unauthorized: "정산 로그인이 끝났습니다. 다시 열어 주세요.",
+  forbidden: "이 작업을 할 권한이 없습니다.",
+  locked: "관리자가 확정한 정산서라 고칠 수 없습니다. 수정이 필요하면 관리자에게 요청하세요.",
+  not_found: "직원을 찾지 못했습니다.",
+  auth: "구글 로그인을 확인하지 못했습니다. 다시 로그인해 주세요.",
+  signin: "구글 로그인 후 볼 수 있습니다.",
+  net: "서버에 닿지 못했습니다 — 인터넷 연결을 확인해 주세요.",
+};
+export class SettleError extends Error {
+  constructor(code, text = "") {
+    super(text || ERRORS[code] || `서버 오류(${code})`);
+    this.code = code;
+  }
+}
+// 웹이 부르는 함수 — 정산서 보기 · 저장만(직원 관리 · 권한은 PC 에서만)
+const FNS = new Set(["st_get_settlement", "st_admin_month", "st_save_settlement", "st_logout"]);
+
+/** 정산 세션 — getToken() 은 구글 접근 토큰(문자열)이나 null(로그인 전). */
+export function client(getToken, fetchFn = (...a) => fetch(...a)) {
+  let token = "", me = null;
+  async function login() {
+    const g = await getToken();
+    if (!g) throw new SettleError("signin");
+    let r;
+    try {
+      r = await fetchFn(LOGIN_URL, { method: "POST", headers: { "x-google-token": g, apikey: KEY,
+                                                                "Content-Type": "application/json" },
+                                     body: JSON.stringify({ action: "st_login" }) });
+    } catch (e) { throw new SettleError("net"); }
+    const j = await r.json().catch(() => ({}));
+    if (r.status === 200 && j.token) { token = String(j.token); me = j.employee || {}; return me; }
+    if (r.status === 403 || j.error === "no_access") throw new SettleError("no_access");
+    if (r.status === 401) throw new SettleError("auth");
+    throw new SettleError(j.error || "http", `정산 서버 오류(HTTP ${r.status})`);
+  }
+  async function call(fn, args, keepalive = false) {
+    if (!FNS.has(fn)) throw new SettleError("forbidden");
+    let r;
+    try {
+      r = await fetchFn(RPC_URL + fn, { method: "POST", headers: { apikey: KEY, Authorization: "Bearer " + KEY,
+                                                                   "Content-Type": "application/json" },
+                                        body: JSON.stringify({ p_token: token, ...args }), keepalive });
+    } catch (e) { throw new SettleError("net"); }
+    if (r.status >= 200 && r.status < 300) return r.json().catch(() => null);
+    const j = await r.json().catch(() => ({}));
+    const msg = String(j.message || "");
+    const code = Object.keys(ERRORS).find((k) => new RegExp(`\\b${k}\\b`).test(msg));
+    throw new SettleError(code || "http", code ? "" : `정산 서버 오류(HTTP ${r.status})`);
+  }
+  async function rpc(fn, args = {}, keepalive = false) {
+    if (!token) await login();
+    try { return await call(fn, args, keepalive); } catch (e) { if (e.code !== "unauthorized") throw e; }
+    await login();                               // 세션이 끝났다(12시간) — 한 번만 다시
+    return call(fn, args, keepalive);
+  }
+  return {
+    login,
+    get me() { return me; },
+    get isAdmin() { return !!me && me.role === "admin"; },
+    get: async (eid, m) => (await rpc("st_get_settlement", { p_employee_id: eid, p_month: m })) || {},
+    adminMonth: async (m) => (await rpc("st_admin_month", { p_month: m })) || [],
+    /** 정산서 저장 — keepalive: 화면을 닫는 중에도 끝까지 보낸다. */
+    save: async (eid, m, data, { keepalive = false } = {}) =>
+      (await rpc("st_save_settlement", { p_employee_id: eid, p_month: m, p_data: data }, keepalive)) || {},
+    /** 이 계정이 정산을 볼 수 있나 — true / false(권한 없음 · 로그인 전) / null(서버에 못 닿음). */
+    async check() {
+      try { await login(); return true; } catch (e) {
+        if (["no_access", "auth", "signin"].includes(e.code)) { token = ""; me = null; return false; }
+        return null;
+      }
+    },
+    reset() { token = ""; me = null; },
+  };
+}
+
+// ------------------------------------------------------------------ 화면
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
+  ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+// 칸 — PC 정산서와 같은 순서(계산 상세 칸은 뺐다). 글자는 가운데 · 숫자는 오른쪽(v1.70.0 지점장 요청)
+const COLS = [
+  ["no", "No", "t", 3], ["db_route", "DB경로", "t", 7], ["finance", "진행금융사", "t", 8], ["product", "상품", "t", 6],
+  ["customer", "대표자명 / 사업자명", "t", 11], ["car_model", "차종", "t", 8], ["car_price", "차량가액", "n", 8],
+  ["fee", "수수료<br>(VAT제외)", "n", 8], ["supplies", "계산서 발행<br>용품비", "n", 7],
+  ["payback", "페이백/용품비<br>/보증금 등", "n", 8], ["deduction", "개인 차비/<br>실적이관", "n", 7],
+  ["P", "소득세", "n", 6], ["Q", "원지급액", "n", 7], ["R", "최종", "n", 7],
+];
+
+const CSS = `
+.stl{--stl-line:rgba(127,127,127,.28);--stl-head:rgba(127,127,127,.10);--stl-calc:rgba(127,127,127,.06);
+  --stl-bad:#d1344a;--stl-today:rgba(255,213,0,.42);font-variant-numeric:tabular-nums}
+.stl .stl-bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0 0 12px}
+.stl .stl-bar .stl-grow{flex:1}
+.stl button.stl-b{min-height:34px;padding:0 12px;border-radius:999px;border:1px solid var(--stl-line);
+  background:transparent;color:inherit;font:inherit;cursor:pointer}
+.stl button.stl-b[aria-pressed="true"]{font-weight:700;background:var(--stl-head)}
+.stl button.stl-b:disabled{opacity:.45;cursor:default}
+.stl .stl-month{font-weight:700;font-size:16px;min-width:7.5em;text-align:center}
+.stl select{min-height:34px;border-radius:8px;border:1px solid var(--stl-line);background:transparent;color:inherit;
+  font:inherit;padding:0 8px}
+.stl select option{color:#111}
+.stl .stl-kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin:0 0 12px}
+.stl .stl-kpi{border:1px solid var(--stl-line);border-radius:10px;padding:10px 12px}
+.stl .stl-kpi i{display:block;font-style:normal;font-size:12px;opacity:.72}
+.stl .stl-kpi b{display:block;font-size:20px;margin:2px 0}
+.stl .stl-kpi small{font-size:11px;opacity:.72}
+.stl .stl-kpi.hero{border-width:2px}
+.stl .stl-scroll{overflow-x:auto;-webkit-overflow-scrolling:touch;border:1px solid var(--stl-line);border-radius:10px}
+.stl table{border-collapse:collapse;width:100%;min-width:max-content;font-size:13px}
+.stl th,.stl td{border:1px solid var(--stl-line);padding:6px 8px;white-space:nowrap;text-align:center}
+.stl th{background:var(--stl-head);font-weight:600;font-size:12px;line-height:1.3}
+.stl td.n{text-align:right}
+.stl td.c{background:var(--stl-calc)}
+.stl td.neg{color:var(--stl-bad)}
+.stl tr.sum td{font-weight:700;background:var(--stl-head)}
+.stl tr.lbl td.l{font-weight:700}
+.stl tr.click{cursor:pointer}
+.stl tr.click:hover td{background:var(--stl-head)}
+.stl td.today{background:var(--stl-today)}
+.stl .stl-badge{display:inline-block;border-radius:9px;padding:2px 10px;font-weight:700;font-size:12px;
+  background:var(--stl-head)}
+.stl .stl-badge.draft{color:#b86a0c}.stl .stl-badge.submitted{color:#2c6fb5}.stl .stl-badge.confirmed{color:#2e7d32}
+.stl .stl-low{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px;margin-top:12px}
+.stl .stl-box{border:1px solid var(--stl-line);border-radius:10px;padding:10px 12px}
+.stl .stl-box h4{margin:0 0 6px;font-size:14px}
+.stl .stl-pay{display:grid;grid-template-columns:1fr auto;gap:4px 12px;font-size:13.5px}
+.stl .stl-pay .n{text-align:right}
+.stl .stl-pay .fin{font-weight:700;font-size:15px}
+.stl .stl-memo{white-space:pre-wrap;font-size:13.5px;min-height:1.4em}
+.stl .stl-note{font-size:12.5px;opacity:.75;margin:8px 0 0}
+.stl .stl-msg{padding:24px 8px;text-align:center;opacity:.8}
+.stl .stl-msg.bad{color:var(--stl-bad);opacity:1}
+.stl h3.stl-t{margin:0;font-size:16px}
+.stl td.in{padding:0}
+.stl td.in input,.stl td.in select{width:100%;min-width:0;box-sizing:border-box;border:0;background:transparent;
+  color:inherit;font:inherit;padding:6px 6px;text-align:center;min-height:32px}
+.stl td.in input.n{text-align:right}
+.stl td.in input:focus,.stl td.in select:focus{outline:2px solid #7c6cf0;outline-offset:-2px;background:rgba(124,108,240,.06)}
+.stl td.in input:disabled,.stl td.in select:disabled{opacity:1;-webkit-text-fill-color:currentColor}
+.stl tr.cur td{background:rgba(124,108,240,.08)}
+.stl .stl-edit table{table-layout:fixed}
+.stl .stl-edit col.w3{width:42px}.stl .stl-edit col.w7{width:92px}.stl .stl-edit col.w8{width:104px}
+.stl .stl-edit col.w6{width:86px}.stl .stl-edit col.w11{width:150px}
+.stl .stl-rows{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:8px 0 0}
+.stl .stl-hint{font-size:12px;opacity:.7}
+.stl textarea{width:100%;box-sizing:border-box;min-height:64px;border:1px solid var(--stl-line);border-radius:8px;
+  background:transparent;color:inherit;font:inherit;padding:6px 8px;resize:vertical}
+.stl .stl-etc{display:grid;grid-template-columns:auto 1fr;gap:6px 10px;align-items:center;font-size:13.5px}
+.stl .stl-etc input{min-height:32px;border:1px solid var(--stl-line);border-radius:8px;background:transparent;
+  color:inherit;font:inherit;padding:0 8px;text-align:right}
+.stl .stl-foot{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:12px}
+.stl .stl-foot .stl-grow{flex:1}
+.stl .stl-dirty{color:#b86a0c;font-weight:700;font-size:13px}
+.stl .stl-ok{color:#2e7d32;font-size:13px}.stl .stl-err{color:var(--stl-bad);font-size:13px}
+.stl .stl-notice{border-radius:8px;padding:8px 12px;margin:0 0 10px;background:var(--stl-head);font-size:13.5px}
+.stl button.stl-b.pri{background:#2c6fb5;color:#fff;border-color:transparent;font-weight:700}
+`;
+
+function addCss(doc) {
+  if (doc.getElementById("stl-css")) return;
+  const st = doc.createElement("style");
+  st.id = "stl-css";
+  st.textContent = CSS;
+  doc.head.appendChild(st);
+}
+
+const cls = (v) => (num(v) < 0 ? " neg" : "");
+const nTd = (v, calc = false, show = true) => `<td class="n${calc ? " c" : ""}${cls(v)}">${show ? esc(won(v)) : ""}</td>`;
+
+/** 정산서 한 장 — 표 · KPI · 지급액 계산 · 메모(보기만). */
+export function sheetHtml(b, month) {
+  const s = (b && b.settlement) || null, e = (b && b.employee) || {};
+  const items = cleanItems((b && b.items) || []);
+  const rate = bundleRate(b), desk = bundleDesk(b);
+  const promoAmount = num((s || {}).promo_amount), card = (s || {}).card_payment || "미결제";
+  const w = calcSettlement(items, rate, desk, promoAmount, card);
+  const status = (s || {}).status || "none";
+  const head = COLS.map(([, t]) => `<th>${t}</th>`).join("");
+  let body = "";
+  items.forEach((it, r) => {
+    const row = w.rows[r];
+    body += "<tr>" + COLS.map(([k, , kind]) => {
+      if (k === "no") return `<td>${r + 1}</td>`;
+      if (kind === "t") return `<td>${esc(it[k])}</td>`;
+      if (k in row) return nTd(row[k], true);
+      return `<td class="n${cls(it[k])}">${it[k] ? esc(won(it[k])) : ""}</td>`;
+    }).join("") + "</tr>";
+  });
+  if (!items.length) body += `<tr><td colspan="${COLS.length}">입력한 줄이 없습니다.</td></tr>`;
+  const at = (k) => COLS.findIndex((c) => c[0] === k);
+  const blank = (from, to, calc = false) => Array.from({ length: to - from }, () => `<td${calc ? ' class="c"' : ""}></td>`).join("");
+  // P — 프로모션(50% 지급)
+  body += `<tr class="lbl"><td>P</td><td class="l" colspan="2">프로모션 (50% 지급)</td>`
+    + `<td colspan="3">${esc((s || {}).promo_level || "미달성")}</td>${blank(at("car_price"), at("fee"))}`
+    + `<td class="n">${promoAmount ? esc(won(promoAmount)) : ""}</td>${blank(at("supplies"), at("P"))}`
+    + nTd(w.promo.P, true) + nTd(w.promo.Q, true) + nTd(w.promo.R, true) + "</tr>";
+  // C — 카판결제 여부
+  body += `<tr class="lbl"><td>C</td><td class="l" colspan="2">카판결제 여부</td><td colspan="3">${esc(card)}</td>`
+    + `${blank(at("car_price"), at("deduction"))}${nTd(w.cardDeduction)}${blank(at("P"), COLS.length, true)}</tr>`;
+  const sumOf = (k) => items.reduce((a, x) => a + num(x[k]), 0);
+  body += `<tr class="sum"><td colspan="${at("fee")}">합 계</td>${nTd(w.ag)}${nTd(sumOf("supplies"))}`
+    + `${nTd(sumOf("payback"))}${nTd(w.sumS)}${nTd(w.sumTax)}${nTd(w.sumQ)}${nTd(w.sumR)}</tr>`;
+  const cardTxt = w.cardDeduction ? ` + 카판 ${won(w.cardDeduction)}` : "";
+  return `
+    <div class="stl-kpis">
+      <div class="stl-kpi"><i>차량 대수</i><b>${w.cars}대</b><small>렌트/리스 ${w.rentLease} · 할부/일시불 ${w.installment}</small></div>
+      <div class="stl-kpi"><i>수수료 합계 (AG/대리점수당)</i><b>${esc(won(w.ag))}원</b><small>용품지원/페이백 ${esc(won(w.support))}원</small></div>
+      <div class="stl-kpi"><i>원지급액 합계 (${esc(pct(rate))})</i><b>${esc(won(w.sumQ))}원</b><small>소득세 3.3% ${esc(won(w.sumTax))}원</small></div>
+      <div class="stl-kpi hero"><i>최종 지급액</i><b>${esc(won(w.final))}원</b><small>책상비 · 차비 반영</small></div>
+    </div>
+    <div class="stl-bar"><h3 class="stl-t">수수료 지급 정산서</h3>
+      <span>${esc(e.name || "")} ${esc(e.rank || "")} · 지급률 ${esc(pct(rate))} · ${esc(monthLabel(month))}</span>
+      <span class="stl-grow"></span><span class="stl-badge ${esc(status)}">${esc(STATUS_LABEL[status] || status)}</span></div>
+    <div class="stl-scroll"><table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>
+    <div class="stl-low">
+      <div class="stl-box"><h4>지급액 계산</h4><div class="stl-pay">
+        <span>원지급액 합계</span><span class="n">${esc(won(w.sumQ))}</span>
+        <span>소득세 (3.3%)</span><span class="n">−${esc(won(w.sumTax))}</span>
+        <span>최종 합계 (세후)</span><span class="n">${esc(won(w.sumR))}</span>
+        <span>책상비</span><span class="n">−${esc(won(w.deskFee))}</span>
+        <span>차비/실적이관 ${esc(jsRound(w.itemDeduction).toLocaleString("en-US"))}${esc(cardTxt)} × 50%</span>
+        <span class="n${cls(w.sumS)}">${esc(won(0.5 * w.sumS))}</span>
+        <span class="fin">최종 지급액</span><span class="n fin">${esc(won(w.final))}원</span></div></div>
+      <div class="stl-box"><h4>메모 (미 정산 &amp; 미 지급 대수 등)</h4>
+        <div class="stl-memo">${esc((s || {}).memo || "") || '<span style="opacity:.6">메모 없음</span>'}</div></div>
+    </div>
+    <p class="stl-note">관리자가 확정한 정산서라 보기만 됩니다. 수정이 필요하면 관리자에게 요청하세요.</p>`;
+}
+
+const SUM_HEAD = ["이름", "상태", "용품지원<br>대납/페이백", "AG 수수료<br>대리점수당", "예상금액<br>&lt;공제전&gt;",
+  "실 지급<br>급여액", "대당 평균<br>수수료", "렌트<br>/ 리스", "할부<br>/ 일시불", "총 대수", "최근 수정"];
+
+function updText(iso) {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  const p = (x) => String(x).padStart(2, "0");
+  return `${p(d.getMonth() + 1)}/${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+/** 관리자 — 달마다 직원별 합계. 줄을 누르면 그 사람 정산서. '최근 수정' 이 오늘이면 노랗게. */
+export function summaryHtml(sm, month, now = new Date()) {
+  const { rows, totals: t, averages: a } = sm;
+  const dash = (v) => (v ? String(v) : "-");
+  let body = rows.map((x) => `<tr class="click" data-eid="${esc(x.id)}" title="${esc(x.memo ? x.memo + " · " : "")}누르면 정산서">
+      <td>${esc(x.name)} ${esc(x.rank)}</td><td><span class="stl-badge ${esc(x.status)}">${esc(STATUS_LABEL[x.status] || x.status)}</span></td>
+      ${nTd(x.support)}${nTd(x.ag)}${nTd(x.expected)}<td class="n${cls(x.final)}"><b>${esc(won(x.final))}</b></td>${nTd(x.avgPerCar)}
+      <td class="n">${dash(x.rentLease)}</td><td class="n">${dash(x.installment)}</td><td class="n">${dash(x.cars)}</td>
+      <td class="${isToday(x.updated_at, now) ? "today" : ""}"${isToday(x.updated_at, now) ? ' title="오늘 수정됨"' : ""}>${esc(updText(x.updated_at))}</td></tr>`).join("");
+  if (!rows.length) body = `<tr><td colspan="11">직원이 없습니다.</td></tr>`;
+  body += `<tr class="sum"><td>총 금액</td><td></td>${nTd(t.support)}${nTd(t.ag)}${nTd(t.expected)}${nTd(t.final)}`
+    + `${nTd(t.avgPerCar)}<td class="n">${t.rentLease}</td><td class="n">${t.installment}</td><td class="n">${t.cars}</td><td></td></tr>`
+    + `<tr class="sum"><td>평균 금액</td><td></td>${nTd(a.support)}${nTd(a.ag)}${nTd(a.expected)}${nTd(a.final)}`
+    + `<td></td><td></td><td></td><td class="n">${Math.round(a.cars * 10) / 10}</td><td></td></tr>`;
+  const sub = rows.filter((x) => x.status === "submitted").length;
+  return `
+    <div class="stl-kpis">
+      <div class="stl-kpi hero"><i>실 지급 급여액 합계</i><b>${esc(won(t.final))}원</b><small>${esc(monthLabel(month))} · 직원 ${rows.length}명</small></div>
+      <div class="stl-kpi"><i>AG 수수료 / 대리점수당 합계</i><b>${esc(won(t.ag))}원</b><small>예상금액&lt;공제전&gt; ${esc(won(t.expected))}원</small></div>
+      <div class="stl-kpi"><i>총 대수</i><b>${t.cars}대</b><small>렌트/리스 ${t.rentLease} · 할부/일시불 ${t.installment}</small></div>
+      <div class="stl-kpi"><i>제출</i><b>${sub}명</b><small>${rows.length}명 중</small></div>
+    </div>
+    <div class="stl-scroll"><table><thead><tr>${SUM_HEAD.map((h) => `<th>${h}</th>`).join("")}</tr></thead>
+      <tbody>${body}</tbody></table></div>
+    <p class="stl-note">직원 줄을 누르면 그 사람의 정산서가 열립니다. '최근 수정' 이 오늘이면 노랗게 칠합니다.</p>`;
+}
+
+// ---- 고치는 정산서(v1.70.0) — 표 칸에 바로 입력 · 자동 저장. 칸 · 계산은 PC 정산서와 같다.
+const TEXT_LIST = { db_route: DB_ROUTES, finance: FINANCES, product: PRODUCTS };
+const fmtIn = (v) => (num(v) ? jsRound(v).toLocaleString("en-US") : "");
+
+function datalists(uid) {
+  return Object.entries(TEXT_LIST).map(([k, arr]) =>
+    `<datalist id="${uid}-${k}">${arr.map((x) => `<option value="${esc(x)}"></option>`).join("")}</datalist>`).join("");
+}
+
+function editTableHtml(E, uid) {
+  const dis = E.locked ? " disabled" : "";
+  const cols = COLS.map(([, , , w]) => `<col class="w${w}">`).join("");
+  const head = COLS.map(([, t]) => `<th>${t}</th>`).join("");
+  let body = "";
+  E.items.forEach((it, r) => {
+    body += `<tr data-r="${r}"${E.cur === r ? ' class="cur"' : ""}>` + COLS.map(([k, , kind]) => {
+      if (k === "no") return `<td>${r + 1}</td>`;
+      if (kind === "t") {
+        return `<td class="in"><input data-r="${r}" data-f="${k}" value="${esc(it[k])}"${TEXT_LIST[k] ? ` list="${uid}-${k}"` : ""}`
+          + ` aria-label="${r + 1}번 ${k}"${dis}></td>`;
+      }
+      if (["P", "Q", "R"].includes(k)) return `<td class="n c" data-c="${r}-${k}"></td>`;
+      return `<td class="in"><input class="n" inputmode="decimal" data-r="${r}" data-f="${k}" value="${esc(fmtIn(it[k]))}"${dis}></td>`;
+    }).join("") + "</tr>";
+  });
+  const at = (k) => COLS.findIndex((c) => c[0] === k);
+  const blank = (from, to, calc = false) => Array.from({ length: to - from }, () => `<td${calc ? ' class="c"' : ""}></td>`).join("");
+  const lv = PROMO_LEVELS.includes(E.promoLevel) ? PROMO_LEVELS : [...PROMO_LEVELS, E.promoLevel];
+  body += `<tr class="lbl"><td>P</td><td class="l" colspan="2">프로모션 (50% 지급)</td>`
+    + `<td class="in" colspan="3"><select data-f="promo_level" aria-label="프로모션"${dis}>${lv.map((x) =>
+        `<option${x === E.promoLevel ? " selected" : ""}>${esc(x)}</option>`).join("")}</select></td>`
+    + `${blank(at("car_price"), at("fee"))}<td class="in"><input class="n" inputmode="decimal" data-f="promo_amount"`
+    + ` value="${esc(fmtIn(E.promoAmount))}" aria-label="프로모션 금액"${dis}></td>${blank(at("supplies"), at("P"))}`
+    + `<td class="n c" data-c="p-P"></td><td class="n c" data-c="p-Q"></td><td class="n c" data-c="p-R"></td></tr>`;
+  body += `<tr class="lbl"><td>C</td><td class="l" colspan="2">카판결제 여부</td>`
+    + `<td class="in" colspan="3"><select data-f="card_payment" aria-label="카판결제"${dis}>${Object.keys(CARD_PAYMENT).map((x) =>
+        `<option${x === E.card ? " selected" : ""}>${esc(x)}</option>`).join("")}</select></td>`
+    + `${blank(at("car_price"), at("deduction"))}<td class="n" data-c="c-S"></td>${blank(at("P"), COLS.length, true)}</tr>`;
+  body += `<tr class="sum"><td colspan="${at("fee")}">합 계</td>`
+    + ["fee", "supplies", "payback", "deduction", "P", "Q", "R"].map((k) => `<td class="n" data-c="t-${k}"></td>`).join("") + "</tr>";
+  return `<div class="stl-scroll stl-edit"><table><colgroup>${cols}</colgroup><thead><tr>${head}</tr></thead>`
+    + `<tbody>${body}</tbody></table></div>${datalists(uid)}`;
+}
+
+function kpiHtml(w, rate) {
+  return `<div class="stl-kpi"><i>차량 대수</i><b>${w.cars}대</b><small>렌트/리스 ${w.rentLease} · 할부/일시불 ${w.installment}</small></div>
+    <div class="stl-kpi"><i>수수료 합계 (AG/대리점수당)</i><b>${esc(won(w.ag))}원</b><small>용품지원/페이백 ${esc(won(w.support))}원</small></div>
+    <div class="stl-kpi"><i>원지급액 합계 (${esc(pct(rate))})</i><b>${esc(won(w.sumQ))}원</b><small>소득세 3.3% ${esc(won(w.sumTax))}원</small></div>
+    <div class="stl-kpi hero"><i>최종 지급액</i><b>${esc(won(w.final))}원</b><small>책상비 · 차비 반영</small></div>`;
+}
+
+function payHtml(w) {
+  const cardTxt = w.cardDeduction ? ` + 카판 ${won(w.cardDeduction)}` : "";
+  return `<span>원지급액 합계</span><span class="n">${esc(won(w.sumQ))}</span>
+    <span>소득세 (3.3%)</span><span class="n">−${esc(won(w.sumTax))}</span>
+    <span>최종 합계 (세후)</span><span class="n">${esc(won(w.sumR))}</span>
+    <span>책상비</span><span class="n">−${esc(won(w.deskFee))}</span>
+    <span>차비/실적이관 ${esc(jsRound(w.itemDeduction).toLocaleString("en-US"))}${esc(cardTxt)} × 50%</span>
+    <span class="n${cls(w.sumS)}">${esc(won(0.5 * w.sumS))}</span>
+    <span class="fin">최종 지급액</span><span class="n fin">${esc(won(w.final))}원</span>`;
+}
+
+let _uid = 0;
+
+/**
+ * 직원 정산 화면을 el 에 붙인다(보고 고치기 · 자동 저장).
+ *   getToken()  구글 접근 토큰(문자열) | null(로그인 전)
+ *   signIn()    (있으면) 로그인 단추
+ * 돌려주는 것: {refresh(), flush(keepalive)} — 계정이 바뀌면 refresh, 화면을 떠날 때 flush.
+ */
+export function mount(el, { getToken, signIn = null, api = null, now = () => new Date(), autosaveMs = AUTOSAVE_MS } = {}) {
+  const doc = el.ownerDocument || document;
+  addCss(doc);
+  el.classList.add("stl");
+  const uid = `stl${++_uid}`;
+  const c = api || client(getToken);
+  const st = { month: thisMonth(now()), view: "", eid: null, sm: null, busy: false, err: "", need: false, data: null,
+               seq: 0 };
+  let E = null;                      // 고치는 정산서 {eid, month, items, promoLevel, ...}
+  let queue = Promise.resolve();     // 저장 · 읽기는 한 줄로(보낸 차례대로)
+  let timer = 0;
+  const later = (fn) => { queue = queue.then(fn, fn); return queue; };
+
+  function bar() {
+    const admin = c.isAdmin;
+    const emps = (st.sm && st.sm.rows) || [];
+    return `<div class="stl-bar">
+      <button type="button" class="stl-b" data-k="prev" aria-label="이전 달">◀</button>
+      <span class="stl-month">${esc(monthLabel(st.month))}</span>
+      <button type="button" class="stl-b" data-k="next" aria-label="다음 달">▶</button>
+      <button type="button" class="stl-b" data-k="now"${st.month === thisMonth(now()) ? " disabled" : ""}>이번 달</button>
+      <span class="stl-grow"></span>
+      ${admin ? `<button type="button" class="stl-b" data-k="sum" aria-pressed="${st.view === "sum"}">정산 현황</button>
+        <select data-k="emp" aria-label="직원"><option value="">직원 정산서…</option>${emps.map((x) =>
+          `<option value="${esc(x.id)}"${st.view === "sheet" && x.id === st.eid ? " selected" : ""}>${esc(x.name)} ${esc(x.rank)}</option>`).join("")}</select>` : ""}
+      <button type="button" class="stl-b" data-k="reload"${st.busy ? " disabled" : ""}>${st.busy ? "불러오는 중…" : "다시 불러오기"}</button></div>`;
+  }
+
+  // ---------------------------------------------------------------- 고치는 정산서
+  function startEdit(b) {
+    const s = (b && b.settlement) || {}, e = (b && b.employee) || {};
+    const status = s.status || "none";
+    E = { eid: e.id || st.eid || (c.me || {}).id, month: st.month, emp: e, items: editItems(b.items || []),
+          promoLevel: s.promo_level || "미달성", promoAmount: num(s.promo_amount),
+          card: s.card_payment in CARD_PAYMENT ? s.card_payment : "미결제", memo: s.memo || "",
+          rate: bundleRate(b), desk: bundleDesk(b), status, locked: status === "confirmed" && !c.isAdmin,
+          dirty: false, rev: 0, deleted: [], cur: -1, msg: "", tone: "", saving: false };
+  }
+
+  function sheetEditHtml() {
+    const dis = E.locked ? " disabled" : "";
+    const rates = RATES.includes(E.rate) ? RATES : [...RATES, E.rate];
+    const notice = !c.isAdmin && E.status === "submitted"
+      ? '<p class="stl-notice">제출한 정산서입니다. 관리자 확정 전까지는 계속 고칠 수 있습니다(자동 저장).</p>' : "";
+    return `${notice}<div class="stl-kpis" data-c="kpi"></div>
+    <div class="stl-bar"><h3 class="stl-t">수수료 지급 정산서</h3>
+      <span>${esc(E.emp.name || "")} ${esc(E.emp.rank || "")} · ${esc(monthLabel(E.month))}</span>
+      <span class="stl-grow"></span><span class="stl-badge ${esc(E.status)}" data-c="badge">${esc(STATUS_LABEL[E.status] || E.status)}</span></div>
+    ${editTableHtml(E, uid)}
+    <div class="stl-rows">
+      <button type="button" class="stl-b" data-k="add1"${dis}>+ 행 추가</button>
+      <button type="button" class="stl-b" data-k="add5"${dis}>+ 5행 추가</button>
+      <button type="button" class="stl-b" data-k="del"${dis}>고른 행 삭제</button>
+      <button type="button" class="stl-b" data-k="undo"${E.deleted.length && !E.locked ? "" : " disabled"}>↶ 삭제 되돌리기</button>
+      <span class="stl-hint">차량 건은 '상품' 을 꼭 입력(대수 집계 기준). 대리점수당 · 기본급 · 페이백 일괄은 상품을 비워 두세요.
+        공제는 −(마이너스)로.</span></div>
+    <div class="stl-low">
+      <div class="stl-box"><h4>기타 / 메모</h4><div class="stl-etc">
+        <span>지급률${c.isAdmin ? " (관리자)" : ""}</span>
+        <select data-f="rate"${c.isAdmin && !E.locked ? "" : " disabled"}>${rates.map((r) =>
+          `<option value="${r}"${r === E.rate ? " selected" : ""}>${esc(pct(r))}</option>`).join("")}</select>
+        <span>책상비${c.isAdmin ? " (관리자)" : ""}</span>
+        <input data-f="desk" inputmode="decimal" value="${esc(fmtIn(E.desk) || "0")}"${c.isAdmin && !E.locked ? "" : " disabled"}>
+      </div>
+      <p class="stl-hint" style="margin:8px 0 4px">메모 (미 정산 &amp; 미 지급 대수 등)</p>
+      <textarea data-f="memo" placeholder="예) 미 정산 &amp; 미 지급 : 10대"${dis}>${esc(E.memo)}</textarea></div>
+      <div class="stl-box"><h4>지급액 계산</h4><div class="stl-pay" data-c="pay"></div></div>
+    </div>
+    <div class="stl-foot"><span data-c="state"></span><span class="stl-grow"></span>
+      ${!c.isAdmin && !E.locked && E.status !== "submitted" ? '<button type="button" class="stl-b pri" data-k="submit">제출하기</button>' : ""}
+      ${c.isAdmin && E.status === "confirmed" ? '<button type="button" class="stl-b" data-k="unconfirm">확정 해제</button>' : ""}</div>`;
+  }
+
+  const q = (sel) => el.querySelector(sel);
+  function setCell(key, v, show = true) {
+    const td = q(`[data-c="${key}"]`);
+    if (!td) return;
+    td.textContent = show ? won(v) : "";
+    td.classList.toggle("neg", num(v) < 0);
+  }
+
+  function recalc() {
+    if (!E || !el.isConnected) return;
+    const w = calcSettlement(E.items, E.rate, E.desk, E.promoAmount, E.card);
+    E.items.forEach((_it, r) => { for (const k of ["P", "Q", "R"]) setCell(`${r}-${k}`, w.rows[r][k]); });
+    for (const k of ["P", "Q", "R"]) setCell(`p-${k}`, w.promo[k]);
+    setCell("c-S", w.cardDeduction);
+    const sumOf = (k) => E.items.reduce((a, x) => a + num(x[k]), 0);
+    setCell("t-fee", w.ag); setCell("t-supplies", sumOf("supplies")); setCell("t-payback", sumOf("payback"));
+    setCell("t-deduction", w.sumS); setCell("t-P", w.sumTax); setCell("t-Q", w.sumQ); setCell("t-R", w.sumR);
+    const k = q('[data-c="kpi"]'); if (k) k.innerHTML = kpiHtml(w, E.rate);
+    const p = q('[data-c="pay"]'); if (p) p.innerHTML = payHtml(w);
+    paintState();
+  }
+
+  function paintState() {
+    const box = q('[data-c="state"]');
+    if (!box || !E) return;
+    if (E.dirty) box.innerHTML = '<span class="stl-dirty">● 저장 중…</span>';
+    else box.innerHTML = E.msg ? `<span class="${E.tone === "bad" ? "stl-err" : "stl-ok"}">${esc(E.msg)}</span>` : "";
+    const b = q('[data-c="badge"]');
+    if (b) { b.className = `stl-badge ${E.status}`; b.textContent = STATUS_LABEL[E.status] || E.status; }
+  }
+
+  function markDirty() {
+    E.dirty = true; E.rev++; E.msg = "";
+    clearTimeout(timer);
+    timer = setTimeout(() => save(), autosaveMs);
+    recalc();
+  }
+
+  /** 지금 저장을 보낸다(자동 저장 · 제출 · 넘어가기 · 닫기). status 를 주면 그 상태로. */
+  function save(status = null, { keepalive = false } = {}) {
+    clearTimeout(timer);
+    if (!E || E.locked || (!E.dirty && !status)) return queue;
+    const ed = E;
+    let st2 = status;
+    if (!st2 && ed.status === "none") st2 = "draft";
+    const data = payload(ed.items, ed.promoLevel, ed.promoAmount, ed.card, ed.memo,
+      { status: st2, rate: c.isAdmin ? ed.rate : null, deskFee: c.isAdmin ? ed.desk : null });
+    const rev = ed.rev;
+    ed.saving = true;
+    if (!status) ed.dirty = !keepalive;       // 닫는 중에 보낸 것은 다시 보내지 않는다
+    const done = status !== "submitted" ? "자동 저장됨" : c.isAdmin ? "확정을 해제했습니다" : "제출했습니다";
+    return later(() => c.save(ed.eid, ed.month, data, { keepalive }).then((b) => {
+      ed.saving = false;
+      const sv = (b && b.settlement) || {};
+      if (sv.status) ed.status = sv.status; else if (st2) ed.status = st2;
+      ed.locked = ed.status === "confirmed" && !c.isAdmin;
+      if (rev === ed.rev) ed.dirty = false;
+      const t = now();
+      ed.msg = `${done} (${String(t.getHours()).padStart(2, "0")}:${String(t.getMinutes()).padStart(2, "0")})`;
+      ed.tone = "";
+      if (ed === E) { if (status) paint(); else paintState(); }
+    }, (e) => {
+      ed.saving = false;
+      ed.dirty = true;
+      ed.msg = `저장하지 못했습니다 — 잠시 뒤 다시 합니다. (${e.message || e})`;
+      ed.tone = "bad";
+      if (ed === E) { paintState(); clearTimeout(timer); timer = setTimeout(() => save(), 15000); }
+    }));
+  }
+
+  /** 고친 것이 남았으면 저장을 보낸다(다른 달 · 직원 · 화면으로 넘어갈 때). */
+  function flush(keepalive = false) {
+    if (E && E.dirty && !E.locked) return save(null, { keepalive });
+    return queue;
+  }
+
+  function onInput(ev) {
+    const t = ev.target;
+    const f = t && t.dataset && t.dataset.f;
+    if (!f || !E || E.locked) return;
+    if (t.dataset.r != null) {
+      const r = +t.dataset.r, it = E.items[r];
+      if (!it) return;
+      it[f] = TEXT_FIELDS.includes(f) ? t.value : parseNum(t.value);
+    } else if (f === "promo_amount") E.promoAmount = parseNum(t.value);
+    else if (f === "promo_level") E.promoLevel = t.value;
+    else if (f === "card_payment") E.card = t.value;
+    else if (f === "memo") E.memo = t.value;
+    else if (f === "rate" && c.isAdmin) E.rate = Number(t.value);
+    else if (f === "desk" && c.isAdmin) E.desk = parseNum(t.value);
+    else return;
+    markDirty();
+  }
+  function onChange(ev) {                 // 숫자 칸 — 칸을 떠나면 쉼표를 넣어 보인다
+    const t = ev.target;
+    if (t && t.classList && t.classList.contains("n") && t.tagName === "INPUT") t.value = fmtIn(parseNum(t.value));
+    else if (t && t.dataset && t.dataset.f === "desk") t.value = fmtIn(parseNum(t.value)) || "0";
+  }
+  function onFocus(ev) {
+    const tr = ev.target && ev.target.closest && ev.target.closest("tr[data-r]");
+    if (!tr || !E) return;
+    E.cur = +tr.dataset.r;
+    for (const x of el.querySelectorAll("tr.cur")) x.classList.remove("cur");
+    tr.classList.add("cur");
+  }
+  function onKey(ev) {                    // Enter — 아래 칸 · 마지막 줄이면 한 줄 더(PC 와 같다)
+    const t = ev.target;
+    if (ev.key !== "Enter" || !t || t.dataset.r == null || ev.isComposing) return;
+    ev.preventDefault();
+    const r = +t.dataset.r + (ev.shiftKey ? -1 : 1), f = t.dataset.f;
+    if (r >= E.items.length && !ev.shiftKey) { addRows(1); }
+    const nx = q(`input[data-r="${r}"][data-f="${f}"]`);
+    if (nx) nx.focus();
+  }
+  el.addEventListener("input", onInput);
+  el.addEventListener("change", onChange);
+  el.addEventListener("focusin", onFocus);
+  el.addEventListener("keydown", onKey);
+
+  function rebuild() {                    // 줄 수가 바뀔 때만 표를 새로 그린다(입력 중인 칸이 날아가지 않게)
+    const y = window.scrollY;
+    paint();
+    window.scrollTo(0, y);
+  }
+  function addRows(k) {
+    if (!E || E.locked) return;
+    for (let i = 0; i < k; i++) E.items.push(blankItem());
+    markDirty(); rebuild();
+  }
+  function delRow() {
+    if (!E || E.locked) return;
+    const r = E.cur;
+    if (!(r >= 0 && r < E.items.length)) { E.msg = "지울 행의 칸을 먼저 눌러 주세요."; E.tone = "bad"; paintState(); return; }
+    const row = E.items.splice(r, 1)[0];
+    let pad = 0;
+    while (E.items.length < MIN_ROWS) { E.items.push(blankItem()); pad++; }
+    E.deleted.push([r, row, pad]);
+    E.cur = -1;
+    markDirty(); rebuild();
+    E.msg = `${r + 1}번 행을 지웠습니다 — [↶ 삭제 되돌리기] 로 되살릴 수 있습니다.`; E.tone = ""; paintState();
+  }
+  function undo() {
+    if (!E || E.locked || !E.deleted.length) return;
+    const [r, row, pad] = E.deleted.pop();
+    for (let i = 0; i < pad; i++) if (E.items.length && isBlank(E.items[E.items.length - 1])) E.items.pop();
+    E.items.splice(Math.min(r, E.items.length), 0, row);
+    E.cur = r;
+    markDirty(); rebuild();
+  }
+
+  // ---------------------------------------------------------------- 그리기 · 불러오기
+  function paint() {
+    let main = "";
+    if (st.err) {
+      main = `<p class="stl-msg bad">${esc(st.err)}</p>`
+        + (st.need && signIn ? '<p class="stl-msg"><button type="button" class="stl-b" data-k="signin">구글 로그인</button></p>' : "");
+    } else if (!st.data) main = '<p class="stl-msg">불러오는 중…</p>';
+    else if (st.view === "sum") main = summaryHtml(st.sm, st.month, now());
+    else if (E && E.locked) main = sheetHtml(st.data, st.month);
+    else if (E) main = sheetEditHtml();
+    el.innerHTML = (c.me ? bar() : "") + main;
+    for (const b of el.querySelectorAll("button[data-k]")) b.onclick = () => act(b.dataset.k);
+    const sel = el.querySelector("select[data-k=emp]");
+    if (sel) sel.onchange = () => { if (sel.value) open("sheet", sel.value); };
+    for (const tr of el.querySelectorAll("tr[data-eid]")) tr.onclick = () => open("sheet", tr.dataset.eid);
+    if (E && st.view === "sheet" && !E.locked) recalc();
+  }
+
+  function act(k) {
+    if (k === "prev") go(shiftMonth(st.month, -1));
+    else if (k === "next") go(shiftMonth(st.month, 1));
+    else if (k === "now") go(thisMonth(now()));
+    else if (k === "sum") open("sum", null);
+    else if (k === "reload") { flush(); load(); }
+    else if (k === "signin" && signIn) signIn();
+    else if (k === "add1") addRows(1);
+    else if (k === "add5") addRows(5);
+    else if (k === "del") delRow();
+    else if (k === "undo") undo();
+    else if (k === "submit") {
+      if (typeof confirm !== "function" || confirm("정산서를 관리자에게 제출할까요?\n(확정 전까지는 계속 고칠 수 있습니다)")) save("submitted");
+    } else if (k === "unconfirm") save("submitted");
+  }
+
+  function go(m) { flush(); st.month = m; load(); }
+  function open(view, eid) { flush(); st.view = view; st.eid = eid; load(); }
+
+  async function load() {
+    const my = ++st.seq;
+    clearTimeout(timer);
+    st.busy = true; st.err = ""; st.need = false;
+    paint();
+    try {
+      await queue;                                       // 보낸 저장이 끝난 뒤에 읽는다(방금 고친 것이 보이게)
+      if (!c.me) await c.login();
+      if (!st.view) st.view = c.isAdmin ? "sum" : "sheet";
+      let b = null;
+      if (c.isAdmin) {
+        const bundles = await c.adminMonth(st.month);        // 관리자는 직원 목록도 여기서(고르기 칸)
+        if (my !== st.seq) return;
+        st.sm = summarize(bundles);
+        if (st.view === "sum") st.data = bundles;
+        else b = await c.get(st.eid, st.month);
+      } else {
+        b = await c.get((c.me || {}).id, st.month);
+      }
+      if (my !== st.seq) return;
+      if (b) { st.data = b; startEdit(b); } else E = null;
+    } catch (e) {
+      if (my !== st.seq) return;
+      st.err = e.message || String(e);
+      st.need = e.code === "signin" || e.code === "auth";
+      st.data = null; E = null;
+    } finally {
+      if (my === st.seq) { st.busy = false; paint(); }
+    }
+  }
+
+  // 화면을 닫거나 다른 앱으로 가면 고친 것을 끝까지 보낸다(keepalive)
+  const bye = () => { flush(true); };
+  const vis = () => { if (doc.visibilityState === "hidden") flush(true); };
+  addEventListener("pagehide", bye);
+  doc.addEventListener("visibilitychange", vis);
+
+  load();
+  return {
+    refresh() { flush(); c.reset(); st.view = ""; st.sm = null; st.data = null; E = null; load(); },
+    flush,
+    detach() { flush(true); removeEventListener("pagehide", bye); doc.removeEventListener("visibilitychange", vis); },
+    get state() { return st; },
+    get editor() { return E; },
+  };
+}

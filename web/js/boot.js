@@ -19,6 +19,7 @@ import * as boardui from "./ui/board.js";
 import * as otpui from "./ui/otp.js";
 import * as promoui from "./ui/promo.js";
 import * as mentui from "./ui/ment.js";
+import * as settleui from "./ui/settle.js";
 import * as push from "./push.js";
 
 const BUILD_CHECK_MS = 5 * 60 * 1000;
@@ -132,6 +133,7 @@ router.on(/^\/otp$/, () => otpui.screen());
 router.on(/^\/ment$/, () => mentui.screen());      // 멘트 · 명함 보내기(v1.37) — 홈 [멘트·명함] · 바로가기
 router.on(/^\/calc$/, () => calc.screen());
 router.on(/^\/promo$/, () => promoui.screen());
+router.on(/^\/settle$/, () => settleui.screen());  // 직원 정산 조회(v1.70.0) — 홈 [직원 정산] · 권한 준 계정만
 router.on(/^\/customers\/settings$/, () => cust.settingsScreen());
 router.on(/^\/customers\/week$/, () => weeklyui.screen());
 router.on(/^\/customers\/board$/, () => boardui.screen());

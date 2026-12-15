@@ -6714,6 +6714,8 @@ class MainWindow(QMainWindow):
         # 카톡 매크로 — A1Auto 를 끌 때처럼 클립보드 되돌리기 · 발송 기록 저장 · 로그 파일(도는 중이면 멈춘다)
         if hasattr(self, "tab_macro"):
             self.tab_macro.shutdown()
+        if getattr(self, "settle_menu", None) is not None:
+            self.settle_menu.shutdown()          # 직원 정산 — 고친 것은 저장하고 끈다(v1.70.0)
         self.timer.stop()
         # 창 크기를 바꾸자마자 끄면 저장 타이머(600ms)가 못 돌고 끝난다.
         # 그러면 방금 맞춘 폭이 다음에 켤 때 사라진다 — 여기서 마저 적어 둔다.

@@ -597,6 +597,7 @@ ul.feed .fi.orange::before { background: var(--warn); }
 .evrow .branch { color: var(--accent); font-weight: 700; }
 
 a.chip { text-decoration: none; display: inline-flex; align-items: center; }
+a.chip[hidden] { display: none; }        /* 직원 정산 칩(v1.70.0) — 권한 없는 계정에는 숨긴다 */
 
 /* 자료 즐겨찾기 · 최근 본 자료(v1.35) — 줄 앞 작은 표시 */
 #kblist .mk { display: inline-block; width: 1.3em; color: var(--sub); }

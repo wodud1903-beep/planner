@@ -15,6 +15,7 @@ import * as BD from "../js/board.js";
 import * as SH from "../js/sheets.js";
 import * as PR from "../js/promo.js";
 import * as MT from "../js/ment.js";
+import * as ST from "../js/settle.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const V = JSON.parse(readFileSync(join(here, "vectors.json"), "utf-8"));
@@ -328,6 +329,73 @@ console.log("\n[고객관리 시트 만들기 — v1.47] (PC sheet_maker 와 같
   eq("틀에는 copyTo 말고 쓰지 않는다", calls.filter(([u, b]) => b && u.includes(CF.CUSTOMER_TEMPLATE_ID)
      && !u.includes(":copyTo")).length, 0);
   eq("진행 안내 처음 · 끝", [steps[0], steps.at(-1)], ["빈 고객관리 틀을 읽는 중…", "다 만들었습니다"]);
+}
+
+{
+  console.log("\n[정산] 직원 정산 조회(v1.70.0) — PC settle.py 와 같은 계산");
+  const close = (a, b) => typeof a === "number" && typeof b === "number" ? Math.abs(a - b) < 1e-6 : a === b;
+  const same = (got, want) => Object.keys(want).every((k) => k === "rows" || k === "promo"
+    ? JSON.stringify(Object.keys(want[k])) === JSON.stringify(Object.keys(got[k])) && (Array.isArray(want[k])
+      ? want[k].every((r, i) => Object.keys(r).every((x) => close(got[k][i][x], r[x])))
+      : Object.keys(want[k]).every((x) => close(got[k][x], want[k][x])))
+    : close(got[k], want[k]));
+  for (const [[items, rate, desk, promo, card], want] of V.settle.calc) {
+    const got = ST.calcSettlement(items, ST.num(rate), desk, promo, card);
+    eq(`정산서 최종 ${want.final}`, same(got, want), true, JSON.stringify(got).slice(0, 200));
+  }
+  const [bundles, sm] = V.settle.summary;
+  const gs = ST.summarize(bundles);
+  eq("정산 현황 — 줄", gs.rows.every((r, i) => Object.keys(sm.rows[i]).every((k) => close(r[k], sm.rows[i][k]))), true);
+  eq("정산 현황 — 합계 · 평균", Object.keys(sm.totals).every((k) => close(gs.totals[k], sm.totals[k]))
+     && Object.keys(sm.averages).every((k) => close(gs.averages[k], sm.averages[k])), true);
+  for (const [v, w] of V.settle.won) eq(`won(${v})`, ST.won(v), w);
+  for (const [v, w] of V.settle.pct) eq(`pct(${v})`, ST.pct(v), w);
+  for (const [v, w] of V.settle.num) eq(`num(${JSON.stringify(v)})`, ST.num(v), w);
+  for (const [m, k, w, lbl] of V.settle.month) eq(`shiftMonth(${m}, ${k})`, [ST.shiftMonth(m, k), ST.monthLabel(w)], [w, lbl]);
+  for (const [r, w] of V.settle.rank_rate) eq(`rankRate(${r})`, ST.rankRate(r), w);
+  for (const [[items, lv, amt, card, memo, status, rate, desk], want] of V.settle.payload) {
+    eq(`저장 내용(${status || "-"})`, ST.payload(items, lv, amt, card, memo, { status, rate, deskFee: desk }), want);
+  }
+  for (const [t, w] of V.settle.parse_num) eq(`parseNum(${t})`, ST.parseNum(t), w);
+  eq("편집 줄은 다섯 줄 이상", [ST.editItems([]).length, ST.editItems(Array(7).fill({ fee: 1 })).length], [5, 7]);
+  eq("지급률은 40% · 50%", ST.RATES, [0.4, 0.5]);
+
+  // 화면(글로 만든 표) — 글자 가운데 · 숫자 오른쪽 · 오늘 고친 것 노랗게 · 프로모션/카판 줄이 따로 한 번씩
+  const now = new Date("2026-12-14T09:00:00+09:00");
+  const html = ST.summaryHtml(gs, "2026-12", now);
+  eq("현황 — 오늘 고친 줄만 노랗게", (html.match(/class="today"/g) || []).length, 1);
+  const sheet = ST.sheetHtml(bundles[2], "2026-12");
+  eq("정산서 — P · C 줄이 한 번씩", [(sheet.match(/프로모션 \(50% 지급\)/g) || []).length,
+     (sheet.match(/카판결제 여부/g) || []).length], [1, 1]);
+  eq("정산서 — 금액 칸은 오른쪽(n)", /<td class="n[^"]*">1,605,053<\/td>/.test(sheet), true);
+  eq("정산서 — 글자 칸은 가운데(따로 정렬 없음)", /<td>그랜저<\/td>/.test(sheet), true);
+  eq("정산서 — 칸 수가 모든 줄에서 같다", sheet.split("<tr").slice(1).map((tr) => {
+    let n = 0;
+    for (const m of tr.matchAll(/<t[dh]([^>]*)>/g)) { const c = /colspan="(\d+)"/.exec(m[1]); n += c ? +c[1] : 1; }
+    return n;
+  }).every((n) => n === 14), true);
+  eq("웹이 부르는 것 — 보기 · 정산서 저장만(직원 관리 · 권한은 PC)", Object.keys(ST.client(() => "t"))
+     .filter((k) => /save|write|employee|grant/i.test(k)), ["save"]);
+  let threw = "";
+  const c = ST.client(async () => "g", async (u) => ({ status: 200, json: async () => ({ token: "T", employee: { id: "e1" } }) }));
+  await c.login();
+  try { await c.adminMonth("2026-12"); } catch (e) { threw = e.code; }
+  eq("st_admin_month 는 부른다", threw, "");
+  const sent = [];
+  const cs = ST.client(async () => "g", async (u, o) => {
+    sent.push([u.split("/").pop(), JSON.parse(o.body), o.keepalive]);
+    return u.endsWith("/settle") ? { status: 200, json: async () => ({ token: "T", employee: { id: "e1" } }) }
+                                 : { status: 200, json: async () => ({ settlement: { status: "draft" } }) };
+  });
+  await cs.save("e1", "2026-12", { memo: "x" }, { keepalive: true });
+  eq("저장 — 세션 · 직원 · 달 · 내용 · 닫는 중에도 끝까지(keepalive)", sent.at(-1),
+     ["st_save_settlement", { p_token: "T", p_employee_id: "e1", p_month: "2026-12", p_data: { memo: "x" } }, true]);
+  const c2 = ST.client(async () => null);
+  eq("로그인 전 — 권한 없음으로", await c2.check(), false);
+  const c3 = ST.client(async () => "g", async () => ({ status: 403, json: async () => ({ error: "no_access" }) }));
+  eq("권한 없는 계정", await c3.check(), false);
+  const c4 = ST.client(async () => "g", async () => { throw new TypeError("offline"); });
+  eq("서버에 못 닿으면 모름(null)", await c4.check(), null);
 }
 
 console.log("\n" + (fails ? `${fails}건 실패 / ${total}건` : `전부 통과 (${total}건)`));

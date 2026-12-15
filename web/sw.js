@@ -30,6 +30,7 @@ const PRECACHE = [
   "./js/brief.js", "./js/kbedits.js", "./js/otp.js", "./js/ui/otp.js",
   "./js/promo.js", "./js/ui/promo.js",
   "./js/ment.js", "./js/ui/ment.js",
+  "./js/settle.js", "./js/ui/settle.js",
   "./icons/icon-192.png", "./icons/icon-512.png", "./icons/icon-512-maskable.png",
 ];
 
