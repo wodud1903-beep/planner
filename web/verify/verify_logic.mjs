@@ -332,7 +332,7 @@ console.log("\n[고객관리 시트 만들기 — v1.47] (PC sheet_maker 와 같
 }
 
 {
-  console.log("\n[정산] 직원 정산 조회(v1.69.1) — PC settle.py 와 같은 계산");
+  console.log("\n[정산] 직원 정산 조회(v1.70.0) — PC settle.py 와 같은 계산");
   const close = (a, b) => typeof a === "number" && typeof b === "number" ? Math.abs(a - b) < 1e-6 : a === b;
   const same = (got, want) => Object.keys(want).every((k) => k === "rows" || k === "promo"
     ? JSON.stringify(Object.keys(want[k])) === JSON.stringify(Object.keys(got[k])) && (Array.isArray(want[k])
@@ -353,6 +353,12 @@ console.log("\n[고객관리 시트 만들기 — v1.47] (PC sheet_maker 와 같
   for (const [v, w] of V.settle.num) eq(`num(${JSON.stringify(v)})`, ST.num(v), w);
   for (const [m, k, w, lbl] of V.settle.month) eq(`shiftMonth(${m}, ${k})`, [ST.shiftMonth(m, k), ST.monthLabel(w)], [w, lbl]);
   for (const [r, w] of V.settle.rank_rate) eq(`rankRate(${r})`, ST.rankRate(r), w);
+  for (const [[items, lv, amt, card, memo, status, rate, desk], want] of V.settle.payload) {
+    eq(`저장 내용(${status || "-"})`, ST.payload(items, lv, amt, card, memo, { status, rate, deskFee: desk }), want);
+  }
+  for (const [t, w] of V.settle.parse_num) eq(`parseNum(${t})`, ST.parseNum(t), w);
+  eq("편집 줄은 다섯 줄 이상", [ST.editItems([]).length, ST.editItems(Array(7).fill({ fee: 1 })).length], [5, 7]);
+  eq("지급률은 40% · 50%", ST.RATES, [0.4, 0.5]);
 
   // 화면(글로 만든 표) — 글자 가운데 · 숫자 오른쪽 · 오늘 고친 것 노랗게 · 프로모션/카판 줄이 따로 한 번씩
   const now = new Date("2026-12-14T09:00:00+09:00");
@@ -368,12 +374,22 @@ console.log("\n[고객관리 시트 만들기 — v1.47] (PC sheet_maker 와 같
     for (const m of tr.matchAll(/<t[dh]([^>]*)>/g)) { const c = /colspan="(\d+)"/.exec(m[1]); n += c ? +c[1] : 1; }
     return n;
   }).every((n) => n === 14), true);
-  eq("저장하는 함수가 없다(보기만)", Object.keys(ST.client(() => "t")).filter((k) => /save|write|confirm/i.test(k)), []);
+  eq("웹이 부르는 것 — 보기 · 정산서 저장만(직원 관리 · 권한은 PC)", Object.keys(ST.client(() => "t"))
+     .filter((k) => /save|write|employee|grant/i.test(k)), ["save"]);
   let threw = "";
   const c = ST.client(async () => "g", async (u) => ({ status: 200, json: async () => ({ token: "T", employee: { id: "e1" } }) }));
   await c.login();
   try { await c.adminMonth("2026-12"); } catch (e) { threw = e.code; }
-  eq("읽기 함수만 부른다(st_admin_month 는 됨)", threw, "");
+  eq("st_admin_month 는 부른다", threw, "");
+  const sent = [];
+  const cs = ST.client(async () => "g", async (u, o) => {
+    sent.push([u.split("/").pop(), JSON.parse(o.body), o.keepalive]);
+    return u.endsWith("/settle") ? { status: 200, json: async () => ({ token: "T", employee: { id: "e1" } }) }
+                                 : { status: 200, json: async () => ({ settlement: { status: "draft" } }) };
+  });
+  await cs.save("e1", "2026-12", { memo: "x" }, { keepalive: true });
+  eq("저장 — 세션 · 직원 · 달 · 내용 · 닫는 중에도 끝까지(keepalive)", sent.at(-1),
+     ["st_save_settlement", { p_token: "T", p_employee_id: "e1", p_month: "2026-12", p_data: { memo: "x" } }, true]);
   const c2 = ST.client(async () => null);
   eq("로그인 전 — 권한 없음으로", await c2.check(), false);
   const c3 = ST.client(async () => "g", async () => ({ status: 403, json: async () => ({ error: "no_access" }) }));

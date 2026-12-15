@@ -206,9 +206,9 @@ class _ChoiceDelegate(QStyledItemDelegate):
         model.setData(index, text, Qt.EditRole)
 
 
-# 칸 기본 너비 — 창이 넓어지면 이 비율대로 같이 넓어진다(v1.69.1 · 좁으면 이 너비 그대로 · 옆으로 밀기)
+# 칸 기본 너비 — 창이 넓어지면 이 비율대로 같이 넓어진다(v1.70.0 · 좁으면 이 너비 그대로 · 옆으로 밀기)
 BASE_W = {"no": 40, "db_route": 90, "finance": 104, "product": 110, "customer": 140, "car_model": 104}
-AUTOSAVE_MS = 1200                               # 고치고 이만큼 쉬면 자동 저장(v1.69.1)
+AUTOSAVE_MS = 1200                               # 고치고 이만큼 쉬면 자동 저장(v1.70.0)
 
 
 def fit_widths(base: list, avail: int) -> list:
@@ -233,7 +233,7 @@ class _Sheet(QTableWidget):
         self.verticalScrollBar().rangeChanged.connect(lambda *_a: QTimer.singleShot(0, self.fit_columns))
 
     def fit_columns(self):
-        """보이는 칸을 창 너비에 맞춘다(v1.69.1 지점장: "창크기를 늘리면 각 셀의 크기가 같이 커지도록")."""
+        """보이는 칸을 창 너비에 맞춘다(v1.70.0 지점장: "창크기를 늘리면 각 셀의 크기가 같이 커지도록")."""
         if self._fitting:
             return
         self._fitting = True
@@ -284,7 +284,7 @@ class SettleEditor(QWidget):
         self.desk = 0.0
         self.dirty = False
         self.locked = False
-        self.deleted: list = []                         # 지운 행 [(자리, 행, 채운 빈 줄)] — [삭제 되돌리기](v1.69.1)
+        self.deleted: list = []                         # 지운 행 [(자리, 행, 채운 빈 줄)] — [삭제 되돌리기](v1.70.0)
         self._rev = 0                                   # 고칠 때마다 +1 — 저장한 뒤에 또 고쳤나
         self._gen = 0                                   # 불러올 때마다 +1 — 다른 정산서로 넘어갔나
         self._saving = False
@@ -292,7 +292,7 @@ class SettleEditor(QWidget):
         self._painting = False
         self._relay = _Relay(self)
         self.loaded = False
-        # 자동 저장(v1.69.1 지점장: "저장은 실시간으로 자동저장 · X버튼을 눌러도 자동저장") — 고치고 잠깐 멈추면 저장
+        # 자동 저장(v1.70.0 지점장: "저장은 실시간으로 자동저장 · X버튼을 눌러도 자동저장") — 고치고 잠깐 멈추면 저장
         self._autosave = QTimer(self)
         self._autosave.setSingleShot(True)
         self._autosave.setInterval(AUTOSAVE_MS)
@@ -418,7 +418,7 @@ class SettleEditor(QWidget):
         bar.addStretch(1)
         self.btn_reload = QPushButton("다시 불러오기")
         self.btn_submit = QPushButton("제출하기")
-        # [저장] · [확정하기] 는 뺐다(v1.69.1 지점장: "확정은 필요없어 · 저장은 실시간으로 자동저장").
+        # [저장] · [확정하기] 는 뺐다(v1.70.0 지점장: "확정은 필요없어 · 저장은 실시간으로 자동저장").
         # [확정 해제] 는 예전에 확정해 둔 정산서에만 보인다(직원이 다시 고칠 수 있게).
         self.btn_unconfirm = QPushButton("확정 해제")
         for b, tone in ((self.btn_submit, "blue"),):
@@ -508,7 +508,7 @@ class SettleEditor(QWidget):
         if editable and not self.locked:
             fl |= Qt.ItemIsEditable
         it.setFlags(fl)
-        # 글자는 가운데 · 숫자(금액)는 오른쪽(v1.69.1 지점장 요청)
+        # 글자는 가운데 · 숫자(금액)는 오른쪽(v1.70.0 지점장 요청)
         it.setTextAlignment((Qt.AlignRight if align_right else Qt.AlignHCenter) | Qt.AlignVCenter)
         if calc:
             it.setBackground(QColor(theme.c("header_bg")))
@@ -527,7 +527,7 @@ class SettleEditor(QWidget):
             t.clearSpans()
             n = len(self.items)
             # ⚠️ 먼저 0줄로 — 줄 수만 늘리면 예전 P · C 줄의 드롭다운(칸 위젯)이 그 자리(이제 일반 줄)에
-            #    그대로 남아 프로모션 · 카판 드롭다운이 두 벌로 보였다(v1.69.1 지점장 신고)
+            #    그대로 남아 프로모션 · 카판 드롭다운이 두 벌로 보였다(v1.70.0 지점장 신고)
             t.setRowCount(0)
             t.setRowCount(n + 3)
             for r, it in enumerate(self.items):
@@ -737,7 +737,7 @@ class SettleEditor(QWidget):
         self._msg(f"{r + 1}번 행을 지웠습니다 — [↶ 삭제 되돌리기] 로 되살릴 수 있습니다.")
 
     def undo_delete(self):
-        """마지막으로 지운 행을 제자리에(v1.69.1 지점장: "실수로 삭제한걸 복구할수 있도록 되돌리기 버튼")."""
+        """마지막으로 지운 행을 제자리에(v1.70.0 지점장: "실수로 삭제한걸 복구할수 있도록 되돌리기 버튼")."""
         if self.locked or not self.deleted:
             return
         r, row, pad = self.deleted.pop()
@@ -861,7 +861,7 @@ class SettleEditor(QWidget):
         self.lbl_msg.setText(text)
 
     def ask_leave(self) -> bool:
-        """다른 달 · 다른 직원으로 넘어갈 때 — 고친 것은 저장을 보내고 넘어간다(묻지 않는다 · v1.69.1 자동 저장)."""
+        """다른 달 · 다른 직원으로 넘어갈 때 — 고친 것은 저장을 보내고 넘어간다(묻지 않는다 · v1.70.0 자동 저장)."""
         self.tbl.setCurrentCell(-1, -1)
         self.flush()
         return True
@@ -948,12 +948,12 @@ class SummaryPage(QWidget):
                 it.setData(Qt.UserRole, x["id"])
                 if x["memo"]:
                     it.setToolTip(x["memo"])
-                # 글자(이름 · 상태 · 최근 수정)는 가운데, 숫자는 오른쪽(v1.69.1)
+                # 글자(이름 · 상태 · 최근 수정)는 가운데, 숫자는 오른쪽(v1.70.0)
                 it.setTextAlignment((Qt.AlignRight if 2 <= c <= 9 else Qt.AlignHCenter) | Qt.AlignVCenter)
                 if c == 1:
                     tone = STATUS_TONE.get(x["status"], "gray")
                     it.setForeground(QColor(theme.strong(tone)))
-                if c == 10 and fresh:                  # 오늘 고친 정산서 — 노랗게(v1.69.1 지점장 요청)
+                if c == 10 and fresh:                  # 오늘 고친 정산서 — 노랗게(v1.70.0 지점장 요청)
                     it.setBackground(QColor(theme.row_tint("yellow")))
                     it.setForeground(QColor(theme.c("text")))
                     it.setToolTip((x["memo"] + "\n" if x["memo"] else "") + "오늘 수정됨")
@@ -1065,7 +1065,7 @@ class StaffPage(QWidget):
         rank.setCurrentText(e.get("rank") or "주임")
         self.tbl.setCellWidget(r, 1, rank)
         ro = e.get("rate_override")
-        # 지급률은 40% · 50% 둘 중에서만 고른다(v1.69.1 지점장 요청). '자동' = 직급 기준.
+        # 지급률은 40% · 50% 둘 중에서만 고른다(v1.70.0 지점장 요청). '자동' = 직급 기준.
         rate = QComboBox()
         rate.addItem(f"자동({st.pct(st.rank_rate(rank.currentText()))})", None)
         for x in st.RATES:
@@ -1263,7 +1263,7 @@ class SettleWindow(QWidget):
             self.editor.load(self.editor.employee_id, m)
 
     def closeEvent(self, ev):                   # noqa: N802
-        # X 를 눌러도 고친 것은 저장하고 닫는다(v1.69.1 지점장 요청)
+        # X 를 눌러도 고친 것은 저장하고 닫는다(v1.70.0 지점장 요청)
         if not self.editor.flush_sync():
             ev.ignore()
             return
@@ -1487,7 +1487,7 @@ class SettleMenu(QObject):
             self._close_window()                 # 권한이 없어졌다 / 직원 ↔ 관리자가 바뀌었다(다음에 새로 연다)
 
     def shutdown(self) -> None:
-        """프로그램을 끌 때 — 열린 정산서에 고친 것이 남았으면 저장하고 끈다(못 하면 묻지 않고 그냥 · v1.69.1)."""
+        """프로그램을 끌 때 — 열린 정산서에 고친 것이 남았으면 저장하고 끈다(못 하면 묻지 않고 그냥 · v1.70.0)."""
         w = self.win
         if w is None or not w.editor.dirty:
             return

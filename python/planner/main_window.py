@@ -6715,7 +6715,7 @@ class MainWindow(QMainWindow):
         if hasattr(self, "tab_macro"):
             self.tab_macro.shutdown()
         if getattr(self, "settle_menu", None) is not None:
-            self.settle_menu.shutdown()          # 직원 정산 — 고친 것은 저장하고 끈다(v1.69.1)
+            self.settle_menu.shutdown()          # 직원 정산 — 고친 것은 저장하고 끈다(v1.70.0)
         self.timer.stop()
         # 창 크기를 바꾸자마자 끄면 저장 타이머(600ms)가 못 돌고 끝난다.
         # 그러면 방금 맞춘 폭이 다음에 켤 때 사라진다 — 여기서 마저 적어 둔다.

@@ -10154,6 +10154,487 @@
     "본부장",
     0.5
    ]
+  ],
+  "payload": [
+   [
+    [
+     [
+      {
+       "db_route": "",
+       "finance": "",
+       "product": "렌트",
+       "customer": "가나상사",
+       "car_model": "그랜저",
+       "car_price": 0.0,
+       "fee": 1200000.0,
+       "supplies": 110000.0,
+       "payback": 200000.0,
+       "deduction": 0.0
+      },
+      {
+       "db_route": "",
+       "finance": "",
+       "product": "할부",
+       "customer": "가나상사",
+       "car_model": "그랜저",
+       "car_price": 0.0,
+       "fee": 850000.0,
+       "supplies": 0.0,
+       "payback": 0.0,
+       "deduction": -50000.0
+      },
+      {
+       "db_route": "",
+       "finance": "",
+       "product": "",
+       "customer": "가나상사",
+       "car_model": "그랜저",
+       "car_price": 0.0,
+       "fee": 300000.0,
+       "supplies": 0.0,
+       "payback": 0.0,
+       "deduction": 0.0
+      },
+      {
+       "db_route": "",
+       "finance": "",
+       "product": "리스",
+       "customer": "가나상사",
+       "car_model": "그랜저",
+       "car_price": 0.0,
+       "fee": 990000.0,
+       "supplies": 55000.0,
+       "payback": 150000.0,
+       "deduction": -30000.0
+      },
+      {
+       "db_route": "",
+       "finance": "",
+       "product": "",
+       "customer": "",
+       "car_model": "",
+       "car_price": 0,
+       "fee": 0,
+       "supplies": 0,
+       "payback": 0,
+       "deduction": 0
+      }
+     ],
+     "과장_9대이상",
+     500000,
+     "3개월",
+     "메모",
+     null,
+     null,
+     null
+    ],
+    {
+     "promo_level": "과장_9대이상",
+     "promo_amount": 500000.0,
+     "card_payment": "3개월",
+     "memo": "메모",
+     "items": [
+      {
+       "db_route": "",
+       "finance": "",
+       "product": "렌트",
+       "customer": "가나상사",
+       "car_model": "그랜저",
+       "car_price": 0.0,
+       "fee": 1200000.0,
+       "supplies": 110000.0,
+       "payback": 200000.0,
+       "deduction": 0.0
+      },
+      {
+       "db_route": "",
+       "finance": "",
+       "product": "할부",
+       "customer": "가나상사",
+       "car_model": "그랜저",
+       "car_price": 0.0,
+       "fee": 850000.0,
+       "supplies": 0.0,
+       "payback": 0.0,
+       "deduction": -50000.0
+      },
+      {
+       "db_route": "",
+       "finance": "",
+       "product": "",
+       "customer": "가나상사",
+       "car_model": "그랜저",
+       "car_price": 0.0,
+       "fee": 300000.0,
+       "supplies": 0.0,
+       "payback": 0.0,
+       "deduction": 0.0
+      },
+      {
+       "db_route": "",
+       "finance": "",
+       "product": "리스",
+       "customer": "가나상사",
+       "car_model": "그랜저",
+       "car_price": 0.0,
+       "fee": 990000.0,
+       "supplies": 55000.0,
+       "payback": 150000.0,
+       "deduction": -30000.0
+      }
+     ]
+    }
+   ],
+   [
+    [
+     [
+      {
+       "db_route": "",
+       "finance": "",
+       "product": "일시불",
+       "customer": "가나상사",
+       "car_model": "그랜저",
+       "car_price": 0.0,
+       "fee": 777777.0,
+       "supplies": 12345.0,
+       "payback": 0.0,
+       "deduction": 0.0
+      },
+      {
+       "db_route": "",
+       "finance": "",
+       "product": "",
+       "customer": "",
+       "car_model": "",
+       "car_price": 0,
+       "fee": 0,
+       "supplies": 0,
+       "payback": 0,
+       "deduction": 0
+      },
+      {
+       "db_route": "",
+       "finance": "",
+       "product": "",
+       "customer": "",
+       "car_model": "",
+       "car_price": 0,
+       "fee": 0,
+       "supplies": 0,
+       "payback": 0,
+       "deduction": 0
+      },
+      {
+       "db_route": "",
+       "finance": "",
+       "product": "",
+       "customer": "",
+       "car_model": "",
+       "car_price": 0,
+       "fee": 0,
+       "supplies": 0,
+       "payback": 0,
+       "deduction": 0
+      },
+      {
+       "db_route": "",
+       "finance": "",
+       "product": "",
+       "customer": "",
+       "car_model": "",
+       "car_price": 0,
+       "fee": 0,
+       "supplies": 0,
+       "payback": 0,
+       "deduction": 0
+      }
+     ],
+     "과장_9대이상",
+     0,
+     "미결제",
+     "메모",
+     "submitted",
+     null,
+     null
+    ],
+    {
+     "promo_level": "과장_9대이상",
+     "promo_amount": 0.0,
+     "card_payment": "미결제",
+     "memo": "메모",
+     "items": [
+      {
+       "db_route": "",
+       "finance": "",
+       "product": "일시불",
+       "customer": "가나상사",
+       "car_model": "그랜저",
+       "car_price": 0.0,
+       "fee": 777777.0,
+       "supplies": 12345.0,
+       "payback": 0.0,
+       "deduction": 0.0
+      }
+     ],
+     "status": "submitted"
+    }
+   ],
+   [
+    [
+     [
+      {
+       "db_route": "",
+       "finance": "",
+       "product": "",
+       "customer": "",
+       "car_model": "",
+       "car_price": 0,
+       "fee": 0,
+       "supplies": 0,
+       "payback": 0,
+       "deduction": 0
+      },
+      {
+       "db_route": "",
+       "finance": "",
+       "product": "",
+       "customer": "",
+       "car_model": "",
+       "car_price": 0,
+       "fee": 0,
+       "supplies": 0,
+       "payback": 0,
+       "deduction": 0
+      },
+      {
+       "db_route": "",
+       "finance": "",
+       "product": "",
+       "customer": "",
+       "car_model": "",
+       "car_price": 0,
+       "fee": 0,
+       "supplies": 0,
+       "payback": 0,
+       "deduction": 0
+      },
+      {
+       "db_route": "",
+       "finance": "",
+       "product": "",
+       "customer": "",
+       "car_model": "",
+       "car_price": 0,
+       "fee": 0,
+       "supplies": 0,
+       "payback": 0,
+       "deduction": 0
+      },
+      {
+       "db_route": "",
+       "finance": "",
+       "product": "",
+       "customer": "",
+       "car_model": "",
+       "car_price": 0,
+       "fee": 0,
+       "supplies": 0,
+       "payback": 0,
+       "deduction": 0
+      }
+     ],
+     "과장_9대이상",
+     0,
+     "1년",
+     "메모",
+     "draft",
+     0.5,
+     400000
+    ],
+    {
+     "promo_level": "과장_9대이상",
+     "promo_amount": 0.0,
+     "card_payment": "1년",
+     "memo": "메모",
+     "items": [],
+     "status": "draft",
+     "rate": 0.5,
+     "desk_fee": 400000.0
+    }
+   ],
+   [
+    [
+     [
+      {
+       "db_route": "",
+       "finance": "",
+       "product": "렌트",
+       "customer": "가나상사",
+       "car_model": "그랜저",
+       "car_price": 63890000.0,
+       "fee": 1605053.0,
+       "supplies": 0.0,
+       "payback": 0.0,
+       "deduction": -50000.0
+      },
+      {
+       "db_route": "",
+       "finance": "",
+       "product": "할부",
+       "customer": "가나상사",
+       "car_model": "그랜저",
+       "car_price": 0.0,
+       "fee": 134400.0,
+       "supplies": 0.0,
+       "payback": 0.0,
+       "deduction": -50000.0
+      },
+      {
+       "db_route": "",
+       "finance": "",
+       "product": "",
+       "customer": "가나상사",
+       "car_model": "그랜저",
+       "car_price": 0.0,
+       "fee": 1495474.0,
+       "supplies": 0.0,
+       "payback": 0.0,
+       "deduction": 0.0
+      },
+      {
+       "db_route": "",
+       "finance": "",
+       "product": "",
+       "customer": "가나상사",
+       "car_model": "그랜저",
+       "car_price": 0.0,
+       "fee": 0.0,
+       "supplies": 0.0,
+       "payback": 1352872.0,
+       "deduction": 0.0
+      },
+      {
+       "db_route": "",
+       "finance": "",
+       "product": "",
+       "customer": "가나상사",
+       "car_model": "그랜저",
+       "car_price": 0.0,
+       "fee": 1000000.0,
+       "supplies": 0.0,
+       "payback": 0.0,
+       "deduction": 0.0
+      }
+     ],
+     "과장_9대이상",
+     0,
+     "미결제",
+     "메모",
+     null,
+     0.4,
+     0
+    ],
+    {
+     "promo_level": "과장_9대이상",
+     "promo_amount": 0.0,
+     "card_payment": "미결제",
+     "memo": "메모",
+     "items": [
+      {
+       "db_route": "",
+       "finance": "",
+       "product": "렌트",
+       "customer": "가나상사",
+       "car_model": "그랜저",
+       "car_price": 63890000.0,
+       "fee": 1605053.0,
+       "supplies": 0.0,
+       "payback": 0.0,
+       "deduction": -50000.0
+      },
+      {
+       "db_route": "",
+       "finance": "",
+       "product": "할부",
+       "customer": "가나상사",
+       "car_model": "그랜저",
+       "car_price": 0.0,
+       "fee": 134400.0,
+       "supplies": 0.0,
+       "payback": 0.0,
+       "deduction": -50000.0
+      },
+      {
+       "db_route": "",
+       "finance": "",
+       "product": "",
+       "customer": "가나상사",
+       "car_model": "그랜저",
+       "car_price": 0.0,
+       "fee": 1495474.0,
+       "supplies": 0.0,
+       "payback": 0.0,
+       "deduction": 0.0
+      },
+      {
+       "db_route": "",
+       "finance": "",
+       "product": "",
+       "customer": "가나상사",
+       "car_model": "그랜저",
+       "car_price": 0.0,
+       "fee": 0.0,
+       "supplies": 0.0,
+       "payback": 1352872.0,
+       "deduction": 0.0
+      },
+      {
+       "db_route": "",
+       "finance": "",
+       "product": "",
+       "customer": "가나상사",
+       "car_model": "그랜저",
+       "car_price": 0.0,
+       "fee": 1000000.0,
+       "supplies": 0.0,
+       "payback": 0.0,
+       "deduction": 0.0
+      }
+     ],
+     "rate": 0.4,
+     "desk_fee": 0.0
+    }
+   ]
+  ],
+  "parse_num": [
+   [
+    "1,234,000",
+    1234000.0
+   ],
+   [
+    "-50,000",
+    -50000.0
+   ],
+   [
+    "",
+    0.0
+   ],
+   [
+    "abc",
+    0.0
+   ],
+   [
+    "12.5",
+    12.5
+   ],
+   [
+    "1-2",
+    12.0
+   ],
+   [
+    "₩ 3,000원",
+    3000.0
+   ]
   ]
  }
 }

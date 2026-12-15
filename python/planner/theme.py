@@ -225,7 +225,7 @@ def strong_bg(name: str) -> str:
 # 배지 배경(_STRONG_BG)은 너무 옅어 줄로 깔면 구분이 안 됐다. 한 단계 진하게 두되
 # 본문 글자는 어느 테마에서든 8.5:1 이상 나오게 골랐다(verify_dark 가 지킨다).
 _ROW_TINT = {
-    # yellow — 정산 현황 '최근 수정' 이 오늘인 칸(v1.69.1)
+    # yellow — 정산 현황 '최근 수정' 이 오늘인 칸(v1.70.0)
     False: {"blue": "#DCEBFA", "green": "#DDF2DF", "red": "#FBE0DD",
             "gray": "#E6E9EE", "yellow": "#FFF1A8"},
     True: {"blue": "#1B3350", "green": "#173A2B", "red": "#43222A",

@@ -354,7 +354,18 @@ def _settle_vectors():
             "num": [[v, st.num(v)] for v in ("12.5", "1,000", "", None, " 7 ", "-3", "abc", 5, True)],
             "month": [[m, k, st.shift_month(m, k), st.month_label(st.shift_month(m, k))]
                       for m, k in (("2026-12", 1), ("2026-01", -1), ("2026-06", 0), ("2025-11", 14))],
-            "rank_rate": [[r, st.rank_rate(r)] for r in st.RANKS]}
+            "rank_rate": [[r, st.rank_rate(r)] for r in st.RANKS],
+            # 웹에서 고치기(v1.70.0) — 저장 내용 · 입력칸 숫자가 PC 와 같게
+            "payload": [[[st.clean_items(c[0]), "과장_9대이상", c[3], c[4], "메모", s, r, d],
+                         st.payload(st.clean_items(c[0]), "과장_9대이상", c[3], c[4], "메모", status=s, rate=r, desk_fee=d)]
+                        for c, s, r, d in ((cases[0], None, None, None), (cases[1], "submitted", None, None),
+                                           (cases[2], "draft", 0.5, 400000), (cases[3], None, 0.4, 0))],
+            "parse_num": [[t, _parse_num(t)] for t in ("1,234,000", "-50,000", "", "abc", "12.5", "1-2", "₩ 3,000원")]}
+
+
+def _parse_num(t):
+    from planner.settle_view import parse_num
+    return parse_num(t)
 
 
 def main() -> int:
@@ -464,7 +475,7 @@ def main() -> int:
     out["bizcard_keys"] = [[n, bizcard.key_of(n)] for n in (
         "에이원오토", "우리금융", "BNK캐피탈", "KB캐피탈", "  하나캐피탈 ", "롯데렌터카 본점", "A1 Auto", "😊 이모지", "")]
 
-    # 직원 정산 조회(v1.69.1, 웹) — PC settle.py 와 같은 계산(web/js/settle.js · kbsearch 웹도 같은 파일)
+    # 직원 정산 조회(v1.70.0, 웹) — PC settle.py 와 같은 계산(web/js/settle.js · kbsearch 웹도 같은 파일)
     out["settle"] = _settle_vectors()
 
     dest = ROOT / "web" / "verify" / "vectors.json"

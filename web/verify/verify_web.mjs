@@ -3182,7 +3182,7 @@ console.log("\n[33] v1.40 — 지점장이 사용을 제한한 계정: 화면 �
   await c34.close();
 }
 
-console.log("\n[34] v1.69.1 — 직원 정산 조회(보기만) · 권한 준 계정만 홈에 [직원 정산]");
+console.log("\n[34] v1.70.0 — 직원 정산(보고 고치기 · 자동 저장) · 권한 준 계정만 홈에 [직원 정산]");
 {
   const today = new Date().toISOString();
   const emp = (id, name, rank, role = "staff") => ({ id, name, rank, role, rate: 0.5, desk_fee: 0, active: true });
@@ -3212,6 +3212,12 @@ console.log("\n[34] v1.69.1 — 직원 정산 조회(보기만) · 권한 준 �
       log.push([fn, body.p_token, body.p_employee_id || "", body.p_month || ""]);
       if (fn === "st_admin_month") return r.fulfill({ json: [mine, other] });
       if (fn === "st_get_settlement") return r.fulfill({ json: body.p_employee_id === "e2" ? other : mine });
+      if (fn === "st_save_settlement") {
+        log.at(-1).push(body.p_data);
+        const base = body.p_employee_id === "e2" ? other : mine;
+        return r.fulfill({ json: { ...base, items: body.p_data.items,
+          settlement: { ...base.settlement, status: body.p_data.status || base.settlement.status } } });
+      }
       return r.fulfill({ status: 400, json: { message: "nope" } });
     });
     return [c, log];
@@ -3236,22 +3242,65 @@ console.log("\n[34] v1.69.1 — 직원 정산 조회(보기만) · 권한 준 �
   await pS.locator("#agsettle").click();
   await pS.waitForSelector(".stl table", { timeout: 6000 }).catch(() => {});
   const txt = await pS.locator("#settlebox").innerText();
-  ok("내 정산서 — 줄 · 최종 · 메모", txt.includes("지종혁") && txt.includes("1,605,053") && txt.includes("미 정산 1대")
-     && txt.includes("박진호 차장"), txt.slice(0, 160));
+  const vals = await pS.evaluate(() => [...document.querySelectorAll(".stl input, .stl textarea")].map((x) => x.value));
+  ok("내 정산서 — 줄 · 최종 · 메모(입력칸에)", vals.includes("지종혁") && vals.includes("1,605,053")
+     && vals.includes("미 정산 1대") && txt.includes("박진호 차장") && txt.includes("791,026"), txt.slice(0, 160));
   ok("내 것만 묻는다(직원 id · 이번 달)", logS.some((x) => x[0] === "st_get_settlement" && x[1] === "ST" && x[2] === "e1"));
-  ok("프로모션 · 카판 줄은 한 번씩", (txt.match(/프로모션 \(50% 지급\)/g) || []).length === 1
-     && (txt.match(/카판결제 여부/g) || []).length === 1);
+  ok("프로모션 · 카판 줄은 한 번씩 · 드롭다운도 한 번씩", (txt.match(/프로모션 \(50% 지급\)/g) || []).length === 1
+     && (txt.match(/카판결제 여부/g) || []).length === 1 && await pS.locator(".stl select[data-f=promo_level]").count() === 1
+     && await pS.locator(".stl select[data-f=card_payment]").count() === 1);
   const al = await pS.evaluate(() => {
     const tds = [...document.querySelectorAll(".stl tbody tr:first-child td")];
-    return tds.map((t) => getComputedStyle(t).textAlign);
+    return tds.map((t) => getComputedStyle(t.querySelector("input") || t).textAlign);
   });
   ok("글자는 가운데 · 숫자는 오른쪽", al[4] === "center" && al[5] === "center" && al[7] === "right" && al[13] === "right", al.join(","));
-  ok("저장 · 확정 단추 없음(보기만)", !(await pS.locator(".stl button", { hasText: /저장|확정|제출/ }).count()));
+  ok("확정 · 저장 단추 없음 · [제출하기] 있음", !(await pS.locator(".stl button", { hasText: /저장|확정/ }).count())
+     && await pS.locator(".stl button[data-k=submit]").count() === 1);
+  ok("직원은 지급률 · 책상비를 못 고친다", await pS.locator(".stl select[data-f=rate]").isDisabled()
+     && await pS.locator(".stl input[data-f=desk]").isDisabled());
+  // 고치면 잠깐 뒤 자동 저장
+  const cust = pS.locator('.stl input[data-r="1"][data-f="customer"]');
+  await cust.fill("심규철2");
+  await pS.locator('.stl input[data-r="1"][data-f="fee"]').fill("200000");
+  ok("고치자마자 다시 계산", (await pS.locator('[data-c="t-fee"]').innerText()) === "1,805,053");
+  for (let i = 0; i < 40 && !logS.some((x) => x[0] === "st_save_settlement"); i++) await pS.waitForTimeout(100);
+  const sv = logS.filter((x) => x[0] === "st_save_settlement");
+  ok("잠깐 뒤 한 번 자동 저장 · 고친 값", sv.length === 1 && sv[0][2] === "e1" && sv[0][4].items[1].customer === "심규철2"
+     && sv[0][4].items[1].fee === 200000 && !("rate" in sv[0][4]), JSON.stringify(sv.map((x) => x[4] && x[4].items.length)));
+  await pS.waitForTimeout(200);
+  ok("자동 저장됐다는 글", (await pS.locator('[data-c="state"]').innerText()).includes("자동 저장됨"));
+  // 행 지우기 · 되돌리기
+  await pS.locator('.stl input[data-r="0"][data-f="car_model"]').click();
+  await pS.locator(".stl button[data-k=del]").click();
+  const firstAfterDel = await pS.locator('.stl input[data-r="0"][data-f="customer"]').inputValue();
+  await pS.locator(".stl button[data-k=undo]").click();
+  const firstAfterUndo = await pS.locator('.stl input[data-r="0"][data-f="customer"]').inputValue();
+  ok("고른 행 삭제 → 되돌리기로 제자리", firstAfterDel === "심규철2" && firstAfterUndo === "지종혁", firstAfterDel + "/" + firstAfterUndo);
+  await pS.locator(".stl button[data-k=add1]").click();
+  ok("+ 행 추가", await pS.locator(".stl tr[data-r]").count() === 6);
+  // 다른 달로 넘어가면 고친 것을 먼저 보낸다
+  await pS.locator('.stl input[data-r="0"][data-f="car_model"]').fill("모델 Y");
+  const nSave = logS.filter((x) => x[0] === "st_save_settlement").length;
   await pS.locator(".stl button[data-k=prev]").click();
   await pS.waitForTimeout(500);
+  const sv2 = logS.filter((x) => x[0] === "st_save_settlement");
+  ok("다른 달로 넘어가면 먼저 저장(이번 달로)", sv2.length === nSave + 1 && sv2.at(-1)[4].items[0].car_model === "모델 Y"
+     && sv2.at(-1)[3] !== "" && logS.findIndex((x) => x === sv2.at(-1)) < logS.length - 1);
   const prevM = (() => { const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - 1);
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`; })();
   ok("◀ 이전 달", logS.some((x) => x[0] === "st_get_settlement" && x[3] === prevM));
+  // 화면을 닫아도(숨겨도) 고친 것은 끝까지 보낸다
+  await pS.waitForSelector('.stl input[data-r="0"][data-f="memo"], .stl textarea[data-f=memo]');
+  await pS.locator(".stl textarea[data-f=memo]").fill("닫기 전 메모");
+  const nClose = logS.filter((x) => x[0] === "st_save_settlement").length;
+  await pS.evaluate(() => dispatchEvent(new Event("pagehide")));
+  for (let i = 0; i < 20 && logS.filter((x) => x[0] === "st_save_settlement").length === nClose; i++) await pS.waitForTimeout(100);
+  ok("화면을 닫으면 바로 저장", logS.filter((x) => x[0] === "st_save_settlement").at(-1)[4].memo === "닫기 전 메모");
+  // 제출
+  pS.on("dialog", (d) => d.accept());
+  await pS.locator(".stl button[data-k=submit]").click();
+  for (let i = 0; i < 20 && !logS.some((x) => x[0] === "st_save_settlement" && x[4].status === "submitted"); i++) await pS.waitForTimeout(100);
+  ok("[제출하기] → submitted", logS.some((x) => x[0] === "st_save_settlement" && x[4].status === "submitted"));
   await cS.close();
 
   // 관리자 — 정산 현황 · 직원 정산서
@@ -3267,7 +3316,14 @@ console.log("\n[34] v1.69.1 — 직원 정산 조회(보기만) · 권한 준 �
   await pA.waitForTimeout(400);
   const t2 = await pA.locator("#settlebox").innerText();
   ok("직원 줄을 누르면 그 사람 정산서", t2.includes("김대엽 과장") && t2.includes("-66,000"), t2.slice(0, 120));
-  ok("부른 함수는 읽기만", logA.every((x) => ["login", "st_admin_month", "st_get_settlement"].includes(x[0])));
+  ok("관리자 — 지급률(40% · 50%) · 책상비를 고칠 수 있다", !(await pA.locator(".stl select[data-f=rate]").isDisabled())
+     && JSON.stringify(await pA.locator(".stl select[data-f=rate] option").allInnerTexts()) === '["40%","50%"]');
+  await pA.locator(".stl select[data-f=rate]").selectOption("0.4");
+  for (let i = 0; i < 30 && !logA.some((x) => x[0] === "st_save_settlement"); i++) await pA.waitForTimeout(100);
+  const sa = logA.find((x) => x[0] === "st_save_settlement");
+  ok("관리자 — 그 직원 정산서로 저장 · 지급률 · 책상비도", sa && sa[2] === "e2" && sa[4].rate === 0.4 && "desk_fee" in sa[4]);
+  ok("부른 함수는 보기 · 정산서 저장만", logA.every((x) => ["login", "st_admin_month", "st_get_settlement",
+                                                        "st_save_settlement"].includes(x[0])));
   await cA.close();
 }
 
