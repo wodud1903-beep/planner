@@ -969,8 +969,11 @@ class KakaoMacroView(QWidget):
         self._paint_same()
 
     def pick_image(self) -> None:
-        fn, _f = QFileDialog.getOpenFileName(self, "이미지 불러오기", str(Path(self._image_path).parent)
-                                             if self._image_path else "")
+        start = str(Path(self._image_path).parent) if self._image_path else ""
+        if start and not Path(start).is_dir():
+            start = ""                     # 지난 그림 폴더가 없어졌다 — 파일 이름 칸에 옛 경로가 들어가지 않게
+        fn, _f = QFileDialog.getOpenFileName(self, "이미지 불러오기", start,
+                                             "이미지 (*.png *.jpg *.jpeg *.gif *.bmp *.webp);;모든 파일 (*.*)")
         if fn:
             self.set_image(fn)
 

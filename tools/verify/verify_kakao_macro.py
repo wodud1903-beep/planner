@@ -186,6 +186,7 @@ class KakaoSim:
         self.typed = ""
         self.dlg_name = ""
         self.sent = []          # (방 이름, 'text' | 'image', 내용)
+        self.bad_names = []     # '열기' 창이 거절한 경로(/ 가 든 것)
         win.add(MAIN, KAKAO_CLS, "카카오톡")
         win.fg = MAIN
         win.on_key = self.key
@@ -257,8 +258,13 @@ class KakaoSim:
     def _attach(self, path):
         if not self.dialog:
             return
-        if path and os.path.isfile(path):
-            self.sent.append((self.win.w[self.room]["title"], "image", path))
+        # 진짜 윈도 '열기' 창처럼 — 'C:/…' 처럼 / 가 든 경로는 '파일 이름이 올바르지 않습니다'(v1.70.1)
+        if "/" in (path or ""):
+            self.bad_names.append(path)
+            return
+        local = (path or "").replace("\\", "/")           # 검사는 리눅스 — 파일이 있는지만 본다
+        if path and os.path.isfile(local):
+            self.sent.append((self.win.w[self.room]["title"], "image", local))
         self._close_dlg()
 
     def _close_room(self):
@@ -575,6 +581,11 @@ eng.button1_click()
 run(env, eng)
 ok("키 순서", seq(win) == ["ENTER", "^T", "^V", "ENTER", "^V", "ENTER", "ESC", "DOWN"], seq(win))
 ok("그림 다음 메시지", sim.sent == [("김민", "image", str(IMG)), ("김민", "text", MSG)], sim.sent)
+ok("'열기' 창에는 윈도 모양 경로(\\)로 붙인다 — / 경로로 막힌 적 없음(v1.70.1)", sim.bad_names == []
+   and env.clip_sets[0] == str(IMG).replace("/", "\\") and "/" not in env.clip_sets[0], env.clip_sets[:1])
+ok("win_path — Qt 경로를 윈도 모양으로 · 따옴표 · 빈칸 정리",
+   km.win_path("C:/Users/홍길동/Desktop/a.jpg") == "C:\\Users\\홍길동\\Desktop\\a.jpg"
+   and km.win_path(' "D:\\x/y.png" ') == "D:\\x\\y.png" and km.win_path(None) == "")
 tt = [x for x, kk, _h in win.keys]
 ok("그림 Enter → 10 · 1200 · 150 → Ctrl+V", tt[4] - tt[3] == 10 + 1200 + 150, tt[4] - tt[3])
 ok("Ctrl+V → 10 · 200 → Enter → 10 · 500 → ESC", tt[5] - tt[4] == 210 and tt[6] - tt[5] == 510)
