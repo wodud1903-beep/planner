@@ -64,31 +64,21 @@ async function who(token) {
   }
 }
 
-const storeReady = () => !!(_store || process.env.BLOB_READ_WRITE_TOKEN || process.env.BLOB_STORE_ID);
+// 저장소 — Supabase(kv 함수, 2026-12-15). 예전 Vercel Blob 은 무료 한도를 다 써서 30일 멈췄다(_kv.js 머리말).
+// Vercel 위에서는 늘 준비돼 있다(VERCEL=1). 검사는 setStore 로 바꿔 끼운다.
+const storeReady = () => !!(_store || process.env.VERCEL);
 const idOf = (email) => crypto.createHash("sha256").update(email).digest("hex").slice(0, 32);
-const path = (id) => `members/${id}.json`;
 
 function store() {
   if (_store) return _store;
-  const b = require("@vercel/blob");
-  const opts = { access: "private", addRandomSuffix: false, contentType: "text/plain", allowOverwrite: true };
+  const kv = require("./_kv.js");
   _store = {
     async get(id) {
-      const r = await b.get(path(id), { access: "private", useCache: false });
-      if (!r || r.statusCode !== 200) return null;
-      return s.unseal(await new Response(r.stream).text());
+      const { val } = await kv.get("members", id);
+      return val === null ? null : s.unseal(val);
     },
-    async put(id, rec) { await b.put(path(id), s.seal(rec), opts); },
-    async list() {
-      const out = [];
-      let cursor;
-      do {
-        const r = await b.list({ prefix: "members/", cursor });
-        for (const x of r.blobs) out.push(x.pathname.replace(/^members\//, "").replace(/\.json$/, ""));
-        cursor = r.hasMore ? r.cursor : undefined;
-      } while (cursor);
-      return out;
-    },
+    async put(id, rec) { await kv.put("members", id, s.seal(rec)); },
+    async list() { return kv.list("members"); },
   };
   return _store;
 }
@@ -151,6 +141,12 @@ async function handle(req, res) {
   if (req.method !== "POST" && req.method !== "GET") { s.send(res, 405, { error: "method" }); return; }
   if (!s.configured()) { s.send(res, 503, { error: "not_configured" }); return; }
   if (!storeReady()) { s.send(res, 503, { error: "no_store" }); return; }
+  if (req.method === "GET" && query(req).get("health")) {       // 저장소가 닿는가(로그인 없이 — 답에 기록은 없다)
+    let up = false;
+    try { up = await require("./_kv.js").ping(); } catch (e) { up = false; }
+    s.send(res, up ? 200 : 503, { ok: up });
+    return;
+  }
   const email = await who(bearer(req));
   if (!email) { s.send(res, 401, { error: "auth" }); return; }
   const st = store();
