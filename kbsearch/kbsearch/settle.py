@@ -43,6 +43,9 @@ FINANCES = ["KB캐피탈", "현대캐피탈", "농협캐피탈", "하나캐피�
             "우리금융캐피탈"]
 RATES = [0.4, 0.5]          # 고를 수 있는 지급률(v1.70.0 지점장: "40%, 50% 두가지만") — 홈페이지는 30~60%
 STATUS_LABEL = {"none": "미작성", "draft": "작성중", "submitted": "제출완료", "confirmed": "확정"}
+# 팀(v1.71.0 지점장: "1팀이면 1팀관리자가 최상단, 아래에 1팀 팀원 · 2팀이면 2팀관리자가 1팀 아래에 최상단") — 1~9, 비우면 미지정
+TEAMS = list(range(1, 6))
+NO_TEAM = "팀 미지정"
 TEXT_FIELDS = ("db_route", "finance", "product", "customer", "car_model")
 NUM_FIELDS = ("car_price", "fee", "supplies", "payback", "deduction")
 MIN_ROWS = 5
@@ -181,6 +184,29 @@ def bundle_desk(b: dict) -> float:
     return num(s["desk_fee"]) if s.get("desk_fee") is not None else num(e.get("desk_fee"))
 
 
+def team_of(e: dict):
+    """직원의 팀 번호(1~9) — 없거나 이상하면 None."""
+    try:
+        t = int((e or {}).get("team"))
+    except (TypeError, ValueError):
+        return None
+    return t if 1 <= t <= 9 else None
+
+
+def team_label(t) -> str:
+    return f"{t}팀" if t else NO_TEAM
+
+
+def team_key(e: dict) -> tuple:
+    """줄 차례 — 1팀(관리자 → 팀원) · 2팀(관리자 → 팀원) … · 팀 미지정은 맨 아래. 같은 자리는 서버 차례 그대로."""
+    t = team_of(e)
+    return (t or 99, 0 if (e or {}).get("role") == "admin" else 1)
+
+
+def sort_team(rows: list) -> list:
+    return sorted(rows or [], key=team_key)
+
+
 def summarize(bundles) -> dict:
     """관리자 '정산 현황' — summary.ts. 정산서가 없는 직원의 실 지급액은 0(책상비만 빠지지 않게)."""
     rows = []
@@ -191,11 +217,13 @@ def summarize(bundles) -> dict:
                             else num(e.get("rate")), num(s.get("desk_fee")) if s else 0,
                             num((s or {}).get("promo_amount")), (s or {}).get("card_payment") or "미결제")
         rows.append({"id": e.get("id"), "name": e.get("name") or "", "rank": e.get("rank") or "",
+                     "team": team_of(e), "role": e.get("role") or "staff",
                      "status": (s or {}).get("status") or "none", "updated_at": (s or {}).get("updated_at"),
                      "support": c["support"], "ag": c["ag"], "expected": c["expected"],
                      "final": c["final"] if s else 0, "avgPerCar": c["avgPerCar"], "rentLease": c["rentLease"],
                      "installment": c["installment"], "cars": c["cars"], "dealFee": c["dealFee"],
                      "memo": (s or {}).get("memo") or ""})
+    rows = sort_team(rows)
 
     def tot(k):
         return sum(num(r[k]) for r in rows)
@@ -209,7 +237,7 @@ def summarize(bundles) -> dict:
     return {"rows": rows, "totals": totals, "averages": averages}
 
 
-CSV_HEAD = ["이름", "직급", "상태", "용품지원 대납/페이백", "AG 수수료 대리점수당", "예상금액<공제전>", "실 지급 급여액",
+CSV_HEAD = ["팀", "이름", "직급", "상태", "용품지원 대납/페이백", "AG 수수료 대리점수당", "예상금액<공제전>", "실 지급 급여액",
             "대당 평균 수수료", "렌트/리스", "할부/일시불", "총 대수", "메모"]
 
 
@@ -217,13 +245,13 @@ def csv_lines(month: str, sm: dict) -> list:
     """엑셀(CSV) — 홈페이지 /admin/export 와 같은 칸."""
     lines = [[f"{month} 정산 현황"], CSV_HEAD]
     for r in sm["rows"]:
-        lines.append([r["name"], r["rank"], STATUS_LABEL.get(r["status"], r["status"]), js_round(r["support"]),
+        lines.append([team_label(r.get("team")), r["name"], r["rank"], STATUS_LABEL.get(r["status"], r["status"]), js_round(r["support"]),
                       js_round(r["ag"]), js_round(r["expected"]), js_round(r["final"]), js_round(r["avgPerCar"]),
                       r["rentLease"], r["installment"], r["cars"], r["memo"]])
     t, a = sm["totals"], sm["averages"]
-    lines.append(["총 금액", "", "", js_round(t["support"]), js_round(t["ag"]), js_round(t["expected"]),
+    lines.append(["총 금액", "", "", "", js_round(t["support"]), js_round(t["ag"]), js_round(t["expected"]),
                   js_round(t["final"]), js_round(t["avgPerCar"]), t["rentLease"], t["installment"], t["cars"], ""])
-    lines.append(["평균 금액", "", "", js_round(a["support"]), js_round(a["ag"]), js_round(a["expected"]),
+    lines.append(["평균 금액", "", "", "", js_round(a["support"]), js_round(a["ag"]), js_round(a["expected"]),
                   js_round(a["final"]), "", "", "", round(a["cars"], 1), ""])
     return lines
 
@@ -255,6 +283,7 @@ ERRORS = {
     "email_taken": "이 구글 계정은 이미 다른 직원에 이어져 있습니다.",
     "owner_only": "구글 계정을 잇고 끊는 것은 지점장만 할 수 있습니다.",
     "name_required": "이름을 입력해 주세요.",
+    "bad_team": "팀은 1팀 ~ 9팀 중에서 골라 주세요.",
     "auth": "구글 로그인을 확인하지 못했습니다. 다시 로그인해 주세요.",
 }
 

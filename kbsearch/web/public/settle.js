@@ -27,6 +27,26 @@ export const DB_ROUTES = ["에이원", "기존거래처", "소개건"];
 export const PRODUCTS = ["렌트", "리스", "할부", "일시불", "중고할부"];
 export const FINANCES = ["KB캐피탈", "현대캐피탈", "농협캐피탈", "하나캐피탈", "신한카드", "우리카드", "현대카드", "BNK캐피탈",
   "IM캐피탈", "MG캐피탈", "메리츠캐피탈", "롯데캐피탈", "롯데렌터카", "SK렌터카", "JB우리캐피탈", "우리금융캐피탈"];
+// 팀(v1.71.0) — 1팀(관리자 → 팀원) · 2팀 … · 팀 미지정은 맨 아래. PC settle.py team_key 와 같다.
+export const NO_TEAM = "팀 미지정";
+export function teamOf(e) {
+  const t = Number.parseInt((e || {}).team, 10);
+  return Number.isInteger(t) && t >= 1 && t <= 9 ? t : null;
+}
+export const teamLabel = (t) => (t ? `${t}팀` : NO_TEAM);
+const teamKey = (e) => [teamOf(e) || 99, (e || {}).role === "admin" ? 0 : 1];
+/** 팀 차례로(같은 자리는 원래 차례 그대로 — 안정 정렬). */
+export function sortTeam(rows) {
+  return (rows || []).map((r, i) => [r, i]).sort(([a, i], [b, j]) => {
+    const [x, y] = [teamKey(a), teamKey(b)];
+    return x[0] - y[0] || x[1] - y[1] || i - j;
+  }).map(([r]) => r);
+}
+/** '박진호 차장 · 관리자' — 관리자는 이름 뒤에 표시(팀 맨 위에 선다). */
+export function personText(e) {
+  const who = [...new Set([(e || {}).name || "", (e || {}).rank || ""])].filter(Boolean).join(" ");
+  return who + ((e || {}).role === "admin" ? " · 관리자" : "");
+}
 export const RATES = [0.4, 0.5];                // 고를 수 있는 지급률(PC 와 같다 — 지점장: "40%, 50% 두가지만")
 export const MIN_ROWS = 5;
 export const AUTOSAVE_MS = 1200;
@@ -156,15 +176,17 @@ export function bundleDesk(b) {
 
 /** 관리자 '정산 현황' — PC summarize 와 같다(정산서가 없는 직원의 실 지급액은 0). */
 export function summarize(bundles) {
-  const rows = (bundles || []).map((b) => {
+  let rows = (bundles || []).map((b) => {
     const s = b.settlement, e = b.employee || {};
     const c = calcSettlement(b.items || [], s && s.rate != null ? num(s.rate) : num(e.rate),
                              s ? num(s.desk_fee) : 0, num((s || {}).promo_amount), (s || {}).card_payment || "미결제");
-    return { id: e.id, name: e.name || "", rank: e.rank || "", status: (s || {}).status || "none",
+    return { id: e.id, name: e.name || "", rank: e.rank || "", team: teamOf(e), role: e.role || "staff",
+             status: (s || {}).status || "none",
              updated_at: (s || {}).updated_at || null, support: c.support, ag: c.ag, expected: c.expected,
              final: s ? c.final : 0, avgPerCar: c.avgPerCar, rentLease: c.rentLease, installment: c.installment,
              cars: c.cars, dealFee: c.dealFee, memo: (s || {}).memo || "" };
   });
+  rows = sortTeam(rows);
   const tot = (k) => rows.reduce((a, r) => a + num(r[k]), 0);
   const n = rows.length || 1;
   const totals = {};
@@ -305,6 +327,8 @@ const CSS = `
 .stl tr.click{cursor:pointer}
 .stl tr.click:hover td{background:var(--stl-head)}
 .stl td.today{background:var(--stl-today)}
+.stl tr.team td{background:rgba(124,108,240,.13);color:#5b4bd6;font-weight:700;text-align:left;padding:7px 12px}
+.stl tr.boss td:first-child{font-weight:700}
 .stl .stl-badge{display:inline-block;border-radius:9px;padding:2px 10px;font-weight:700;font-size:12px;
   background:var(--stl-head)}
 .stl .stl-badge.draft{color:#b86a0c}.stl .stl-badge.submitted{color:#2c6fb5}.stl .stl-badge.confirmed{color:#2e7d32}
@@ -430,11 +454,22 @@ function updText(iso) {
 export function summaryHtml(sm, month, now = new Date()) {
   const { rows, totals: t, averages: a } = sm;
   const dash = (v) => (v ? String(v) : "-");
-  let body = rows.map((x) => `<tr class="click" data-eid="${esc(x.id)}" title="${esc(x.memo ? x.memo + " · " : "")}누르면 정산서">
-      <td>${esc(x.name)} ${esc(x.rank)}</td><td><span class="stl-badge ${esc(x.status)}">${esc(STATUS_LABEL[x.status] || x.status)}</span></td>
+  // 팀마다 머리줄(v1.71.0) — 1팀(관리자 → 팀원) · 2팀 … · 팀 미지정. 팀이 하나도 없으면 머리줄 없이.
+  const groups = [...new Set(rows.map((x) => x.team))];
+  const heads = !(groups.length === 1 && groups[0] === null);
+  let last;
+  let body = rows.map((x, i) => {
+    let hd = "";
+    if (heads && (i === 0 || x.team !== last)) {
+      hd = `<tr class="team"><td colspan="11">${esc(teamLabel(x.team))} · ${rows.filter((y) => y.team === x.team).length}명</td></tr>`;
+    }
+    last = x.team;
+    return hd + `<tr class="click${x.role === "admin" ? " boss" : ""}" data-eid="${esc(x.id)}" title="${esc(x.memo ? x.memo + " · " : "")}누르면 정산서">
+      <td>${esc(personText(x))}</td><td><span class="stl-badge ${esc(x.status)}">${esc(STATUS_LABEL[x.status] || x.status)}</span></td>
       ${nTd(x.support)}${nTd(x.ag)}${nTd(x.expected)}<td class="n${cls(x.final)}"><b>${esc(won(x.final))}</b></td>${nTd(x.avgPerCar)}
       <td class="n">${dash(x.rentLease)}</td><td class="n">${dash(x.installment)}</td><td class="n">${dash(x.cars)}</td>
-      <td class="${isToday(x.updated_at, now) ? "today" : ""}"${isToday(x.updated_at, now) ? ' title="오늘 수정됨"' : ""}>${esc(updText(x.updated_at))}</td></tr>`).join("");
+      <td class="${isToday(x.updated_at, now) ? "today" : ""}"${isToday(x.updated_at, now) ? ' title="오늘 수정됨"' : ""}>${esc(updText(x.updated_at))}</td></tr>`;
+  }).join("");
   if (!rows.length) body = `<tr><td colspan="11">직원이 없습니다.</td></tr>`;
   body += `<tr class="sum"><td>총 금액</td><td></td>${nTd(t.support)}${nTd(t.ag)}${nTd(t.expected)}${nTd(t.final)}`
     + `${nTd(t.avgPerCar)}<td class="n">${t.rentLease}</td><td class="n">${t.installment}</td><td class="n">${t.cars}</td><td></td></tr>`
@@ -547,7 +582,7 @@ export function mount(el, { getToken, signIn = null, api = null, now = () => new
       <span class="stl-grow"></span>
       ${admin ? `<button type="button" class="stl-b" data-k="sum" aria-pressed="${st.view === "sum"}">정산 현황</button>
         <select data-k="emp" aria-label="직원"><option value="">직원 정산서…</option>${emps.map((x) =>
-          `<option value="${esc(x.id)}"${st.view === "sheet" && x.id === st.eid ? " selected" : ""}>${esc(x.name)} ${esc(x.rank)}</option>`).join("")}</select>` : ""}
+          `<option value="${esc(x.id)}"${st.view === "sheet" && x.id === st.eid ? " selected" : ""}>${x.team ? esc(`[${teamLabel(x.team)}] `) : ""}${esc(personText(x))}</option>`).join("")}</select>` : ""}
       <button type="button" class="stl-b" data-k="reload"${st.busy ? " disabled" : ""}>${st.busy ? "불러오는 중…" : "다시 불러오기"}</button></div>`;
   }
 
