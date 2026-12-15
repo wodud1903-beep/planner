@@ -922,7 +922,7 @@ console.log("[9] v1.34.2 — 수입차 프로모션(읽기 전용) · 수당계�
   const RATES = CM.parseRates(rj.rows);
   ok("일정관리기와 같은 풀이(commission.js)로 현대·기아", RATES && RATES.hyundai.length > 10 && RATES.kia.length > 10);
   // 같은 파일인가(일정관리기 웹의 것을 그대로 쓴다)
-  for (const f of ["promo.js", "commission.js", "fmt.js", "hangul.js"]) {
+  for (const f of ["promo.js", "commission.js", "fmt.js", "hangul.js", "settle.js"]) {
     const mine = path.join(ROOT, "public", f), theirs = path.join(ROOT, "..", "..", "web", "js", f);
     if (fs.existsSync(theirs)) ok(`${f} — 일정관리기 웹과 같은 파일`, fs.readFileSync(mine, "utf-8") === fs.readFileSync(theirs, "utf-8"));
   }
@@ -953,7 +953,7 @@ console.log("[9] v1.34.2 — 수입차 프로모션(읽기 전용) · 수당계�
   pg.on("pageerror", (e) => errs.push(String(e)));
   await pg.goto(BASE + "/");
   await pg.waitForSelector("#list button.row");
-  const tabs = await pg.locator("#views button").allTextContents();
+  const tabs = await pg.locator("#views button:not([hidden])").allTextContents();
   ok("위 메뉴 — 자료검색 · 수입차 프로모션 · 수당계산기", tabs.join(",") === "자료검색,수입차 프로모션,수당계산기", tabs.join(","));
 
   // 수당계산기 — 로그인 없이
@@ -1068,6 +1068,79 @@ console.log("[9] v1.34.2 — 수입차 프로모션(읽기 전용) · 수당계�
   ok("프로모션·수당 — 스크립트 오류 없음", errs.length === 0, errs.join(" | "));
   await pg.screenshot({ path: path.join(process.env.SHOT_DIR || "/tmp", "kbweb-kb-after.png") });
   await ctx.close();
+}
+
+console.log("[10] kb-v1.28.0 — 직원 정산(권한 준 계정만 · 보고 고치기 · 자동 저장)");
+{
+  const today = new Date().toISOString();
+  const emp = (id, name, rank, role = "staff") => ({ id, name, rank, role, rate_override: null });
+  const mine = { employee: emp("e1", "박진호", "차장"),
+                 items: [{ product: "리스", customer: "가나", finance: "", contract_date: "", db_route: "", car_model: "",
+                           car_price: 0, fee: 1605053, supplies: 0, payback: 0, deduction: -50000 }],
+                 settlement: { status: "draft", rate: 0.5, desk_fee: 0, promo_amount: 0, card_payment: "미결제",
+                               memo: "", updated_at: today } };
+  async function ctxFor(role) {
+    const c = await browser.newContext({ viewport: { width: 1280, height: 900 }, serviceWorkers: "block", timezoneId: "Asia/Seoul" });
+    await c.addInitScript(noInstallBar);
+    if (role !== "out") await c.addInitScript(() => { try { localStorage.setItem("kbsearch:acct:v1", "me@x.com"); } catch (e) { /* 막힘 */ } });
+    await c.route("**/api/auth/token", (r) => role === "out"
+      ? r.fulfill({ status: 401, json: { error: "signin" } })
+      : r.fulfill({ json: { access_token: "kb-at", expires_in: 3600, email: "me@x.com", missing: [], sheets: true } }));
+    await c.route("**/www.googleapis.com/**", (r) => r.fulfill({ json: { files: [] } }));
+    await c.route("**/sheets.googleapis.com/**", (r) => r.fulfill({ status: 404, json: {} }));
+    const log = [];
+    await c.route("**/functions/v1/settle", (r) => {
+      log.push(["login", r.request().headers()["x-google-token"]]);
+      if (role !== "staff") return r.fulfill({ status: 403, json: { error: "no_access" } });
+      return r.fulfill({ json: { token: "ST", employee: mine.employee } });
+    });
+    await c.route("**/rest/v1/rpc/**", (r) => {
+      const fn = r.request().url().split("/rpc/")[1];
+      const body = JSON.parse(r.request().postData() || "{}");
+      log.push([fn, body.p_token, body.p_employee_id || "", body.p_data || null]);
+      if (fn === "st_get_settlement") return r.fulfill({ json: mine });
+      if (fn === "st_save_settlement") return r.fulfill({ json: { ...mine, items: body.p_data.items } });
+      return r.fulfill({ json: {} });
+    });
+    return [c, log];
+  }
+  const tab = 'button[data-v="settle"]';
+  for (const role of ["out", "none"]) {
+    const [c, log] = await ctxFor(role);
+    const pg = await c.newPage();
+    await pg.goto(BASE + "/");
+    await pg.waitForSelector("#list button.row");
+    await pg.waitForTimeout(600);
+    ok(role === "out" ? "로그인 전 — [직원 정산] 메뉴 없음" : "권한 없는 계정 — [직원 정산] 메뉴 없음",
+       !(await pg.locator("#views " + tab).isVisible()) && (role === "out" ? !log.length : log.some((x) => x[0] === "login")),
+       JSON.stringify(log));
+    await c.close();
+  }
+  const [c, log] = await ctxFor("staff");
+  const pg = await c.newPage();
+  const errs = [];
+  pg.on("pageerror", (e) => errs.push(String(e)));
+  await pg.goto(BASE + "/");
+  await pg.waitForSelector("#views " + tab + ":not([hidden])", { timeout: 6000 }).catch(() => {});
+  ok("권한 준 계정 — 위 메뉴에 [직원 정산]", await pg.locator("#views " + tab).isVisible());
+  ok("구글 동기화 로그인 토큰으로 정산 로그인", log.some((x) => x[0] === "login" && x[1] === "kb-at"));
+  await pg.click("#views " + tab);
+  await pg.waitForSelector("#settle-view:not([hidden]) .stl table", { timeout: 6000 }).catch(() => {});
+  ok("정산서가 열리고 자료검색은 숨는다", await pg.locator("#settle-view").isVisible() && !(await pg.locator("#split").isVisible()));
+  const vals = await pg.evaluate(() => [...document.querySelectorAll(".stl input")].map((x) => x.value));
+  ok("내 정산서 — 입력칸에 값(고칠 수 있다)", vals.includes("가나") && vals.includes("1,605,053")
+     && await pg.locator('.stl input[data-r="0"][data-f="customer"]').isEditable());
+  const n0 = log.filter((x) => x[0] === "st_save_settlement").length;
+  await pg.fill('.stl input[data-r="0"][data-f="customer"]', "다라");
+  await pg.waitForTimeout(250);
+  await pg.click('#views button[data-v="kb"]');
+  for (let i = 0; i < 30 && log.filter((x) => x[0] === "st_save_settlement").length === n0; i++) await pg.waitForTimeout(100);
+  const sv = log.filter((x) => x[0] === "st_save_settlement");
+  ok("다른 메뉴로 가면 바로 자동 저장(고친 값)", sv.length === n0 + 1 && sv.at(-1)[3].items[0].customer === "다라",
+     JSON.stringify(sv.at(-1) || []).slice(0, 120));
+  ok("자료검색으로 돌아온다", await pg.locator("#split").isVisible() && !(await pg.locator("#settle-view").isVisible()));
+  ok("직원 정산 — 스크립트 오류 없음", errs.length === 0, errs.join(" | "));
+  await c.close();
 }
 
 const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });

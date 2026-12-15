@@ -615,6 +615,12 @@ class MainWindow(QMainWindow):
         if getattr(self, "_omok_hub", None) is not None:
             self._omok_hub.stop()
         self._omok_close_popups()
+        # 직원 정산 — 아직 안 보낸 고친 것을 저장한다(kb-v1.28.0 자동 저장)
+        if getattr(self, "settle_menu", None) is not None:
+            try:
+                self.settle_menu.shutdown()
+            except Exception:
+                pass
         self.tray.hide()
         # 접속 표시에서 바로 빠진다(kb-v1.26.0) — 3초까지만 기다린다
         if getattr(self, "_online_timer", None) is not None:

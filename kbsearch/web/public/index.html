@@ -29,6 +29,7 @@
 <link rel="modulepreload" href="sync.js">
 <link rel="modulepreload" href="views.js">
 <link rel="modulepreload" href="promo.js">
+<link rel="modulepreload" href="settle.js">
 <link rel="modulepreload" href="commission.js">
 <link rel="modulepreload" href="fmt.js">
 <link rel="stylesheet" href="style.css">
@@ -76,6 +77,7 @@
     <button type="button" role="tab" data-v="kb" aria-selected="true">자료검색</button>
     <button type="button" role="tab" data-v="promo" aria-selected="false">수입차 프로모션</button>
     <button type="button" role="tab" data-v="calc" aria-selected="false">수당계산기</button>
+    <button type="button" role="tab" data-v="settle" aria-selected="false" hidden>직원 정산</button>
   </nav>
 
   <main class="wrap" id="main">
@@ -93,6 +95,10 @@
           <a class="flink" id="promo-open" target="_blank" rel="noopener" hidden>시트 열기</a>
           <button type="button" class="flink" id="promo-reload">새로고침</button></p>
       </div>
+    </section>
+
+    <section class="pview sview" id="settle-view" hidden>
+      <div class="card scard"><div id="settlebox"></div></div>
     </section>
 
     <section class="pview" id="calc-view" hidden>

@@ -41,7 +41,7 @@ PRODUCTS = ["렌트", "리스", "할부", "일시불", "중고할부"]
 FINANCES = ["KB캐피탈", "현대캐피탈", "농협캐피탈", "하나캐피탈", "신한카드", "우리카드", "현대카드", "BNK캐피탈",
             "IM캐피탈", "MG캐피탈", "메리츠캐피탈", "롯데캐피탈", "롯데렌터카", "SK렌터카", "JB우리캐피탈",
             "우리금융캐피탈"]
-RATES = [0.3, 0.35, 0.4, 0.45, 0.5, 0.55, 0.6]
+RATES = [0.4, 0.5]          # 고를 수 있는 지급률(v1.70.0 지점장: "40%, 50% 두가지만") — 홈페이지는 30~60%
 STATUS_LABEL = {"none": "미작성", "draft": "작성중", "submitted": "제출완료", "confirmed": "확정"}
 TEXT_FIELDS = ("db_route", "finance", "product", "customer", "car_model")
 NUM_FIELDS = ("car_price", "fee", "supplies", "payback", "deduction")

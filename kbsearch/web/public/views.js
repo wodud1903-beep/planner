@@ -11,6 +11,7 @@ import * as cm from "./commission.js";
 import * as fmt from "./fmt.js";
 import { matches } from "./hangul.js";
 import * as sync from "./sync.js";
+import * as settleview from "./settleview.js";   // [직원 정산](kb-v1.28.0) — 권한 준 계정만
 
 const SHEETS_API = "https://sheets.googleapis.com/v4/spreadsheets";
 const VIEW_KEY = "kbsearch:view:v1";
@@ -18,7 +19,7 @@ const PROMO_KEY = "kbsearch:promo:v1";
 const MARKS_KEY = "kbsearch:promoMarks:v1";    // 바뀐 곳 기록(v1.35 — 같은 달 판끼리만, 계정마다)
 const RATES_KEY = "kbsearch:rates:v1";
 const CALC_KEY = "kbsearch:calc:v1";
-const VIEWS = ["kb", "promo", "calc"];
+const VIEWS = ["kb", "promo", "calc", "settle"];
 
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
@@ -39,13 +40,27 @@ export function init(o) {
   initCalc();
   const saved = lsGet(VIEW_KEY);
   show(VIEWS.includes(saved) ? saved : "kb", false);
+  checkSettle();
 }
+
+/** [직원 정산] 메뉴 — 지점장이 권한을 준 계정에만 보인다. 권한이 없으면 그 화면에 있지 않게. */
+function checkSettle() {
+  const tab = $('#views button[data-v="settle"]');
+  if (!tab) return;
+  settleview.allowed().then((yes) => {
+    tab.hidden = !yes;
+    if (yes && view === "settle") openSettle();
+    if (!yes && view === "settle") show("kb", false);
+  }).catch(() => {});
+}
+function openSettle() { settleview.open($("#settlebox"), () => opts.login()); }
 
 export const current = () => view;
 
 /** 화면 바꾸기 — 처음 여는 화면은 그때 자료를 받는다. */
 export function show(v, remember = true) {
   if (!VIEWS.includes(v)) v = "kb";
+  if (view === "settle" && v !== "settle") settleview.leave();     // 고친 정산서는 저장을 보낸다
   view = v;
   if (remember) lsSet(VIEW_KEY, v);
   for (const b of $$("#views button")) b.setAttribute("aria-selected", String(b.dataset.v === v));
@@ -58,6 +73,9 @@ export function show(v, remember = true) {
   } else if (v === "calc") {
     loadRates();
     paintCalc();
+  } else if (v === "settle") {
+    if (!$('#views button[data-v="settle"]').hidden) openSettle();
+    else checkSettle();
   }
 }
 
@@ -72,6 +90,7 @@ function paintVisible() {
   $("#split").hidden = off || view !== "kb";
   $("#promo-view").hidden = off || view !== "promo";
   $("#calc-view").hidden = off || view !== "calc";
+  $("#settle-view").hidden = off || view !== "settle";
 }
 
 // ================================================================== 수입차 프로모션
@@ -275,6 +294,10 @@ function copyPromo(i) {
 
 /** 로그인·로그아웃·계정이 바뀌었다(app.js 의 동기화 창) — 프로모션을 그 계정 것으로. */
 export function accountChanged() {
+  settleview.accountChanged();                     // 정산은 그 계정의 권한으로 다시 묻는다(kb-v1.28.0)
+  const tab = $('#views button[data-v="settle"]');
+  if (tab) tab.hidden = true;
+  checkSettle();
   pBlocks = []; pAt = 0; pFresh = 0; pErr = ""; pNeed = "";
   if (view === "promo" && !off) { restorePromo(); paintPromo(); loadPromo(false); }
 }

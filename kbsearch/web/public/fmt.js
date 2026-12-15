@@ -10,7 +10,8 @@ export function digitsOnly(s) {
   if (!t) return "";
   let neg = false;
   if (t.startsWith("(") && t.endsWith(")")) { neg = true; t = t.slice(1, -1); }
-  if (t.includes("-")) neg = true;
+  // 맨 앞(통화 기호 뒤)의 '-' 만 음수(v1.64.3 — '5,700,000 (부가세-포함)' 이 음수가 되던 것)
+  if (/^[\s₩￦$€¥]*[-−]/.test(t) || t.endsWith("-")) neg = true;
   let kept = "";
   for (const ch of t) {
     // ⚠️ 파이썬 str.isdigit() 은 전각 숫자('３')도 참이고 float('３') 도 된다.
@@ -48,7 +49,9 @@ export function fmtMoney(s) {
 export function parseDate(s) {
   let t = (s || "").trim();
   if (!t) return null;
-  t = t.split("T")[0].split(" 0:")[0].trim();
+  // 시각이 붙은 경우 앞부분만(v1.64.3 — '2026-08-14 14:30' · '… 오후 3:30:00' 도 읽는다)
+  t = t.split("T")[0].trim();
+  t = t.replace(/\s+(?:오전|오후|AM|PM|am|pm)?\s*\d{1,2}:\d{2}(?::\d{2})?\s*(?:AM|PM|am|pm)?$/, "").trim();
   const mk = (y, mo, d) => {
     y = parseInt(y, 10);
     if (y < 100) y += 2000;               // '26. 8. 14' → 2026
