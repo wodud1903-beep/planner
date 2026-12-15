@@ -219,11 +219,26 @@ def _send(p: QPainter):
     p.drawLine(QPointF(10.8, 13.2), QPointF(20.5, 3.5))
 
 
+def _receipt(p: QPainter):
+    """정산서 — 접힌 귀퉁이 종이 + 줄 셋(v1.69.0 직원 정산)."""
+    path = QPainterPath(QPointF(5.5, 3.5))
+    path.lineTo(14.5, 3.5)
+    path.lineTo(18.5, 7.5)
+    path.lineTo(18.5, 20.5)
+    path.lineTo(5.5, 20.5)
+    path.closeSubpath()
+    p.drawPath(path)
+    p.drawLine(QPointF(14.5, 3.5), QPointF(14.5, 7.5))
+    p.drawLine(QPointF(14.5, 7.5), QPointF(18.5, 7.5))
+    for y in (11, 14, 17):
+        p.drawLine(QPointF(8.5, y), QPointF(15.5, y))
+
+
 _DRAW = {
     "tasks": _tasks, "calendar": _calendar, "people": _people, "folder": _folder,
     "chat": _chat, "search": _search, "calc": _calc, "bell": _bell, "gear": _gear,
     "plus": _plus, "history": _history, "collapse": _collapse, "expand": _expand,
-    "grid": _grid, "dot": _dot, "car": _car, "send": _send,
+    "grid": _grid, "dot": _dot, "car": _car, "send": _send, "receipt": _receipt,
 }
 
 NAMES = tuple(_DRAW)

@@ -1,0 +1,1345 @@
+"""직원 정산 창(v1.69.0) — 홈페이지 '직원 정산 관리'의 화면을 앱 안 창으로.
+
+  · 직원: 내 정산서(달마다) — 줄 입력 · 프로모션 · 카판결제 · 메모 → [저장] [제출하기]. 관리자가 확정하면 읽기만.
+  · 관리자: [정산 현황](달마다 직원별 합계 · 엑셀(CSV) 저장) · [정산서](직원을 골라 보고 고치기 · 지급률 · 책상비 ·
+    [확정하기] [확정 해제]) · [직원 관리](이름 · 직급 · 개별 지급률 · 책상비 · 권한 · 사용).
+  · 구글 계정 잇기(권한 주기)는 지점장이 회원 목록에서 — GrantDialog.
+계산은 settle.py(홈페이지 calc.ts 그대로). 서버에 묻는 일은 뒤에서 돌리고 끝나면 화면에 알린다.
+일정관리기(planner/settle_view.py)와 업무자료검색(kbsearch/settle_view.py)이 같은 파일을 쓴다.
+"""
+
+from __future__ import annotations
+
+import csv
+import re
+import threading
+from datetime import datetime
+from pathlib import Path
+
+from PySide6.QtCore import QObject, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QKeySequence, QShortcut
+from PySide6.QtWidgets import (
+    QAbstractItemView, QCheckBox, QComboBox, QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QHeaderView,
+    QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QStyledItemDelegate, QTableWidget, QTableWidgetItem,
+    QTabWidget, QVBoxLayout, QWidget,
+)
+
+from . import settle as st
+from . import theme
+
+# 줄 칸 — (열쇠, 제목, 종류) 종류: text · num · calc(늘 보임) · detail(계산 상세 보기)
+COLS = [
+    ("no", "No", "no"),
+    ("db_route", "DB경로", "text"), ("finance", "진행금융사", "text"), ("product", "상품", "text"),
+    ("customer", "대표자명 / 사업자명", "text"), ("car_model", "차종", "text"),
+    ("car_price", "차량가액", "num"), ("fee", "수수료\n(VAT제외)", "num"), ("supplies", "계산서 발행\n용품비", "num"),
+    ("payback", "페이백/용품비\n/보증금 등", "num"), ("deduction", "개인 차비/\n실적이관", "num"),
+    ("I", "수수료\n(VAT포함)", "detail"), ("K", "용품비\n제외수수료", "detail"), ("L", "VAT 제외\n수수료", "detail"),
+    ("N", "페이백\n정산후 금액", "detail"), ("O", "소득신고", "detail"),
+    ("P", "소득세", "calc"), ("Q", "원지급액", "calc"), ("R", "최종", "calc"),
+]
+COL = {k: i for i, (k, _t, _k) in enumerate(COLS)}
+CHOICES = {"db_route": st.DB_ROUTES, "finance": st.FINANCES, "product": st.PRODUCTS}
+STATUS_TONE = {"none": "gray", "draft": "orange", "submitted": "blue", "confirmed": "green"}
+
+
+def parse_num(text: str) -> float:
+    """'1,234' · '-50,000' · '' → 숫자(홈페이지 입력칸과 같게 — 숫자 · 점 · 빼기만 본다)."""
+    c = re.sub(r"[^0-9.\-]", "", str(text or ""))
+    neg = c.startswith("-")
+    try:
+        f = float(c.replace("-", "")) if c.replace("-", "") else 0.0
+    except ValueError:
+        f = 0.0
+    return -f if neg else f
+
+
+def raw_text(v: float) -> str:
+    """편집할 때 보이는 숫자(쉼표 없이 · 0 이면 빈칸)."""
+    if not v:
+        return ""
+    return str(int(v)) if float(v).is_integer() else str(v)
+
+
+class _Relay(QObject):
+    """뒤에서 끝난 일을 화면 쪽(이 객체가 사는 곳)에서 받는다."""
+    done = Signal(object, object, object)        # (받을 함수, 결과, 오류)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.done.connect(self._fire)
+
+    def _fire(self, cb, result, err):
+        if cb is not None:
+            cb(err if err is not None else result)
+
+
+def _bg(owner, relay: _Relay, fn, on_ok, on_err=None):
+    """fn() 을 뒤에서 — 끝나면 화면 쪽에서 on_ok(결과) / on_err(오류)."""
+    def work():
+        try:
+            relay.done.emit(on_ok, fn(), None)
+        except Exception as e:                   # 정산 서버 오류 · 인터넷 — 글로 보여 준다
+            relay.done.emit(on_err, None, e)
+    threading.Thread(target=work, daemon=True).start()
+
+
+def _label(text="", bold=False, sub=False, size=0) -> QLabel:
+    lb = QLabel(text)
+    css = []
+    if bold:
+        css.append("font-weight:bold;")
+    if sub:
+        css.append(f"color:{theme.c('subtext')};")
+    if size:
+        css.append(f"font-size:{size}px;")
+    if css:
+        lb.setStyleSheet("".join(css))
+    return lb
+
+
+def _badge(lb: QLabel, status: str) -> None:
+    tone = STATUS_TONE.get(status, "gray")
+    lb.setText(st.STATUS_LABEL.get(status, status))
+    lb.setStyleSheet(f"color:{theme.strong(tone)};background:{theme.strong_bg(tone)};"
+                     "border-radius:9px;padding:2px 10px;font-weight:bold;")
+
+
+class _Kpi(QFrame):
+    def __init__(self, title: str, hero=False):
+        super().__init__()
+        self.setObjectName("kpi")
+        bg = theme.fill("blue") if hero else theme.c("panel_bg")
+        fg = theme.fill_text() if hero else theme.c("text")
+        sub = theme.fill_text() if hero else theme.c("subtext")
+        self.setStyleSheet(f"QFrame#kpi {{ background:{bg}; border:1px solid {theme.c('border')};"
+                           f" border-radius:10px; }} QFrame#kpi QLabel {{ background:transparent; }}")
+        v = QVBoxLayout(self)
+        v.setContentsMargins(14, 10, 14, 10)
+        v.setSpacing(2)
+        self.title = QLabel(title)
+        self.title.setStyleSheet(f"color:{sub};font-size:12px;")
+        self.value = QLabel("-")
+        self.value.setStyleSheet(f"color:{fg};font-size:22px;font-weight:bold;")
+        self.hint = QLabel("")
+        self.hint.setStyleSheet(f"color:{sub};font-size:11px;")
+        for w in (self.title, self.value, self.hint):
+            v.addWidget(w)
+
+    def set(self, value: str, hint: str = "", title: str | None = None):
+        self.value.setText(value)
+        self.hint.setText(hint)
+        if title is not None:
+            self.title.setText(title)
+
+
+class _MonthNav(QWidget):
+    changed = Signal(str)
+
+    def __init__(self, month: str):
+        super().__init__()
+        self.month = month
+        h = QHBoxLayout(self)
+        h.setContentsMargins(0, 0, 0, 0)
+        self.btn_prev = QPushButton("◀")
+        self.lbl = _label("", bold=True, size=15)
+        self.btn_next = QPushButton("▶")
+        self.btn_now = QPushButton("이번 달")
+        for b in (self.btn_prev, self.btn_next):
+            b.setFixedWidth(34)
+        h.addWidget(self.btn_prev)
+        h.addWidget(self.lbl)
+        h.addWidget(self.btn_next)
+        h.addWidget(self.btn_now)
+        self.btn_prev.clicked.connect(lambda: self.go(st.shift_month(self.month, -1)))
+        self.btn_next.clicked.connect(lambda: self.go(st.shift_month(self.month, 1)))
+        self.btn_now.clicked.connect(lambda: self.go(st.this_month()))
+        self._paint()
+
+    def _paint(self):
+        self.lbl.setText(st.month_label(self.month))
+
+    def set_month(self, m: str):
+        self.month = m
+        self._paint()
+
+    def go(self, m: str):
+        if m != self.month:
+            self.changed.emit(m)        # 받는 쪽이 저장 안 한 것을 묻고 set_month 한다
+
+
+class _ChoiceDelegate(QStyledItemDelegate):
+    """DB경로 · 진행금융사 · 상품 — 고르거나 직접 쓴다(홈페이지 datalist 처럼)."""
+
+    def createEditor(self, parent, option, index):          # noqa: N802 — Qt 이름 그대로
+        key = COLS[index.column()][0]
+        if key in CHOICES and index.row() < self.parent().item_rows():
+            cb = QComboBox(parent)
+            cb.setEditable(True)
+            cb.addItems([""] + CHOICES[key])
+            return cb
+        ed = QLineEdit(parent)
+        return ed
+
+    def setEditorData(self, editor, index):                 # noqa: N802
+        text = index.data(Qt.EditRole) or ""
+        if isinstance(editor, QComboBox):
+            editor.setCurrentText(str(text))
+            editor.lineEdit().selectAll()
+        else:
+            editor.setText(str(text))
+            editor.selectAll()
+
+    def setModelData(self, editor, model, index):           # noqa: N802
+        text = editor.currentText() if isinstance(editor, QComboBox) else editor.text()
+        model.setData(index, text, Qt.EditRole)
+
+
+class _Sheet(QTableWidget):
+    """Enter 로 아래 칸 · 마지막 줄에서 Enter 면 줄을 하나 더(홈페이지와 같게)."""
+    need_row = Signal(int)                       # 열
+
+    def __init__(self, owner):
+        super().__init__(0, len(COLS))
+        self._owner = owner
+
+    def item_rows(self) -> int:
+        return len(self._owner.items)
+
+    def keyPressEvent(self, ev):                 # noqa: N802
+        if ev.key() in (Qt.Key_Return, Qt.Key_Enter) and self.state() != QAbstractItemView.EditingState:
+            r, c = self.currentRow(), self.currentColumn()
+            up = bool(ev.modifiers() & Qt.ShiftModifier)
+            n = self.item_rows()
+            if not up and r == n - 1 and not self._owner.locked:
+                self.need_row.emit(c)
+                return
+            nr = r - 1 if up else r + 1
+            if 0 <= nr < n:
+                self.setCurrentCell(nr, c)
+            return
+        super().keyPressEvent(ev)
+
+
+class SettleEditor(QWidget):
+    """한 직원 · 한 달의 정산서."""
+    saved = Signal()
+
+    def __init__(self, session: st.Session, is_admin: bool):
+        super().__init__()
+        self.s = session
+        self.is_admin = is_admin
+        self.bundle: dict = {}
+        self.employee_id = None
+        self.month = st.this_month()
+        self.items: list = st.clean_items([])
+        self.status = "none"
+        self.rate = 0.0
+        self.desk = 0.0
+        self.dirty = False
+        self.locked = False
+        self._painting = False
+        self._relay = _Relay(self)
+        self.loaded = False
+        self._build()
+        self.set_bundle({})
+        self._busy(True)                                 # 불러오기 전에는 저장하지 않는다
+
+    # ------------------------------------------------------------ 화면
+    def _build(self):
+        v = QVBoxLayout(self)
+        v.setContentsMargins(0, 0, 0, 0)
+        self.lbl_notice = QLabel("")
+        self.lbl_notice.setWordWrap(True)
+        self.lbl_notice.hide()
+        v.addWidget(self.lbl_notice)
+        k = QHBoxLayout()
+        self.k_cars = _Kpi("차량 대수")
+        self.k_ag = _Kpi("수수료 합계 (AG/대리점수당)")
+        self.k_q = _Kpi("원지급액 합계")
+        self.k_final = _Kpi("최종 지급액", hero=True)
+        for w in (self.k_cars, self.k_ag, self.k_q, self.k_final):
+            k.addWidget(w, 1)
+        v.addLayout(k)
+
+        head = QHBoxLayout()
+        head.addWidget(_label("수수료 지급 정산서", bold=True, size=15))
+        self.lbl_who = _label("", sub=True)
+        head.addWidget(self.lbl_who)
+        head.addStretch(1)
+        self.chk_detail = QCheckBox("계산 상세 보기")
+        self.chk_detail.toggled.connect(self._paint_detail)
+        head.addWidget(self.chk_detail)
+        v.addLayout(head)
+
+        self.tbl = _Sheet(self)
+        self.tbl.setHorizontalHeaderLabels([t for _k, t, _x in COLS])
+        self.tbl.verticalHeader().setVisible(False)
+        self.tbl.setItemDelegate(_ChoiceDelegate(self.tbl))
+        self.tbl.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed
+                                 | QAbstractItemView.AnyKeyPressed | QAbstractItemView.SelectedClicked)
+        self.tbl.setSelectionMode(QAbstractItemView.SingleSelection)
+        hh = self.tbl.horizontalHeader()
+        hh.setSectionResizeMode(QHeaderView.Interactive)
+        widths = {"no": 36, "db_route": 84, "finance": 104, "product": 70, "customer": 132, "car_model": 104}
+        for i, (key, _t, kind) in enumerate(COLS):
+            self.tbl.setColumnWidth(i, widths.get(key, 94))
+        self.tbl.itemChanged.connect(self._on_item)
+        self.tbl.need_row.connect(self._grow)
+        v.addWidget(self.tbl, 1)
+
+        self.bar_rows = QWidget()
+        rb = QHBoxLayout(self.bar_rows)
+        rb.setContentsMargins(0, 0, 0, 0)
+        self.btn_add = QPushButton("+ 행 추가")
+        self.btn_add5 = QPushButton("+ 5행 추가")
+        self.btn_del = QPushButton("고른 행 삭제")
+        self.btn_add.clicked.connect(lambda: self.add_rows(1))
+        self.btn_add5.clicked.connect(lambda: self.add_rows(5))
+        self.btn_del.clicked.connect(self.delete_row)
+        for b in (self.btn_add, self.btn_add5, self.btn_del):
+            rb.addWidget(b)
+        rb.addStretch(1)
+        hint = _label("차량 건은 '상품'을 꼭 입력해 주세요(대수 집계 기준). 대리점수당 · 기본급 · 페이백 일괄은 상품을 "
+                      "비워 두면 됩니다. 공제는 −(마이너스)로 입력.", sub=True)
+        hint.setWordWrap(True)
+        rb.addWidget(hint, 3)
+        v.addWidget(self.bar_rows)
+
+        low = QHBoxLayout()
+        etc = QFrame()
+        etc.setObjectName("box")
+        g = QGridLayout(etc)
+        g.addWidget(_label("기타 / 메모", bold=True), 0, 0, 1, 2)
+        g.addWidget(QLabel("지급률" + (" (관리자 설정)" if self.is_admin else "")), 1, 0)
+        self.cb_rate = QComboBox()
+        self.cb_rate.currentIndexChanged.connect(self._on_rate)
+        g.addWidget(self.cb_rate, 1, 1)
+        g.addWidget(QLabel("책상비" + (" (관리자 설정)" if self.is_admin else "")), 2, 0)
+        self.ed_desk = QLineEdit()
+        self.ed_desk.textEdited.connect(self._on_desk)
+        g.addWidget(self.ed_desk, 2, 1)
+        g.addWidget(QLabel("메모 (미 정산 & 미 지급 대수 등)"), 3, 0, 1, 2)
+        self.ed_memo = QPlainTextEdit()
+        self.ed_memo.setPlaceholderText("예) 미 정산 & 미 지급 : 10대")
+        self.ed_memo.setFixedHeight(64)
+        self.ed_memo.textChanged.connect(self._on_memo)
+        g.addWidget(self.ed_memo, 4, 0, 1, 2)
+        low.addWidget(etc, 1)
+        pay = QFrame()
+        pay.setObjectName("box")
+        self.pay_grid = QGridLayout(pay)
+        self.pay_grid.addWidget(_label("지급액 계산", bold=True), 0, 0, 1, 2)
+        self.pay_rows = []
+        for i, name in enumerate(["원지급액 합계", "소득세 (3.3%)", "최종 합계 (세후)", "책상비", "차비/실적이관 × 50%",
+                                  "최종 지급액"]):
+            a, b = QLabel(name), QLabel("-")
+            b.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            if i == 5:
+                a.setStyleSheet("font-weight:bold;font-size:15px;")
+                b.setStyleSheet(f"font-weight:bold;font-size:15px;color:{theme.c('accent')};")
+            self.pay_grid.addWidget(a, i + 1, 0)
+            self.pay_grid.addWidget(b, i + 1, 1)
+            self.pay_rows.append((a, b))
+        low.addWidget(pay, 1)
+        for f in (etc, pay):
+            f.setStyleSheet(f"QFrame#box {{ background:{theme.c('panel_bg')}; border:1px solid {theme.c('border')};"
+                            " border-radius:10px; }")
+        v.addLayout(low)
+
+        bar = QHBoxLayout()
+        self.lbl_status = QLabel("")
+        bar.addWidget(self.lbl_status)
+        self.lbl_dirty = QLabel("● 저장되지 않은 변경사항")
+        self.lbl_dirty.setStyleSheet(f"color:{theme.strong('orange')};font-weight:bold;")
+        self.lbl_dirty.hide()
+        bar.addWidget(self.lbl_dirty)
+        self.lbl_msg = QLabel("")
+        bar.addWidget(self.lbl_msg)
+        bar.addStretch(1)
+        self.btn_reload = QPushButton("다시 불러오기")
+        self.btn_save = QPushButton("저장 (Ctrl+S)")
+        self.btn_submit = QPushButton("제출하기")
+        self.btn_confirm = QPushButton("확정하기")
+        self.btn_unconfirm = QPushButton("확정 해제")
+        for b, tone in ((self.btn_submit, "blue"), (self.btn_confirm, "green")):
+            b.setStyleSheet(f"QPushButton {{ background:{theme.fill(tone)}; color:{theme.fill_text()};"
+                            f" border:none; border-radius:6px; padding:6px 14px; font-weight:bold; }}"
+                            f" QPushButton:hover {{ background:{theme.fill_hover(tone)}; }}"
+                            f" QPushButton:disabled {{ background:{theme.c('border')}; }}")
+        self.btn_reload.clicked.connect(self.reload)
+        self.btn_save.clicked.connect(lambda: self.save())
+        self.btn_submit.clicked.connect(self._submit)
+        self.btn_confirm.clicked.connect(self._confirm)
+        self.btn_unconfirm.clicked.connect(lambda: self.save("submitted"))
+        for b in (self.btn_reload, self.btn_save, self.btn_submit, self.btn_confirm, self.btn_unconfirm):
+            bar.addWidget(b)
+        v.addLayout(bar)
+        QShortcut(QKeySequence("Ctrl+S"), self, activated=lambda: self.save())
+        self._paint_detail(False)
+
+    # ------------------------------------------------------------ 불러오기
+    def load(self, employee_id, month: str):
+        if employee_id != self.employee_id:
+            self.loaded = False
+        self.employee_id, self.month = employee_id, month
+        self.reload()
+
+    def reload(self):
+        self._msg("불러오는 중…")
+        self._busy(True)
+        eid, m = self.employee_id, self.month
+        _bg(self, self._relay, lambda: self.s.get(eid, m), self._loaded, self._failed)
+
+    def _loaded(self, b: dict):
+        self.loaded = True
+        self._busy(False)
+        self.set_bundle(b or {})
+        self._msg("")
+
+    def set_bundle(self, b: dict):
+        self.bundle = b
+        s = b.get("settlement") or {}
+        e = b.get("employee") or {}
+        if self.employee_id is None and e.get("id"):
+            self.employee_id = e.get("id")
+        self.items = st.clean_items(b.get("items") or [])
+        self.status = s.get("status") or "none"
+        self.rate = st.bundle_rate(b)
+        self.desk = st.bundle_desk(b)
+        self.locked = self.status == "confirmed" and not self.is_admin
+        self._painting = True
+        try:
+            self.promo_level = s.get("promo_level") or "미달성"
+            self.promo_amount = st.num(s.get("promo_amount"))
+            self.card = s.get("card_payment") or "미결제"
+            self.ed_memo.setPlainText(s.get("memo") or "")
+            self.ed_memo.setReadOnly(self.locked)
+            self.cb_rate.clear()
+            rates = list(st.RATES) + ([] if self.rate in st.RATES else [self.rate])
+            for r in rates:
+                self.cb_rate.addItem(st.pct(r), r)
+            self.cb_rate.setCurrentIndex(rates.index(self.rate))
+            self.cb_rate.setEnabled(self.is_admin)
+            self.ed_desk.setText(f"{st.js_round(self.desk):,}")
+            self.ed_desk.setReadOnly(not self.is_admin)
+            self.lbl_who.setText(f"{e.get('name', '')} {e.get('rank', '')} · 지급률 {st.pct(self.rate)} · "
+                                 f"{st.month_label(self.month)}")
+        finally:
+            self._painting = False
+        self._rebuild()
+        self._set_dirty(False)
+
+    def _failed(self, err):
+        self._busy(False)
+        self._msg(str(err), bad=True)
+
+    # ------------------------------------------------------------ 표
+    def item_rows(self) -> int:
+        return len(self.items)
+
+    def _cell(self, r, c, text="", editable=False, align_right=False, calc=False, bold=False):
+        it = QTableWidgetItem(str(text))
+        fl = Qt.ItemIsEnabled | Qt.ItemIsSelectable
+        if editable and not self.locked:
+            fl |= Qt.ItemIsEditable
+        it.setFlags(fl)
+        if align_right:
+            it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        if calc:
+            it.setBackground(QColor(theme.c("header_bg")))
+        if bold:
+            f = it.font()
+            f.setBold(True)
+            it.setFont(f)
+        self.tbl.setItem(r, c, it)
+        return it
+
+    def _rebuild(self):
+        """줄 수가 바뀔 때 — 표를 새로 짠다(값만 바뀌면 _refresh)."""
+        self._painting = True
+        try:
+            t = self.tbl
+            t.clearSpans()
+            n = len(self.items)
+            t.setRowCount(n + 3)
+            for r, it in enumerate(self.items):
+                self._cell(r, 0, r + 1, align_right=True)
+                for c, (key, _t, kind) in enumerate(COLS):
+                    if kind == "text":
+                        self._cell(r, c, it.get(key, ""), editable=True)
+                    elif kind == "num":
+                        self._cell(r, c, "", editable=True, align_right=True)
+                    elif kind in ("calc", "detail"):
+                        self._cell(r, c, "", align_right=True, calc=True, bold=key == "R")
+            # P — 프로모션(50% 지급)
+            p = n
+            for c in range(len(COLS)):
+                self._cell(p, c, "", align_right=c >= COL["car_price"], calc=c >= COL["I"])
+            self._cell(p, 0, "P", align_right=True)
+            self._cell(p, 1, "프로모션 (50% 지급)", bold=True)
+            t.setSpan(p, 1, 1, 2)
+            t.setSpan(p, 3, 1, 3)
+            self.cb_promo = QComboBox()
+            lv = list(st.PROMO_LEVELS) + ([] if self.promo_level in st.PROMO_LEVELS else [self.promo_level])
+            self.cb_promo.addItems(lv)
+            self.cb_promo.setCurrentText(self.promo_level)
+            self.cb_promo.setEnabled(not self.locked)
+            self.cb_promo.currentTextChanged.connect(self._on_promo_level)
+            t.setCellWidget(p, 3, self.cb_promo)
+            self._cell(p, COL["fee"], "", editable=True, align_right=True)
+            # C — 카판결제 여부
+            c_ = n + 1
+            for c in range(len(COLS)):
+                self._cell(c_, c, "", align_right=True, calc=c >= COL["I"])
+            self._cell(c_, 0, "C", align_right=True)
+            self._cell(c_, 1, "카판결제 여부", bold=True)
+            t.setSpan(c_, 1, 1, 2)
+            t.setSpan(c_, 3, 1, 3)
+            self.cb_card = QComboBox()
+            self.cb_card.addItems(list(st.CARD_PAYMENT))
+            self.cb_card.setCurrentText(self.card if self.card in st.CARD_PAYMENT else "미결제")
+            self.cb_card.setEnabled(not self.locked)
+            self.cb_card.currentTextChanged.connect(self._on_card)
+            t.setCellWidget(c_, 3, self.cb_card)
+            # 합계
+            s_ = n + 2
+            for c in range(len(COLS)):
+                self._cell(s_, c, "", align_right=True, bold=True)
+            self._cell(s_, 0, "합 계", bold=True)
+            t.setSpan(s_, 0, 1, COL["fee"])
+        finally:
+            self._painting = False
+        self.bar_rows.setVisible(not self.locked)
+        self._refresh()
+
+    def _refresh(self):
+        """값만 다시 — 계산 칸 · 합계 · KPI · 지급액 계산 · 단추."""
+        w = st.calc_settlement(self.items, self.rate, self.desk, self.promo_amount, self.card)
+        self.calc = w
+        self._painting = True
+        try:
+            t = self.tbl
+            n = len(self.items)
+            for r, it in enumerate(self.items):
+                for key in st.NUM_FIELDS:
+                    cell = t.item(r, COL[key])
+                    if cell is not None:
+                        cell.setText(st.won(it[key]) if it[key] else "")
+                        self._tone(cell, it[key])
+                row = w["rows"][r]
+                for key in ("I", "K", "L", "N", "O", "P", "Q", "R"):
+                    cell = t.item(r, COL[key])
+                    if cell is not None:
+                        cell.setText(st.won(row[key]))
+                        self._tone(cell, row[key])
+            pr = w["promo"]
+            t.item(n, COL["fee"]).setText(st.won(self.promo_amount) if self.promo_amount else "")
+            for key in ("I", "K", "L", "N", "O", "P", "Q", "R"):
+                t.item(n, COL[key]).setText(st.won(pr[key]))
+            t.item(n + 1, COL["deduction"]).setText(st.won(w["cardDeduction"]))
+            self._tone(t.item(n + 1, COL["deduction"]), w["cardDeduction"])
+            tot = n + 2
+            t.item(tot, COL["fee"]).setText(st.won(w["ag"]))
+            t.item(tot, COL["supplies"]).setText(st.won(sum(i["supplies"] for i in self.items)))
+            t.item(tot, COL["payback"]).setText(st.won(sum(i["payback"] for i in self.items)))
+            t.item(tot, COL["deduction"]).setText(st.won(w["sumS"]))
+            self._tone(t.item(tot, COL["deduction"]), w["sumS"])
+            t.item(tot, COL["P"]).setText(st.won(w["sumTax"]))
+            t.item(tot, COL["Q"]).setText(st.won(w["sumQ"]))
+            t.item(tot, COL["R"]).setText(st.won(w["sumR"]))
+        finally:
+            self._painting = False
+        self.k_cars.set(f"{w['cars']}대", f"렌트/리스 {w['rentLease']} · 할부/일시불 {w['installment']}")
+        self.k_ag.set(f"{st.won(w['ag'])}원", f"용품지원/페이백 {st.won(w['support'])}원")
+        self.k_q.set(f"{st.won(w['sumQ'])}원", f"소득세 3.3% {st.won(w['sumTax'])}원",
+                     title=f"원지급액 합계 ({st.pct(self.rate)})")
+        self.k_final.set(f"{st.won(w['final'])}원", "책상비 · 차비 반영")
+        card = f" + 카판 {st.won(w['cardDeduction'])}" if w["cardDeduction"] else ""
+        vals = [st.won(w["sumQ"]), "−" + st.won(w["sumTax"]), st.won(w["sumR"]), "−" + st.won(w["deskFee"]),
+                st.won(0.5 * w["sumS"]), st.won(w["final"]) + "원"]
+        self.pay_rows[4][0].setText(f"차비/실적이관 {st.js_round(w['itemDeduction']):,}{card} × 50%")
+        for (a, b), val in zip(self.pay_rows, vals):
+            b.setText(val)
+        self._paint_status()
+
+    def _tone(self, cell, v):
+        if cell is not None:
+            cell.setForeground(QColor(theme.strong("red") if st.num(v) < 0 else theme.c("text")))
+
+    def _paint_detail(self, on: bool):
+        for i, (_k, _t, kind) in enumerate(COLS):
+            if kind == "detail":
+                self.tbl.setColumnHidden(i, not on)
+
+    def _paint_status(self):
+        _badge(self.lbl_status, self.status)
+        if self.locked:
+            self._notice("관리자가 확정한 정산서입니다. 수정이 필요하면 관리자에게 요청하세요.", "green")
+        elif not self.is_admin and self.status == "submitted":
+            self._notice("제출된 정산서입니다. 관리자 확정 전까지는 수정 후 다시 저장할 수 있습니다.", "blue")
+        else:
+            self.lbl_notice.hide()
+        self.btn_save.setVisible(not self.locked)
+        self.btn_submit.setVisible(not self.is_admin and not self.locked)
+        self.btn_confirm.setVisible(self.is_admin and self.status != "confirmed")
+        self.btn_unconfirm.setVisible(self.is_admin and self.status == "confirmed")
+
+    def _notice(self, text, tone):
+        self.lbl_notice.setText(text)
+        self.lbl_notice.setStyleSheet(f"color:{theme.strong(tone)};background:{theme.strong_bg(tone)};"
+                                      "border-radius:8px;padding:8px 12px;")
+        self.lbl_notice.show()
+
+    # ------------------------------------------------------------ 고치기
+    def _on_item(self, cell: QTableWidgetItem):
+        if self._painting:
+            return
+        r, c = cell.row(), cell.column()
+        key = COLS[c][0]
+        n = len(self.items)
+        if r < n and COLS[c][2] == "text":
+            self.items[r][key] = cell.text()
+        elif r < n and COLS[c][2] == "num":
+            self.items[r][key] = parse_num(cell.text())
+        elif r == n and key == "fee":
+            self.promo_amount = parse_num(cell.text())
+        else:
+            return
+        self._set_dirty(True)
+        self._refresh()
+
+    def _on_promo_level(self, text):
+        if not self._painting:
+            self.promo_level = text
+            self._set_dirty(True)
+
+    def _on_card(self, text):
+        if not self._painting:
+            self.card = text
+            self._set_dirty(True)
+            self._refresh()
+
+    def _on_rate(self, _i):
+        if self._painting or not self.is_admin:
+            return
+        r = self.cb_rate.currentData()
+        if r is not None:
+            self.rate = float(r)
+            self._set_dirty(True)
+            self._refresh()
+
+    def _on_desk(self, text):
+        if self._painting or not self.is_admin:
+            return
+        self.desk = parse_num(text)
+        self._set_dirty(True)
+        self._refresh()
+
+    def _on_memo(self):
+        if not self._painting:
+            self._set_dirty(True)
+
+    def _grow(self, col: int):
+        r = len(self.items)
+        self.add_rows(1)
+        self.tbl.setCurrentCell(r, col)
+
+    def add_rows(self, k: int):
+        if self.locked:
+            return
+        self.items.extend(st.blank_item() for _ in range(k))
+        self._set_dirty(True)
+        self._rebuild()
+
+    def delete_row(self):
+        r = self.tbl.currentRow()
+        if self.locked or not (0 <= r < len(self.items)):
+            return
+        if not st.is_blank(self.items[r]) and QMessageBox.question(
+                self, "행 삭제", f"{r + 1}번 행을 삭제할까요?") != QMessageBox.Yes:
+            return
+        del self.items[r]
+        while len(self.items) < st.MIN_ROWS:
+            self.items.append(st.blank_item())
+        self._set_dirty(True)
+        self._rebuild()
+
+    def _set_dirty(self, on: bool):
+        self.dirty = on
+        self.lbl_dirty.setVisible(on)
+        if on:
+            self.lbl_msg.setText("")
+
+    # ------------------------------------------------------------ 저장
+    def _submit(self):
+        if QMessageBox.question(self, "제출", "정산서를 관리자에게 제출할까요?\n(확정 전까지는 계속 수정할 수 있습니다)"
+                                ) == QMessageBox.Yes:
+            self.save("submitted")
+
+    def _confirm(self):
+        e = self.bundle.get("employee") or {}
+        if QMessageBox.question(self, "확정", f"{e.get('name', '')} {e.get('rank', '')}의 {st.month_label(self.month)} "
+                                f"정산을 확정할까요?\n확정 후에는 직원이 수정할 수 없습니다.") == QMessageBox.Yes:
+            self.save("confirmed")
+
+    def save(self, status: str | None = None):
+        if self.locked or not self.loaded or self.employee_id is None or not self.btn_save.isEnabled():
+            return
+        self.tbl.setCurrentCell(-1, -1)                 # 고치던 칸을 먼저 넣는다
+        if status is None and self.status == "none":
+            status = "draft"
+        data = st.payload(self.items, self.promo_level, self.promo_amount, self.card,
+                          self.ed_memo.toPlainText(), status=status,
+                          rate=self.rate if self.is_admin else None, desk_fee=self.desk if self.is_admin else None)
+        eid, m = self.employee_id, self.month
+        self._busy(True)
+        self._msg("저장 중…")
+        done = {"submitted": "제출되었습니다.", "confirmed": "확정되었습니다."}.get(status or "", "저장되었습니다.")
+
+        def ok(b):
+            self._busy(False)
+            self.set_bundle(b or {})
+            self._msg(f"{done} ({datetime.now().strftime('%H:%M')})", good=True)
+            self.saved.emit()
+        _bg(self, self._relay, lambda: self.s.save(eid, m, data), ok, self._failed)
+
+    def _busy(self, on: bool):
+        for b in (self.btn_save, self.btn_submit, self.btn_confirm, self.btn_unconfirm, self.btn_reload):
+            b.setEnabled(not on)
+
+    def _msg(self, text, good=False, bad=False):
+        tone = "green" if good else "red" if bad else ""
+        self.lbl_msg.setStyleSheet(f"color:{theme.strong(tone)};" if tone else f"color:{theme.c('subtext')};")
+        self.lbl_msg.setText(text)
+
+    def ask_leave(self) -> bool:
+        """저장 안 한 것이 있으면 묻는다 — 떠나도 되면 True."""
+        if not self.dirty:
+            return True
+        return QMessageBox.question(self, "직원 정산", "저장되지 않은 변경사항이 있습니다. 저장하지 않고 넘어갈까요?"
+                                    ) == QMessageBox.Yes
+
+
+SUM_COLS = ["이름", "상태", "용품지원\n대납/페이백", "AG 수수료\n대리점수당", "예상금액\n<공제전>", "실 지급\n급여액",
+            "대당 평균\n수수료", "렌트\n/ 리스", "비제휴 기준\n할부 / 일시불", "총 대수", "최근 수정"]
+
+
+class SummaryPage(QWidget):
+    """관리자 — 달마다 직원별 합계(홈페이지 /admin)."""
+    open_employee = Signal(object)                 # 직원 id
+
+    def __init__(self, session: st.Session):
+        super().__init__()
+        self.s = session
+        self.month = st.this_month()
+        self.sm = {"rows": [], "totals": {}, "averages": {}}
+        self._relay = _Relay(self)
+        v = QVBoxLayout(self)
+        v.setContentsMargins(0, 0, 0, 0)
+        k = QHBoxLayout()
+        self.k_final = _Kpi("실 지급 급여액 합계", hero=True)
+        self.k_ag = _Kpi("AG 수수료 / 대리점수당 합계")
+        self.k_cars = _Kpi("총 대수")
+        self.k_state = _Kpi("제출 · 확정")
+        for w in (self.k_final, self.k_ag, self.k_cars, self.k_state):
+            k.addWidget(w, 1)
+        v.addLayout(k)
+        self.tbl = QTableWidget(0, len(SUM_COLS))
+        self.tbl.setHorizontalHeaderLabels(SUM_COLS)
+        self.tbl.verticalHeader().setVisible(False)
+        self.tbl.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.tbl.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.tbl.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        self.tbl.cellDoubleClicked.connect(self._open)
+        v.addWidget(self.tbl, 1)
+        bar = QHBoxLayout()
+        self.lbl_msg = _label("직원 줄을 두 번 누르면 그 사람의 정산서가 열립니다. 마우스를 올리면 메모가 보입니다.", sub=True)
+        bar.addWidget(self.lbl_msg, 1)
+        self.btn_csv = QPushButton("엑셀(CSV) 저장")
+        self.btn_csv.clicked.connect(self.save_csv)
+        self.btn_reload = QPushButton("새로고침")
+        self.btn_reload.clicked.connect(self.reload)
+        bar.addWidget(self.btn_csv)
+        bar.addWidget(self.btn_reload)
+        v.addLayout(bar)
+
+    def load(self, month: str):
+        self.month = month
+        self.reload()
+
+    def reload(self):
+        self.btn_reload.setEnabled(False)
+        self.lbl_msg.setText("불러오는 중…")
+        m = self.month
+        _bg(self, self._relay, lambda: self.s.admin_month(m), self._loaded, self._failed)
+
+    def _failed(self, err):
+        self.btn_reload.setEnabled(True)
+        self.lbl_msg.setText(str(err))
+
+    def _loaded(self, bundles):
+        self.btn_reload.setEnabled(True)
+        self.lbl_msg.setText("직원 줄을 두 번 누르면 그 사람의 정산서가 열립니다. 마우스를 올리면 메모가 보입니다.")
+        self.sm = st.summarize(bundles or [])
+        rows, t, a = self.sm["rows"], self.sm["totals"], self.sm["averages"]
+        self.tbl.setRowCount(len(rows) + 2)
+        for r, x in enumerate(rows):
+            upd = ""
+            if x.get("updated_at"):
+                try:
+                    d = datetime.fromisoformat(str(x["updated_at"]).replace("Z", "+00:00")).astimezone()
+                    upd = d.strftime("%m/%d %H:%M")
+                except ValueError:
+                    upd = ""
+            vals = [f"{x['name']} {x['rank']}", st.STATUS_LABEL.get(x["status"], x["status"]), st.won(x["support"]),
+                    st.won(x["ag"]), st.won(x["expected"]), st.won(x["final"]), st.won(x["avgPerCar"]),
+                    x["rentLease"] or "-", x["installment"] or "-", x["cars"] or "-", upd]
+            for c, val in enumerate(vals):
+                it = QTableWidgetItem(str(val))
+                it.setData(Qt.UserRole, x["id"])
+                if x["memo"]:
+                    it.setToolTip(x["memo"])
+                if c >= 2:
+                    it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter if c < 7 else Qt.AlignCenter)
+                if c == 1:
+                    tone = STATUS_TONE.get(x["status"], "gray")
+                    it.setForeground(QColor(theme.strong(tone)))
+                    it.setTextAlignment(Qt.AlignCenter)
+                if c == 5:
+                    f = it.font()
+                    f.setBold(True)
+                    it.setFont(f)
+                self.tbl.setItem(r, c, it)
+        foot = [["총 금액", "", st.won(t.get("support", 0)), st.won(t.get("ag", 0)), st.won(t.get("expected", 0)),
+                 st.won(t.get("final", 0)), st.won(t.get("avgPerCar", 0)), t.get("rentLease", 0),
+                 t.get("installment", 0), t.get("cars", 0), ""],
+                ["평균 금액", "", st.won(a.get("support", 0)), st.won(a.get("ag", 0)), st.won(a.get("expected", 0)),
+                 st.won(a.get("final", 0)), "", "", "", round(a.get("cars", 0), 1), ""]]
+        for i, vals in enumerate(foot):
+            for c, val in enumerate(vals):
+                it = QTableWidgetItem(str(val))
+                f = it.font()
+                f.setBold(True)
+                it.setFont(f)
+                it.setBackground(QColor(theme.strong_bg("gray")))
+                if c >= 2:
+                    it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter if c < 7 else Qt.AlignCenter)
+                self.tbl.setItem(len(rows) + i, c, it)
+        sub = len([x for x in rows if x["status"] == "submitted"])
+        conf = len([x for x in rows if x["status"] == "confirmed"])
+        self.k_final.set(f"{st.won(t.get('final', 0))}원", f"{st.month_label(self.month)} · 직원 {len(rows)}명")
+        self.k_ag.set(f"{st.won(t.get('ag', 0))}원", f"예상금액<공제전> {st.won(t.get('expected', 0))}원")
+        self.k_cars.set(f"{t.get('cars', 0)}대", f"렌트/리스 {t.get('rentLease', 0)} · 할부/일시불 "
+                        f"{t.get('installment', 0)}")
+        self.k_state.set(f"{sub} · {conf}", f"제출 {sub}명 · 확정 {conf}명 / {len(rows)}명")
+
+    def _open(self, r, _c):
+        it = self.tbl.item(r, 0)
+        eid = it.data(Qt.UserRole) if it else None
+        if eid:
+            self.open_employee.emit(eid)
+
+    def save_csv(self):
+        if not self.sm["rows"]:
+            QMessageBox.information(self, "엑셀(CSV) 저장", "저장할 정산 현황이 없습니다.")
+            return
+        path, _f = QFileDialog.getSaveFileName(self, "엑셀(CSV) 저장",
+                                               str(Path.home() / f"정산현황_{self.month}.csv"), "CSV (*.csv)")
+        if not path:
+            return
+        try:
+            with open(path, "w", encoding="utf-8-sig", newline="") as f:
+                csv.writer(f).writerows(st.csv_lines(self.month, self.sm))
+        except OSError as e:
+            QMessageBox.warning(self, "엑셀(CSV) 저장", f"저장하지 못했습니다.\n{e}")
+            return
+        self.lbl_msg.setText(f"저장했습니다 — {path}")
+
+
+STAFF_COLS = ["이름", "직급", "개별 지급률(%)", "책상비", "권한", "사용", "구글 계정"]
+
+
+class StaffPage(QWidget):
+    """관리자 — 직원 목록(홈페이지 /admin/staff). 개인코드 대신 구글 계정(회원 목록에서 지점장이 잇는다)."""
+    changed = Signal()
+
+    def __init__(self, session: st.Session):
+        super().__init__()
+        self.s = session
+        self.rows: list = []
+        self._relay = _Relay(self)
+        v = QVBoxLayout(self)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.addWidget(_label("사용을 끄면 정산 메뉴가 사라지고 다음 달 현황에서 빠집니다(지난 정산 기록은 그대로). "
+                           "구글 계정은 지점장이 [회원 목록]에서 이어 줍니다. 개별 지급률을 비우면 직급 기준(사원·주임·"
+                           "대리 40%, 그 위 50%)입니다.", sub=True))
+        self.tbl = QTableWidget(0, len(STAFF_COLS))
+        self.tbl.setHorizontalHeaderLabels(STAFF_COLS)
+        self.tbl.verticalHeader().setVisible(False)
+        self.tbl.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        v.addWidget(self.tbl, 1)
+        bar = QHBoxLayout()
+        self.lbl_msg = _label("", sub=True)
+        bar.addWidget(self.lbl_msg, 1)
+        self.btn_add = QPushButton("+ 직원 추가")
+        self.btn_save = QPushButton("변경 저장")
+        self.btn_reload = QPushButton("새로고침")
+        self.btn_add.clicked.connect(self.add_row)
+        self.btn_save.clicked.connect(self.save)
+        self.btn_reload.clicked.connect(self.reload)
+        for b in (self.btn_add, self.btn_save, self.btn_reload):
+            bar.addWidget(b)
+        v.addLayout(bar)
+
+    def reload(self):
+        self.lbl_msg.setText("불러오는 중…")
+        _bg(self, self._relay, self.s.employees, self._loaded, lambda e: self.lbl_msg.setText(str(e)))
+
+    def _loaded(self, rows):
+        self.rows = list(rows or [])
+        self.tbl.setRowCount(0)
+        for e in self.rows:
+            self._add(e)
+        self.lbl_msg.setText(f"직원 {len([e for e in self.rows if e.get('role') == 'staff'])}명")
+
+    def _add(self, e: dict):
+        r = self.tbl.rowCount()
+        self.tbl.insertRow(r)
+        me = (self.s.me or {}).get("id") == e.get("id")
+        name = QTableWidgetItem(e.get("name") or "")
+        name.setData(Qt.UserRole, e.get("id"))
+        self.tbl.setItem(r, 0, name)
+        rank = QComboBox()
+        rank.addItems(st.RANKS + ([] if (e.get("rank") or "주임") in st.RANKS else [e.get("rank")]))
+        rank.setCurrentText(e.get("rank") or "주임")
+        self.tbl.setCellWidget(r, 1, rank)
+        ro = e.get("rate_override")
+        rate = QLineEdit("" if ro is None else st.pct(ro).rstrip("%"))
+        rate.setPlaceholderText(f"자동({st.pct(st.rank_rate(rank.currentText()))})")
+        rank.currentTextChanged.connect(lambda t, ed=rate: ed.setPlaceholderText(f"자동({st.pct(st.rank_rate(t))})"))
+        self.tbl.setCellWidget(r, 2, rate)
+        desk = QLineEdit(f"{st.js_round(e.get('desk_fee', 400000)):,}")
+        self.tbl.setCellWidget(r, 3, desk)
+        role = QComboBox()
+        role.addItem("직원", "staff")
+        role.addItem("관리자", "admin")
+        role.setCurrentIndex(1 if e.get("role") == "admin" else 0)
+        role.setEnabled(not me)
+        self.tbl.setCellWidget(r, 4, role)
+        act = QCheckBox()
+        act.setChecked(bool(e.get("active", True)))
+        act.setEnabled(not me)
+        self.tbl.setCellWidget(r, 5, act)
+        em = QTableWidgetItem(e.get("email") or "— (회원 목록에서 연결)")
+        em.setFlags(Qt.ItemIsEnabled)
+        em.setForeground(QColor(theme.c("text") if e.get("email") else theme.c("subtext")))
+        self.tbl.setItem(r, 6, em)
+
+    def add_row(self):
+        self._add({"name": "", "rank": "주임", "role": "staff", "desk_fee": 400000, "active": True})
+        self.tbl.setCurrentCell(self.tbl.rowCount() - 1, 0)
+        self.tbl.editItem(self.tbl.item(self.tbl.rowCount() - 1, 0))
+
+    def _row_data(self, r: int) -> dict:
+        w = self.tbl.cellWidget
+        rate = w(r, 2).text().strip()
+        return {"id": self.tbl.item(r, 0).data(Qt.UserRole) or "", "name": (self.tbl.item(r, 0).text() or "").strip(),
+                "rank": w(r, 1).currentText(), "role": w(r, 4).currentData(),
+                "rate_override": "" if not rate else parse_num(rate) / 100,
+                "desk_fee": parse_num(w(r, 3).text()), "active": w(r, 5).isChecked()}
+
+    @staticmethod
+    def _same(d: dict, e: dict) -> bool:
+        ro = e.get("rate_override")
+        return (d["name"] == (e.get("name") or "") and d["rank"] == e.get("rank") and d["role"] == e.get("role")
+                and (d["rate_override"] == "" if ro is None else d["rate_override"] != ""
+                     and abs(float(d["rate_override"]) - float(ro)) < 1e-9)
+                and abs(d["desk_fee"] - st.num(e.get("desk_fee"))) < 0.5 and d["active"] == bool(e.get("active")))
+
+    def save(self):
+        by_id = {e.get("id"): e for e in self.rows}
+        todo = []
+        for r in range(self.tbl.rowCount()):
+            d = self._row_data(r)
+            if not d["id"] and not d["name"]:
+                continue                               # 비워 둔 새 줄
+            if d["id"] and self._same(d, by_id.get(d["id"], {})):
+                continue
+            if not d["name"]:
+                self.lbl_msg.setText("이름을 입력해 주세요.")
+                return
+            todo.append(d)
+        if not todo:
+            self.lbl_msg.setText("바뀐 것이 없습니다.")
+            return
+        self.btn_save.setEnabled(False)
+        self.lbl_msg.setText("저장 중…")
+
+        def work():
+            for d in todo:
+                self.s.save_employee(d)
+            return len(todo)
+
+        def ok(n):
+            self.btn_save.setEnabled(True)
+            self.reload()
+            self.lbl_msg.setText(f"{n}명 저장했습니다.")
+            self.changed.emit()
+
+        def bad(e):
+            self.btn_save.setEnabled(True)
+            self.lbl_msg.setText(str(e))
+            self.reload()
+        _bg(self, self._relay, work, ok, bad)
+
+
+class SettleWindow(QWidget):
+    """[직원 정산] 창 — 직원은 내 정산서, 관리자는 현황 · 정산서 · 직원 관리."""
+
+    def __init__(self, session: st.Session, parent=None):
+        super().__init__(parent, Qt.Window)
+        self.s = session
+        me = session.me or {}
+        self.is_admin = session.is_admin
+        self.setWindowTitle("직원 정산 — " + " ".join(x for x in dict.fromkeys([me.get("name") or "", me.get("rank") or ""]) if x))
+        self.resize(1360, 860)
+        self.setStyleSheet(f"SettleWindow {{ background:{theme.c('window_bg')}; }}")
+        v = QVBoxLayout(self)
+        top = QHBoxLayout()
+        title = _label("직원 정산", bold=True, size=18)
+        top.addWidget(title)
+        who = " ".join(x for x in dict.fromkeys([me.get("name") or "", me.get("rank") or ""]) if x)
+        self.lbl_me = _label(who + (" · 관리자 권한" if self.is_admin else ""), sub=True)
+        top.addWidget(self.lbl_me)
+        top.addStretch(1)
+        self.nav = _MonthNav(st.this_month())
+        self.nav.changed.connect(self._month)
+        top.addWidget(self.nav)
+        v.addLayout(top)
+        self.editor = SettleEditor(session, self.is_admin)
+        if self.is_admin:
+            self.tabs = QTabWidget()
+            self.summary = SummaryPage(session)
+            self.staff = StaffPage(session)
+            box = QWidget()
+            bl = QVBoxLayout(box)
+            pick = QHBoxLayout()
+            pick.addWidget(QLabel("직원"))
+            self.cb_emp = QComboBox()
+            self.cb_emp.setMinimumWidth(180)
+            self.cb_emp.activated.connect(self._pick)
+            pick.addWidget(self.cb_emp)
+            pick.addStretch(1)
+            bl.addLayout(pick)
+            bl.addWidget(self.editor, 1)
+            self.tabs.addTab(self.summary, "정산 현황")
+            self.tabs.addTab(box, "정산서")
+            self.tabs.addTab(self.staff, "직원 관리")
+            v.addWidget(self.tabs, 1)
+            self.summary.open_employee.connect(self.open_employee)
+            self.editor.saved.connect(self.summary.reload)
+            self.staff.changed.connect(self._staff_changed)
+            self.tabs.currentChanged.connect(self._tab)
+            self._staff_list: list = []
+            self.summary.load(self.nav.month)
+            self._load_staff_list()
+        else:
+            v.addWidget(self.editor, 1)
+            self.editor.load(me.get("id"), self.nav.month)
+
+    # 관리자
+    def _load_staff_list(self):
+        _bg(self, self.editor._relay, self.s.employees, self._fill_staff, lambda _e: None)
+
+    def _fill_staff(self, rows):
+        cur = self.cb_emp.currentData()
+        self._staff_list = [e for e in rows or [] if e.get("role") == "staff"]
+        self.cb_emp.clear()
+        for e in self._staff_list:
+            self.cb_emp.addItem(f"{e.get('name', '')} {e.get('rank', '')}" + ("" if e.get("active") else " (사용 안 함)"),
+                                e.get("id"))
+        if cur:
+            i = self.cb_emp.findData(cur)
+            if i >= 0:
+                self.cb_emp.setCurrentIndex(i)
+
+    def _staff_changed(self):
+        self._load_staff_list()
+        self.summary.reload()
+
+    def _tab(self, i):
+        if self.is_admin and i == 2 and not self.staff.rows:
+            self.staff.reload()
+        if self.is_admin and i == 1 and self.editor.employee_id is None and self._staff_list:
+            self.open_employee(self._staff_list[0].get("id"))
+
+    def _pick(self, _i):
+        eid = self.cb_emp.currentData()
+        if eid and eid != self.editor.employee_id:
+            if not self.editor.ask_leave():
+                i = self.cb_emp.findData(self.editor.employee_id)
+                self.cb_emp.setCurrentIndex(max(i, 0))
+                return
+            self.editor.load(eid, self.nav.month)
+
+    def open_employee(self, eid):
+        if eid != self.editor.employee_id and not self.editor.ask_leave():
+            return
+        i = self.cb_emp.findData(eid)
+        if i >= 0:
+            self.cb_emp.setCurrentIndex(i)
+        self.tabs.setCurrentIndex(1)
+        self.editor.load(eid, self.nav.month)
+
+    def _month(self, m: str):
+        if not self.editor.ask_leave():
+            return
+        self.nav.set_month(m)
+        if self.is_admin:
+            self.summary.load(m)
+            if self.editor.employee_id:
+                self.editor.load(self.editor.employee_id, m)
+        else:
+            self.editor.load(self.editor.employee_id, m)
+
+    def closeEvent(self, ev):                   # noqa: N802
+        if not self.editor.ask_leave():
+            ev.ignore()
+            return
+        super().closeEvent(ev)
+
+
+class GrantDialog(QDialog):
+    """지점장 — 회원 목록의 구글 계정에 정산 권한을 준다(이 계정 = 어느 직원 · 이름 · 직급 · 권한)."""
+
+    def __init__(self, session: st.Session, email: str, parent=None):
+        super().__init__(parent)
+        self.s = session
+        self.email = (email or "").strip().lower()
+        self.rows: list = []
+        self.result_text = ""
+        self._relay = _Relay(self)
+        self.setWindowTitle("직원 정산 권한")
+        self.resize(460, 300)
+        v = QVBoxLayout(self)
+        v.addWidget(_label(self.email, bold=True, size=14))
+        self.lbl_now = _label("불러오는 중…", sub=True)
+        self.lbl_now.setWordWrap(True)
+        v.addWidget(self.lbl_now)
+        g = QGridLayout()
+        g.addWidget(QLabel("직원"), 0, 0)
+        self.cb_emp = QComboBox()
+        self.cb_emp.currentIndexChanged.connect(self._picked)
+        g.addWidget(self.cb_emp, 0, 1)
+        g.addWidget(QLabel("이름"), 1, 0)
+        self.ed_name = QLineEdit()
+        g.addWidget(self.ed_name, 1, 1)
+        g.addWidget(QLabel("직급"), 2, 0)
+        self.cb_rank = QComboBox()
+        self.cb_rank.addItems(st.RANKS)
+        self.cb_rank.setCurrentText("주임")
+        g.addWidget(self.cb_rank, 2, 1)
+        g.addWidget(QLabel("권한"), 3, 0)
+        self.cb_role = QComboBox()
+        self.cb_role.addItem("직원 — 내 정산서만", "staff")
+        self.cb_role.addItem("관리자 — 모든 직원 정산 · 확정", "admin")
+        g.addWidget(self.cb_role, 3, 1)
+        v.addLayout(g)
+        self.lbl_msg = _label("", sub=True)
+        self.lbl_msg.setWordWrap(True)
+        v.addWidget(self.lbl_msg)
+        v.addStretch(1)
+        bar = QHBoxLayout()
+        self.btn_revoke = QPushButton("권한 해제")
+        self.btn_revoke.clicked.connect(self.revoke)
+        bar.addWidget(self.btn_revoke)
+        bar.addStretch(1)
+        self.btn_ok = QPushButton("권한 주기")
+        self.btn_ok.setDefault(True)
+        self.btn_ok.clicked.connect(self.grant)
+        btn_close = QPushButton("닫기")
+        btn_close.clicked.connect(self.reject)
+        bar.addWidget(self.btn_ok)
+        bar.addWidget(btn_close)
+        v.addLayout(bar)
+        self._enable(False)
+        _bg(self, self._relay, self.s.employees, self._loaded, self._failed)
+
+    def _enable(self, on: bool):
+        for w in (self.cb_emp, self.ed_name, self.cb_rank, self.cb_role, self.btn_ok):
+            w.setEnabled(on)
+        self.btn_revoke.setEnabled(on and self.linked() is not None)
+
+    def linked(self):
+        for e in self.rows:
+            if (e.get("email") or "").lower() == self.email:
+                return e
+        return None
+
+    def _failed(self, err):
+        self.lbl_now.setText(str(err))
+
+    def _loaded(self, rows):
+        self.rows = list(rows or [])
+        cur = self.linked()
+        self.cb_emp.blockSignals(True)
+        self.cb_emp.clear()
+        self.cb_emp.addItem("＋ 새 직원으로 추가", "")
+        for e in self.rows:
+            tag = "이 계정" if e is cur else (e.get("email") and "다른 계정 연결됨") or "연결 안 됨"
+            off = "" if e.get("active") else " · 사용 안 함"
+            self.cb_emp.addItem(f"{e.get('name', '')} {e.get('rank', '')} ({tag}{off})", e.get("id"))
+        self.cb_emp.blockSignals(False)
+        if cur:
+            self.lbl_now.setText(f"지금: {cur.get('name', '')} {cur.get('rank', '')} · "
+                                 f"{'관리자' if cur.get('role') == 'admin' else '직원'}"
+                                 + ("" if cur.get("active") else " · 사용 안 함(직원 관리에서 켜야 메뉴가 생깁니다)"))
+            self.cb_emp.setCurrentIndex(self.cb_emp.findData(cur.get("id")))
+        else:
+            self.lbl_now.setText("지금: 정산 권한 없음 — 기존 직원을 고르거나 새 직원으로 추가하세요.")
+            self.cb_emp.setCurrentIndex(0)
+        self._picked(self.cb_emp.currentIndex())
+        self._enable(True)
+
+    def _picked(self, _i):
+        eid = self.cb_emp.currentData()
+        e = next((x for x in self.rows if x.get("id") == eid), None)
+        if e:
+            self.ed_name.setText(e.get("name") or "")
+            if (e.get("rank") or "") not in st.RANKS:
+                self.cb_rank.addItem(e.get("rank"))
+            self.cb_rank.setCurrentText(e.get("rank") or "주임")
+            self.cb_role.setCurrentIndex(1 if e.get("role") == "admin" else 0)
+        else:
+            self.ed_name.setText("")
+            self.cb_rank.setCurrentText("주임")
+            self.cb_role.setCurrentIndex(0)
+
+    def grant(self):
+        name = self.ed_name.text().strip()
+        if not name:
+            self.lbl_msg.setText("이름을 입력해 주세요.")
+            return
+        eid = self.cb_emp.currentData() or ""
+        e = next((x for x in self.rows if x.get("id") == eid), None)
+        other = (e.get("email") or "").lower() if e else ""
+        if other and other != self.email and QMessageBox.question(
+                self, "직원 정산 권한", f"{e.get('name')} 님은 지금 {other} 계정에 이어져 있습니다.\n"
+                f"{self.email} 로 바꿀까요? (예전 계정은 정산 메뉴가 사라집니다)") != QMessageBox.Yes:
+            return
+        old = self.linked()
+        data = {"id": eid, "name": name, "rank": self.cb_rank.currentText(), "role": self.cb_role.currentData(),
+                "email": self.email, "active": True}
+        self._enable(False)
+        self.lbl_msg.setText("저장 중…")
+
+        def work():
+            if old and old.get("id") != eid:
+                self.s.save_employee({"id": old.get("id"), "email": ""})    # 이 계정이 다른 직원에 이어져 있었다
+            return self.s.save_employee(data)
+
+        def ok(saved):
+            self.result_text = f"{saved.get('name', '')} {saved.get('rank', '')}"
+            self.accept()
+
+        def bad(err):
+            self._enable(True)
+            self.lbl_msg.setText(str(err))
+        _bg(self, self._relay, work, ok, bad)
+
+    def revoke(self):
+        cur = self.linked()
+        if not cur:
+            return
+        if QMessageBox.question(self, "권한 해제", f"{self.email} 의 정산 권한을 해제할까요?\n"
+                                f"({cur.get('name', '')} 님의 지난 정산 기록은 그대로 남습니다)") != QMessageBox.Yes:
+            return
+        self._enable(False)
+
+        def ok(_r):
+            self.result_text = ""
+            self.accept()
+
+        def bad(err):
+            self._enable(True)
+            self.lbl_msg.setText(str(err))
+        _bg(self, self._relay, lambda: self.s.save_employee({"id": cur.get("id"), "email": ""}), ok, bad)
+
+
+class SettleMenu(QObject):
+    """[직원 정산] 단추를 권한 있는 계정에만 보이고, 누르면 창을 연다 — 두 앱이 같이 쓴다.
+
+    계정이 확인되면 account(이메일) → 서버에 묻는다(뒤에서). 권한 있음 → 단추를 보인다 · 없음 → 숨기고 창을 닫는다 ·
+    서버에 못 닿음 → 지금 모습 그대로(다음 30분에 다시). 로그아웃 · 다른 계정이면 account("")/새 이메일."""
+    _checked = Signal(str, object)              # (이메일, True/False/None)
+
+    def __init__(self, auth, button, parent=None):
+        super().__init__(parent)
+        self.auth = auth
+        self.btn = button
+        self.parent_window = parent
+        self.email = ""
+        self.session: st.Session | None = None
+        self.win: SettleWindow | None = None
+        self.btn.hide()
+        self.btn.clicked.connect(self.open)
+        self._checked.connect(self._on_checked)
+        self.timer = QTimer(self)
+        self.timer.setInterval(st.CHECK_MS)
+        self.timer.timeout.connect(self.check)
+
+    @property
+    def allowed(self) -> bool:
+        return not self.btn.isHidden()
+
+    def account(self, email: str) -> None:
+        email = (email or "").strip().lower()
+        if email and email == self.email and self.session is not None:
+            return                               # 같은 계정 — 30분마다 timer 가 다시 묻는다
+        if email != self.email:
+            self._close_window()
+            self.btn.hide()
+            self.session = None
+        self.email = email
+        if not email:
+            self.timer.stop()
+            return
+        if self.session is None:
+            self.session = st.Session(self.auth)
+        self.timer.start()
+        self.check()
+
+    def check(self) -> None:
+        if not st.ENABLED or not self.email or self.session is None:
+            return
+        s, e = self.session, self.email
+
+        def work():
+            self._checked.emit(e, s.check())
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_checked(self, email: str, ok) -> None:
+        if email != self.email or ok is None:
+            return
+        self.btn.setVisible(bool(ok))
+        if not ok or (self.win is not None and self.win.is_admin != self.session.is_admin and not self.win.isVisible()):
+            self._close_window()                 # 권한이 없어졌다 / 직원 ↔ 관리자가 바뀌었다(다음에 새로 연다)
+
+    def _close_window(self) -> None:
+        w, self.win = self.win, None
+        if w is not None:
+            w.editor.dirty = False               # 권한이 사라졌다 — 묻지 않고 닫는다
+            w.close()
+            w.deleteLater()
+
+    def open(self) -> None:
+        if self.session is None or not self.session.token:
+            QMessageBox.information(self.parent_window, "직원 정산", "정산 권한을 확인하는 중입니다. 잠시 뒤 다시 눌러 주세요.")
+            self.check()
+            return
+        if self.win is None:
+            self.win = SettleWindow(self.session, self.parent_window)
+        self.win.show()
+        self.win.raise_()
+        self.win.activateWindow()

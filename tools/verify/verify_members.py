@@ -164,7 +164,7 @@ ok("계정이 확인되면 알리고 · 지점장이면 단추를 보인다(v1.4
    and "self.sidebar.btn_members.setVisible(config.is_owner(email))" in src)
 opened = []
 import planner.main_window as mw  # noqa: E402
-mw.MembersDialog = lambda auth, parent=None: type("D", (), {"exec": lambda self: opened.append(1)})()
+mw.MembersDialog = lambda auth, parent=None, **k: type("D", (), {"exec": lambda self: opened.append(1)})()
 w.account_email = "staff@example.com"
 w.open_members()
 ok("관리자가 아니면 창을 열지 않는다", opened == [])

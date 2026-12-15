@@ -176,6 +176,11 @@ class Sidebar(QFrame):
                                              "관리자 — 일정관리기 · 업무자료검색에 로그인한 계정(이메일)")
         self.btn_members.hide()
         v.addWidget(self.btn_members)
+        # 직원 정산(v1.69.0) — 지점장이 회원 목록에서 정산 권한을 준 계정만. 서버가 확인하면 main_window 가 보인다
+        self.btn_settle = self._side_button("직원 정산", "receipt",
+                                            "직원 수수료 정산서 — 지점장이 권한을 준 계정만 보입니다")
+        self.btn_settle.hide()
+        v.addWidget(self.btn_settle)
         v.addSpacing(6)
 
         foot = QHBoxLayout()
@@ -261,7 +266,7 @@ class Sidebar(QFrame):
                   self.btn_ver, self.chk_startup):
             w.setVisible(not on)
         self.btn_primary.setText("" if on else "할일 추가")
-        for b in (self.btn_calendar, self.btn_settings, self.btn_members):
+        for b in (self.btn_calendar, self.btn_settings, self.btn_members, self.btn_settle):
             b.setText("" if on else b.property("full_text"))
         for i in range(self.nav.count()):
             it = self.nav.item(i)
@@ -275,7 +280,7 @@ class Sidebar(QFrame):
     def _paint_icons(self) -> None:
         normal = theme.c("topbar_text")
         self.btn_primary.setIcon(navicons.icon("plus", theme.fill_text()))
-        for b in (self.btn_calendar, self.btn_settings, self.btn_members):
+        for b in (self.btn_calendar, self.btn_settings, self.btn_members, self.btn_settle):
             b.setIcon(navicons.icon(b.property("icon_name"), normal))
         self.btn_fold.setIcon(navicons.icon(
             "expand" if self._collapsed else "collapse", theme.c("subtext"), size=16))
