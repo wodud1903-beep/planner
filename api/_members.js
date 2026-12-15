@@ -106,8 +106,16 @@ function body(req) {
 
 const looksEmail = (e) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e) && e.length <= 200;
 
+// 저장소를 못 읽는다(예: Vercel 무료 요금제 한도 초과로 저장소가 30일 멈춤 — 2026-12-14).
+// ⚠️ 예전엔 못 읽어도 '아무도 없음' 으로 답해서, 회원 목록이 텅 비고 관리자가 관리자에서 풀리고 사용 제한이
+//    풀렸다. 이제 503(store_down)으로 알리고, PC 앱은 마지막으로 받은 상태를 그대로 쓴다(members.status → None).
+class StoreDown extends Error {}
+const notFound = (e) => e && (e.statusCode === 404 || /not.?found/i.test(String(e.message || e.name || "")));
+
 async function readRoles(st) {
-  const r = (await st.get(ROLES).catch(() => null)) || {};
+  let r = null;
+  try { r = await st.get(ROLES); } catch (e) { if (!notFound(e)) throw new StoreDown(String(e && e.message || e)); }
+  r = r || {};
   return { admins: { ...(r.admins || {}) }, blocked: { ...(r.blocked || {}) } };
 }
 
@@ -130,6 +138,16 @@ function query(req) {
 }
 
 module.exports = async (req, res) => {
+  try {
+    await handle(req, res);
+  } catch (e) {
+    if (!(e instanceof StoreDown)) throw e;
+    console.error("members store down:", e.message);
+    s.send(res, 503, { error: "store_down" });
+  }
+};
+
+async function handle(req, res) {
   if (req.method !== "POST" && req.method !== "GET") { s.send(res, 405, { error: "method" }); return; }
   if (!s.configured()) { s.send(res, 503, { error: "not_configured" }); return; }
   if (!storeReady()) { s.send(res, 503, { error: "no_store" }); return; }
@@ -164,7 +182,8 @@ module.exports = async (req, res) => {
     const ver = String(b.ver || "").slice(0, 20);
     const id = idOf(email);
     const at = now().toISOString();
-    let a = await st.get(`${id}.${app}`);
+    let a;
+    try { a = await st.get(`${id}.${app}`); } catch (e) { if (!notFound(e)) throw new StoreDown(String(e && e.message || e)); }
     if (!a) {                                      // 이 앱은 처음 — v1.37 묶음 파일에 있던 처음 날 · 횟수를 이어 받는다
       const old = await st.get(id).catch(() => null);
       a = (old && old.apps && old.apps[app]) || { first: at, n: 0 };
@@ -187,12 +206,19 @@ module.exports = async (req, res) => {
   if (email !== OWNER) { s.send(res, 403, { error: "admin" }); return; }
   const rl = await readRoles(st);
   s.send(res, 200, { owner: OWNER, members: await allMembers(st, rl) });
-};
+}
 
 /** 회원 기록 전부 → [{email, apps, owner, admin, blocked}] (최근 쓴 사람 먼저). */
 async function allMembers(st, rl) {
-  const ids = (await st.list()).filter((id) => !id.startsWith("_"));
-  const recs = (await Promise.all(ids.map((id) => st.get(id).catch(() => null)))).filter((r) => r && r.email);
+  let all;
+  try { all = await st.list(); } catch (e) { throw new StoreDown(String(e && e.message || e)); }
+  const ids = all.filter((id) => !id.startsWith("_"));
+  let bad = 0;
+  const recs = (await Promise.all(ids.map((id) => st.get(id).catch((e) => { if (!notFound(e)) bad++; return null; }))))
+    .filter((r) => r && r.email);
+  if (ids.length && bad >= Math.max(1, Math.ceil(ids.length / 2))) {
+    throw new StoreDown(`${bad}/${ids.length} unreadable`);     // 거의 다 못 읽었다 — 빈 목록 대신 오류로
+  }
   // 이메일마다 하나로 — 앱마다 파일(v1.38)과 예전 묶음 파일(v1.37)을 합친다(같은 앱이면 나중에 알린 것)
   const by = new Map();
   const add = (email, app, x) => {

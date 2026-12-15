@@ -575,6 +575,34 @@ console.log("\n[업데이트 우회 길] 저장소가 비공개가 돼도 PC 가
   globalThis.fetch = realFetch;
 }
 
+console.log("\n[회원] 저장소가 멈추면(무료 한도 초과 · 2026-12-14) 빈 목록 · 권한 없음이 아니라 503");
+{
+  process.env.GOOGLE_CLIENT_SECRET = "test-secret";
+  const M = load("_members.js");
+  const T = M._test;
+  const forbidden = () => Object.assign(new Error("Vercel Blob: Failed to fetch blob: 403 Forbidden"), { name: "BlobError" });
+  T.setStore({ async get() { throw forbidden(); }, async put() { throw forbidden(); },
+               async list() { return ["aaa.planner", "bbb.kb", "_roles"]; } });
+  T.setWho(async (t) => ({ "T-admin": "wodud1903@gmail.com", "T-staff": "staff@example.com" })[t] || "");
+  const call = async (method, tok, body, qs = "") => {
+    const r = res();
+    await M({ method, url: "/api/members" + qs, headers: { authorization: "Bearer " + tok }, body }, r);
+    return r;
+  };
+  let r = await call("GET", "T-admin");
+  ok("회원 목록 — 빈 목록이 아니라 503(store_down)", r.statusCode === 503 && /store_down/.test(r.body), r.statusCode);
+  r = await call("GET", "T-staff", undefined, "?me=1");
+  ok("내 상태 — '관리자 아님 · 제한 없음' 으로 답하지 않고 503(앱은 마지막 상태를 지킨다)", r.statusCode === 503);
+  r = await call("POST", "T-staff", { app: "planner", ver: "1.68.0" });
+  ok("로그인 알림도 503(500 으로 터지지 않는다)", r.statusCode === 503);
+  ok("웹 로그인 확인은 막지 않는다(못 읽으면 통과 — 예전 그대로)", (await M.check("staff@example.com")).blocked === false);
+  T.setStore({ async get(id) { const e = new Error("not found"); e.statusCode = 404; if (id === "_roles") throw e; return null; },
+               async put() {}, async list() { return []; } });
+  r = await call("GET", "T-admin");
+  ok("처음(아무 기록 없음)은 그대로 빈 목록 200", r.statusCode === 200, r.statusCode);
+  T.setStore(null);
+}
+
 console.log("\n[회원] v1.37 — PC 앱에 로그인한 계정 목록 · 관리자만 본다");
 {
   process.env.GOOGLE_CLIENT_SECRET = "test-secret";
