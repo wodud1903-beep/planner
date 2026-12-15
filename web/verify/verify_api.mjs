@@ -279,9 +279,10 @@ ok("web-push 가 이 열쇠로 서명한다(VAPID)", String(det.headers.Authoriz
 r = res();
 load("push/key.js")(req({ method: "GET" }), r);
 ok("저장소(Blob)를 연결하기 전이면 '준비 전'(503)", r.statusCode === 503 && r.json().error === "no_store");
-process.env.BLOB_STORE_ID = "store_test";
+process.env.VERCEL = "1";                    // 2026-12-15 — 저장소는 Supabase kv(Vercel 위에서는 늘 준비)
 r = res();
 load("push/key.js")(req({ method: "GET" }), r);
+delete process.env.VERCEL;
 ok("공개키를 준다", r.statusCode === 200 && r.json().publicKey === keyA.publicKey);
 
 // 가짜 저장소(비공개 Blob 대신)
@@ -575,6 +576,103 @@ console.log("\n[업데이트 우회 길] 저장소가 비공개가 돼도 PC 가
   globalThis.fetch = realFetch;
 }
 
+console.log("\n[저장소] Supabase kv(2026-12-15) — 회원 · 폰 알림 구독을 잠근 글로만 보낸다");
+{
+  process.env.GOOGLE_CLIENT_SECRET = "test-secret";
+  const KV = load("_kv.js");
+  const db = new Map();                      // "ns/id" → {val, etag}
+  const seen = [];
+  let n = 0;
+  KV._test.setCall(async (b) => {
+    seen.push(b);
+    const k = `${b.ns}/${b.id}`;
+    if (b.op === "ping") return { ok: true };
+    if (b.op === "get") return db.has(k) ? db.get(k) : { val: null, etag: "" };
+    if (b.op === "put") {
+      if (b.etag && (db.get(k) || {}).etag !== b.etag) throw new KV.KvError("kv 412 etag", 412);
+      const etag = "E" + (++n); db.set(k, { val: b.val, etag }); return { etag };
+    }
+    if (b.op === "list") return { ids: [...db.keys()].filter((x) => x.startsWith(b.ns + "/")).map((x) => x.slice(b.ns.length + 1)) };
+    if (b.op === "del") { db.delete(k); return { ok: true }; }
+    throw new Error("op");
+  });
+  process.env.VERCEL = "1";
+  const M = load("_members.js");
+  M._test.setStore(null);
+  M._test.setWho(async (t) => ({ "T-admin": "wodud1903@gmail.com", "T-staff": "staff@example.com" })[t] || "");
+  const call = async (method, tok, body, qs = "") => {
+    const r = res();
+    await M({ method, url: "/api/members" + qs, headers: { authorization: tok ? "Bearer " + tok : "" }, body }, r);
+    return r;
+  };
+  let r = await call("POST", "T-staff", { app: "planner", ver: "1.68.0" });
+  ok("로그인 알림 → Supabase 에 한 줄", r.statusCode === 200 && [...db.keys()].some((k) => k.startsWith("members/")), r.statusCode);
+  ok("보내는 글은 잠근 글 — 이메일이 그대로 안 보인다", [...db.values()].every((v) => !v.val.includes("staff@example.com")));
+  r = await call("POST", "T-admin", { action: "admin", email: "staff@example.com" });
+  ok("관리자 지정도 저장", r.statusCode === 200);
+  r = await call("GET", "T-admin");
+  const body = JSON.parse(r.body);
+  ok("회원 목록에 보인다(관리자 표시까지)", r.statusCode === 200 && body.members.length === 1
+     && body.members[0].email === "staff@example.com" && body.members[0].admin === true, r.body);
+  r = await call("GET", "T-staff", undefined, "?me=1");
+  ok("내 상태도 Supabase 에서", r.statusCode === 200 && JSON.parse(r.body).admin === true);
+  r = await call("GET", "", undefined, "?health=1");
+  ok("저장소 확인(로그인 없이 · 기록은 안 내보낸다)", r.statusCode === 200 && r.body === JSON.stringify({ ok: true }));
+  // 폰 알림 구독 — 같은 저장소 · 판(etag)이 다르면 쓰지 않는다
+  const P = load("_push.js");
+  const st = P.store();
+  await st.put("sub1", { ep: "https://push.example/abc", last: "" });
+  const cur = await st.get("sub1");
+  ok("폰 알림 구독 읽기 · 쓰기", cur && cur.rec.ep === "https://push.example/abc" && cur.etag);
+  let refused = false;
+  try { await st.put("sub1", { ...cur.rec, last: "x" }, "옛판"); } catch (e) { refused = e.statusCode === 412; }
+  ok("판이 다르면 쓰지 않는다(예약 작업이 두 번 보내지 않게)", refused);
+  await st.put("sub1", { ...cur.rec, last: "y" }, cur.etag);
+  ok("맞는 판이면 쓴다", (await st.get("sub1")).rec.last === "y");
+  ok("목록 · 지우기", (await st.list()).includes("sub1") && (await st.del("sub1"), !(await st.list()).includes("sub1")));
+  KV._test.setCall(async () => { throw new KV.KvError("kv 500 db", 500); });
+  r = await call("GET", "T-admin");
+  ok("Supabase 가 탈나면 빈 목록이 아니라 503", r.statusCode === 503);
+  r = await call("GET", "", undefined, "?health=1");
+  ok("저장소 확인도 503", r.statusCode === 503);
+  KV._test.setCall(null);
+  delete process.env.VERCEL;
+  const kvSrc = readFileSync(join(ROOT, "supabase", "functions", "kv", "index.ts"), "utf-8");
+  ok("kv 함수는 Vercel OIDC(이 프로젝트 · production)만 받는다",
+     /owner:\$\{TEAM\}:project:\$\{PROJECT\}:environment:production/.test(kvSrc) && /jwtVerify/.test(kvSrc)
+     && /const PROJECT = "jyplanner"/.test(kvSrc));
+  const kvJs = readFileSync(join(ROOT, "api", "_kv.js"), "utf-8");
+  ok("토큰은 부를 때마다 받는다(모듈 맨 위에서 받지 않는다)", /async function call[\s\S]*getVercelOidcToken\(\)/.test(kvJs));
+}
+
+console.log("\n[회원] 저장소가 멈추면(무료 한도 초과 · 2026-12-14) 빈 목록 · 권한 없음이 아니라 503");
+{
+  process.env.GOOGLE_CLIENT_SECRET = "test-secret";
+  const M = load("_members.js");
+  const T = M._test;
+  const forbidden = () => Object.assign(new Error("Vercel Blob: Failed to fetch blob: 403 Forbidden"), { name: "BlobError" });
+  T.setStore({ async get() { throw forbidden(); }, async put() { throw forbidden(); },
+               async list() { return ["aaa.planner", "bbb.kb", "_roles"]; } });
+  T.setWho(async (t) => ({ "T-admin": "wodud1903@gmail.com", "T-staff": "staff@example.com" })[t] || "");
+  const call = async (method, tok, body, qs = "") => {
+    const r = res();
+    await M({ method, url: "/api/members" + qs, headers: { authorization: "Bearer " + tok }, body }, r);
+    return r;
+  };
+  let r = await call("GET", "T-admin");
+  ok("회원 목록 — 빈 목록이 아니라 503(store_down)", r.statusCode === 503 && /store_down/.test(r.body), r.statusCode);
+  r = await call("GET", "T-staff", undefined, "?me=1");
+  ok("내 상태 — '관리자 아님 · 제한 없음' 으로 답하지 않고 503(앱은 마지막 상태를 지킨다)", r.statusCode === 503);
+  r = await call("POST", "T-staff", { app: "planner", ver: "1.68.0" });
+  ok("로그인 알림도 503(500 으로 터지지 않는다)", r.statusCode === 503);
+  ok("웹 로그인 확인은 막지 않는다(못 읽으면 통과 — 예전 그대로)", (await M.check("staff@example.com")).blocked === false);
+  T.setStore({ async get(id) { const e = new Error("not found"); e.statusCode = 404; if (id === "_roles") throw e; return null; },
+               async put() {}, async list() { return []; } });
+  r = await call("GET", "T-admin");
+  ok("처음(아무 기록 없음)은 그대로 빈 목록 200", r.statusCode === 200, r.statusCode);
+  T.setStore(null);
+}
+
 console.log("\n[회원] v1.37 — PC 앱에 로그인한 계정 목록 · 관리자만 본다");
 {
   process.env.GOOGLE_CLIENT_SECRET = "test-secret";
@@ -666,7 +764,7 @@ console.log("\n[회원] v1.37 — PC 앱에 로그인한 계정 목록 · 관리
   ok("사용 제한 — 이메일은 소문자로 · 결과 상태", r.statusCode === 200 && r.json().status.blocked === true
      && r.json().status.email === "staff@example.com", r.body);
   ok("제한 목록은 회원 기록처럼 잠가서 저장(진짜 저장소는 put 에서 s.seal)", box2.has("_roles")
-     && /async put\(id, rec\) \{ await b\.put\(path\(id\), s\.seal\(rec\), opts\); \}/
+     && /async put\(id, rec\) \{ await kv\.put\("members", id, s\.seal\(rec\)\); \}/
        .test(readFileSync(join(ROOT, "api", "_members.js"), "utf-8")));
   r = await call2("GET", "T-staff", undefined, "?me=1");
   ok("제한된 계정 — 내 상태 blocked", r.json().blocked === true && r.json().admin === false);

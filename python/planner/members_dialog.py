@@ -1,5 +1,7 @@
 """회원 목록 창(v1.37 · 지점장) — 일정관리기 · 업무자료검색에 로그인한 계정을 이메일로.
 v1.68.0 지점장: "전체 회원리스트를 보여주고, 현재 로그인한 사람들만 옆에 초록색 O" → '접속' 칸(members.online).
+v1.69.0 지점장: "내가 회원목록을 보고 이름,직급을 정해주면 될것같아. 구글 로그인 한 사람중 내가 권한을 준 사람만
+  해당 메뉴가 생기도록" → '직원 정산' 칸(이어진 직원 이름 · 직급) + [정산 권한…](settle_view.GrantDialog).
 
 목록은 서버(api/members)에서 받는다 — 지점장인지는 서버가 확인한다. [이메일 목록 복사] 로 한 줄에 하나씩 복사.
 v1.40 지점장: "로그인했던 사용자 중에 계정 리스트를 보고 해당 이메일에 사용 제한" · "내가 관리자로 지정할 이메일도 —
@@ -23,7 +25,7 @@ from PySide6.QtWidgets import (
 
 from . import config, members, theme
 
-COLS = ["이메일", "접속", "상태", "일정관리기 마지막", "업무자료검색 마지막", "판", "처음 로그인"]
+COLS = ["이메일", "접속", "상태", "일정관리기 마지막", "업무자료검색 마지막", "판", "처음 로그인", "직원 정산"]
 ONLINE_MARK = "O"                     # 지금 켜 있는 사람(v1.68.0 지점장 — "현재 로그인한 사람들만 옆에 초록색 O")
 APP_SHORT = {"planner": "일정관리기", "kb": "업무자료검색"}
 SHEET_URL = "https://docs.google.com/spreadsheets/d/{}/edit"
@@ -45,9 +47,11 @@ class _Relay(QObject):
 
 
 class MembersDialog(QDialog):
-    def __init__(self, auth, parent=None):
+    def __init__(self, auth, parent=None, settle_session=None):
         super().__init__(parent)
         self.auth = auth
+        self.settle = settle_session     # 직원 정산 세션(v1.69.0) — 지점장이 권한을 주고 거둔다. 없으면 칸이 빈다
+        self.settle_map: dict = {}       # {이메일: 이어진 정산 직원}
         self.rows: list = []
         self.online: dict = {}           # {이메일: {"planner", "kb"}} — 지금 켜 있는 앱(v1.68.0)
         self.online_err = ""
@@ -77,6 +81,10 @@ class MembersDialog(QDialog):
                           (self.btn_unadmin, "unadmin")):
             b.clicked.connect(lambda _c=False, a=action: self.act(a))
             act.addWidget(b)
+        self.btn_settle = QPushButton("정산 권한…")
+        self.btn_settle.setToolTip("이 계정에 직원 정산 메뉴를 열어 줍니다 — 어느 직원(이름 · 직급)인지 정합니다")
+        self.btn_settle.clicked.connect(self.grant_settle)
+        act.addWidget(self.btn_settle)
         lay.addLayout(act)
         bot = QHBoxLayout()
         self.btn_copy = QPushButton("이메일 목록 복사")
@@ -115,8 +123,18 @@ class MembersDialog(QDialog):
             except Exception as e:
                 self.online = {}
                 self.online_err = str(e) or "접속 정보를 받지 못했습니다."
+            self.settle_map = self._settle_map()
             self._relay.done.emit(rows, "")
         threading.Thread(target=work, daemon=True).start()
+
+    def _settle_map(self) -> dict:
+        """정산 직원에 이어진 이메일 — 못 받으면 빈 칸(목록은 그대로)."""
+        if self.settle is None:
+            return {}
+        try:
+            return {str(e.get("email")).lower(): e for e in self.settle.employees() if e.get("email")}
+        except Exception:
+            return {}
 
     def _on_done(self, rows, err: str) -> None:
         self.btn_reload.setEnabled(True)
@@ -134,8 +152,10 @@ class MembersDialog(QDialog):
                                           f"자료 {k.get('ver')}" if k.get("ver") else "") if x)
             firsts = sorted(x.get("first", "") for x in (p, k) if x.get("first"))
             on = self.online.get(str(m.get("email", "")).lower()) or set()
+            se = self.settle_map.get(str(m.get("email", "")).lower())
+            st_txt = (f"{se.get('name', '')} {se.get('rank', '')}" + ("" if se.get("active") else " (사용 안 함)")) if se else ""
             cells = [m.get("email", ""), ONLINE_MARK if on else "", state_text(m), members.short(p.get("last", "")),
-                     members.short(k.get("last", "")), vers, members.short(firsts[0]) if firsts else ""]
+                     members.short(k.get("last", "")), vers, members.short(firsts[0]) if firsts else "", st_txt]
             tint = theme.row_tint("red") if m.get("blocked") else (
                 theme.row_tint("blue") if m.get("admin") and not m.get("owner") else "")
             for c, t in enumerate(cells):
@@ -197,6 +217,7 @@ class MembersDialog(QDialog):
         self.btn_unblock.setEnabled(ok and bool(m.get("blocked")))
         self.btn_admin.setEnabled(ok and not m.get("admin"))
         self.btn_unadmin.setEnabled(ok and bool(m.get("admin")))
+        self.btn_settle.setEnabled(ok and self.settle is not None and bool(self.settle.token))
         if m is None:
             self.lbl_pick.setText("줄을 고르면 사용 제한 · 관리자 지정을 할 수 있습니다.")
         elif owner:
@@ -251,6 +272,20 @@ class MembersDialog(QDialog):
         if action in ("admin", "unadmin"):
             self.share_hint(action, email)
         self.reload()
+
+    def grant_settle(self) -> None:
+        """[정산 권한…] — 이 계정 = 어느 직원(이름 · 직급 · 권한). 해제도 여기서."""
+        m = self.selected()
+        if m is None or self.settle is None or m.get("owner") or config.is_owner(m.get("email", "")):
+            return
+        from .settle_view import GrantDialog
+        d = GrantDialog(self.settle, m.get("email", ""), self)
+        if d.exec():
+            who = d.result_text
+            self.reload()
+            QMessageBox.information(self, "직원 정산", f"{m.get('email', '')}\n\n" + (
+                f"{who} 로 정산 권한을 주었습니다.\n그 PC 의 프로그램은 30분 안에(다시 켜면 바로) [직원 정산] 메뉴가 생깁니다."
+                if who else "정산 권한을 해제했습니다. 지난 정산 기록은 그대로 남습니다."))
 
     def share_hint(self, action: str, email: str) -> None:
         """관리자 지정 · 해제 뒤 — 두 시트의 '편집자' 공유를 지점장이 직접(이 앱 권한으로는 바꿀 수 없다)."""

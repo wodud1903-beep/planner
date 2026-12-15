@@ -47,6 +47,7 @@ from .customer_history import CustomerHistoryDialog
 from .greeting_tab import GreetingTab
 from . import bizcard, members, omok
 from .members_dialog import MembersDialog
+from .settle_view import SettleMenu
 from .member_lock import LockDialog
 from .kakao_macro_view import KakaoMacroView
 from .kb_tab import KbTab, QuickSearch
@@ -764,6 +765,7 @@ class MainWindow(QMainWindow):
                 and members.ping_async(self.gauth, "planner", config.APP_VERSION))
         self._online_timer.start()
         self.sidebar.btn_members.setVisible(config.is_owner(email))
+        self.settle_menu.account(email)      # 직원 정산 권한(v1.69.0)
         self._check_member(email)            # 사용 제한 · 관리자 지정(v1.40)
         self._omok_account(email)            # 숨은 오목 — 초대가 오면 화면 맨 위에 묻는다
         self.tab_macro._paint_where()
@@ -1338,6 +1340,8 @@ class MainWindow(QMainWindow):
         self.btn_settings = self.sidebar.btn_settings
         self.btn_settings.clicked.connect(self.on_settings_click)
         self.sidebar.btn_members.clicked.connect(self.open_members)
+        # 직원 정산(v1.69.0) — 지점장이 권한을 준 계정만 [직원 정산] 이 보인다(계정이 확인되면 서버에 묻는다)
+        self.settle_menu = SettleMenu(self.gauth, self.sidebar.btn_settle, self)
         self.btn_calendar = self.sidebar.btn_calendar
         # ⚠️ 람다로 감싼다 — 단추는 눌림 여부(False)를 넘겨, open_calendar 가 그걸 '갈 날짜' 로
         #    받아 오류가 났다(v1.22.1 기록: 'bool' object has no attribute 'year').
@@ -1604,8 +1608,9 @@ class MainWindow(QMainWindow):
         """[회원 목록] — 지점장만(서버도 다시 확인한다). 사용 제한 · 관리자 지정도 여기서(v1.40)."""
         if not config.is_owner(getattr(self, "account_email", "")):
             return
-        d = MembersDialog(self.gauth, self)
+        d = MembersDialog(self.gauth, self, settle_session=self.settle_menu.session)
         d.exec()
+        self.settle_menu.check()             # 내 계정의 정산 권한을 바꿨을 수도 있다
 
     # ------------------------------------------------------------ 사용 제한 · 관리자 지정(v1.40)
     MEMBER_CHECK_MS = 30 * 60 * 1000
@@ -4321,6 +4326,7 @@ class MainWindow(QMainWindow):
         self._account_verified = False
         self.account_email = ""
         self._omok_account("")
+        self.settle_menu.account("")
         self._provisional_account = ""
         config.forget_account()
         config.set_account("")

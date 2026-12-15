@@ -39,40 +39,24 @@ function vapid() {
   return null;
 }
 
-// ---------------------------------------------------------------- 저장소(비공개 Blob)
-// Vercel 에서 Blob 저장소를 이 프로젝트에 연결하면 둘 중 하나가 생긴다.
-// 없으면 알림 기능 전체가 '준비 전'(503) — 화면은 그렇게 안내한다.
-const storeReady = () => !!(_store || process.env.BLOB_READ_WRITE_TOKEN || process.env.BLOB_STORE_ID);
-
+// ---------------------------------------------------------------- 저장소(Supabase kv — 2026-12-15)
+// 예전엔 비공개 Vercel Blob 이었다 — 무료 한도를 다 써서 30일 멈췄다(_kv.js 머리말). 값은 여기서 잠근 글만 보낸다.
+// Vercel 위에서는 늘 준비돼 있다(VERCEL=1). 검사는 _setStore 로 바꿔 끼운다.
+const storeReady = () => !!(_store || process.env.VERCEL);
 const subId = (endpoint) => crypto.createHash("sha256").update(String(endpoint)).digest("hex").slice(0, 32);
-const path = (id) => `push/${id}.json`;
-
 let _store = null;
 function store() {
   if (_store) return _store;
-  const b = require("@vercel/blob");
-  const opts = { access: "private", addRandomSuffix: false, contentType: "text/plain" };
+  const kv = require("./_kv.js");
   _store = {
-    async put(id, rec, etag) {
-      await b.put(path(id), s.seal(rec), etag ? { ...opts, ifMatch: etag } : { ...opts, allowOverwrite: true });
-    },
+    async put(id, rec, etag) { await kv.put("push", id, s.seal(rec), etag || undefined); },
     async get(id) {
-      const r = await b.get(path(id), { access: "private", useCache: false });
-      if (!r || r.statusCode !== 200) return null;
-      const rec = s.unseal(await new Response(r.stream).text());
-      return rec ? { rec, etag: r.blob.etag } : null;
+      const { val, etag } = await kv.get("push", id);
+      const rec = val === null ? null : s.unseal(val);
+      return rec ? { rec, etag } : null;
     },
-    async list() {
-      const out = [];
-      let cursor;
-      do {
-        const r = await b.list({ prefix: "push/", cursor });
-        for (const x of r.blobs) out.push(x.pathname.replace(/^push\//, "").replace(/\.json$/, ""));
-        cursor = r.hasMore ? r.cursor : undefined;
-      } while (cursor);
-      return out;
-    },
-    async del(id) { await b.del(path(id)); },
+    async list() { return kv.list("push"); },
+    async del(id) { await kv.del("push", id); },
   };
   return _store;
 }
