@@ -138,7 +138,8 @@ ok("클립보드 · 발송 기록 · 로그(view.shutdown)", done == [1])
 
 print("[6] 일정관리기 사본과 같은 파일")
 planner = _HERE.parents[1] / "python" / "planner"
-for f in ("kakao_win.py", "kakao_macro.py", "kakao_history.py", "kakao_macro_view.py", "members.py"):
+for f in ("kakao_win.py", "kakao_macro.py", "kakao_history.py", "kakao_macro_view.py", "members.py",
+          "settle.py", "settle_view.py"):
     mine = (_HERE.parent / "kbsearch" / f).read_text(encoding="utf-8")
     theirs = planner / f
     if theirs.is_file():

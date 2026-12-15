@@ -1,0 +1,390 @@
+"""직원 정산(v1.69.0) — 지점장이 클로드 코드로 만든 '직원 정산 관리' 홈페이지를 두 앱 안으로 옮긴 것.
+
+지점장: "기존에 있던 로그인 코드를 삭제하고, 기존의 구글 로그인 시스템으로 하면 될것같아.
+        내가 회원목록을 보고 이름,직급을 정해주면 될것같아. 구글 로그인 한 사람중 내가 권한을 준 사람만
+        해당 메뉴가 생기도록 만들어줘."
+
+  · 자료는 홈페이지가 쓰던 그대로(Supabase 'jaeyoung2' 의 st_employees · st_settlements · st_items) — 옮기지 않는다.
+  · 로그인: 앱의 구글 토큰을 정산 서버(함수 settle)의 st_login 에 보낸다 → 서버가 구글에 직접 물어 이메일을 정하고,
+    지점장이 그 이메일을 이어 둔(사용 중) 직원이면 정산 세션(12시간)을 준다. 아니면 'no_access' — 메뉴를 숨긴다.
+  · 그 뒤 읽고 쓰기는 홈페이지와 같은 st_* 함수(rpc)를 그 세션으로 부른다(확정된 정산서 잠금 · 관리자만 지급률 ·
+    책상비 · 확정 같은 규칙은 모두 서버 함수가 지킨다 — 여기서 막는 것은 보기 좋게 하려는 것뿐).
+  · 계산식은 홈페이지 calc.ts 를 한 줄씩 옮겼다(검사가 홈페이지와 같은 값을 내는지 본다).
+일정관리기(planner/settle.py)와 업무자료검색(kbsearch/settle.py)이 같은 파일을 쓴다. Qt 를 모른다.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+import sys
+import threading
+from datetime import date
+
+import requests
+
+SB_URL = "https://tviswxsnhmsgwbujrlbk.supabase.co"
+LOGIN_URL = SB_URL + "/functions/v1/settle"         # 구글 토큰을 확인하는 정산 서버(supabase/functions/settle)
+RPC_URL = SB_URL + "/rest/v1/rpc/"
+KEY = "sb_publishable_RYwAEsQlsiGhAgy_rAnOOA_4e6K24un"  # 공개용 열쇠(members.ONLINE_KEY 와 같다)
+ENABLED = sys.platform == "win32"     # 직원 PC(윈도)에서만 저절로 묻는다 — 검사(리눅스)가 진짜 서버로 보내지 않게
+CHECK_MS = 30 * 60 * 1000             # 켜 둔 동안 30분마다 다시 묻는다(권한을 주거나 거두면 메뉴가 따라간다)
+
+# ------------------------------------------------------------------ 홈페이지 calc.ts 그대로
+
+CARD_PAYMENT = {"미결제": 0, "1개월": -66000, "3개월": -198000, "6개월": -396000, "1년": -792000}
+RANKS = ["사원", "주임", "대리", "과장", "차장", "팀장", "부지점장", "지점장", "본부장"]
+PROMO_LEVELS = ["미달성", "주임_5대이상", "과장_9대이상", "과장_12대이상", "과장_15대이상", "과장_18대이상",
+                "과장_21대이상", "과장_24대이상"]
+DB_ROUTES = ["에이원", "기존거래처", "소개건"]
+PRODUCTS = ["렌트", "리스", "할부", "일시불", "중고할부"]
+FINANCES = ["KB캐피탈", "현대캐피탈", "농협캐피탈", "하나캐피탈", "신한카드", "우리카드", "현대카드", "BNK캐피탈",
+            "IM캐피탈", "MG캐피탈", "메리츠캐피탈", "롯데캐피탈", "롯데렌터카", "SK렌터카", "JB우리캐피탈",
+            "우리금융캐피탈"]
+RATES = [0.3, 0.35, 0.4, 0.45, 0.5, 0.55, 0.6]
+STATUS_LABEL = {"none": "미작성", "draft": "작성중", "submitted": "제출완료", "confirmed": "확정"}
+TEXT_FIELDS = ("db_route", "finance", "product", "customer", "car_model")
+NUM_FIELDS = ("car_price", "fee", "supplies", "payback", "deduction")
+MIN_ROWS = 5
+
+
+def num(v) -> float:
+    """숫자로(못 읽으면 0) — calc.ts num()."""
+    if isinstance(v, bool):
+        return 0.0
+    if isinstance(v, (int, float)):
+        return float(v) if math.isfinite(v) else 0.0
+    try:
+        f = float(str(v).strip()) if v is not None and str(v).strip() != "" else 0.0
+    except ValueError:
+        return 0.0
+    return f if math.isfinite(f) else 0.0
+
+
+def js_round(v: float) -> int:
+    """자바스크립트 Math.round 와 같게(.5 는 위로) — 파이썬 round 는 짝수 쪽으로 가 1원씩 어긋난다."""
+    return int(math.floor(num(v) + 0.5))
+
+
+def rank_rate(rank: str) -> float:
+    return 0.4 if rank in ("사원", "주임", "대리") else 0.5
+
+
+def pct(rate) -> str:
+    """0.4 → '40%' · 0.355 → '35.5%'."""
+    v = js_round(num(rate) * 1000) / 10
+    return (f"{v:.1f}".rstrip("0").rstrip(".")) + "%"
+
+
+def won(v) -> str:
+    """원 — 0 이면 '-'."""
+    r = js_round(v)
+    return "-" if r == 0 else f"{r:,}"
+
+
+def month_label(m: str) -> str:
+    y, mm = (m or "").split("-")[:2]
+    return f"{y}년 {int(mm)}월"
+
+
+def this_month(today=None) -> str:
+    d = today or date.today()
+    return f"{d.year:04d}-{d.month:02d}"
+
+
+def shift_month(m: str, k: int) -> str:
+    y, mm = (int(x) for x in m.split("-")[:2])
+    t = y * 12 + (mm - 1) + k
+    return f"{t // 12:04d}-{t % 12 + 1:02d}"
+
+
+def valid_month(m) -> bool:
+    return bool(re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", str(m or "")))
+
+
+def blank_item() -> dict:
+    return {"db_route": "", "finance": "", "product": "", "customer": "", "car_model": "",
+            "car_price": 0, "fee": 0, "supplies": 0, "payback": 0, "deduction": 0}
+
+
+def clean_items(items) -> list:
+    """서버 항목 → 편집용(빈 글자 · 숫자로) + 5줄은 채운다 — Editor.tsx m()."""
+    out = []
+    for a in items or []:
+        it = {k: str(a.get(k) or "") for k in TEXT_FIELDS}
+        it.update({k: num(a.get(k)) for k in NUM_FIELDS})
+        out.append(it)
+    while len(out) < MIN_ROWS:
+        out.append(blank_item())
+    return out
+
+
+def is_blank(it: dict) -> bool:
+    return not any(str(it.get(k) or "").strip() for k in TEXT_FIELDS) and not any(num(it.get(k)) for k in NUM_FIELDS)
+
+
+def calc_row(fee, supplies, payback, rate) -> dict:
+    """한 줄 — H 수수료(VAT제외) → I ×1.1 → K −용품비 → L ÷1.1 → N −페이백 → O·Q ×지급률 → P 3.3% → R = Q−P."""
+    e, g, h = num(fee), num(supplies), num(payback)
+    i = 1.1 * e
+    j = i - g
+    k = j / 1.1
+    l_ = k - h
+    m = l_ * rate
+    n = 0.033 * m
+    o = l_ * rate
+    return {"I": i, "K": j, "L": k, "N": l_, "O": m, "P": n, "Q": o, "R": o - n}
+
+
+def _is_car(it) -> bool:
+    return str(it.get("product") or "").strip() != ""
+
+
+def _is_rent(it) -> bool:
+    return bool(re.search("렌트|리스", str(it.get("product") or "")))
+
+
+def calc_settlement(items, rate, desk_fee, promo_amount, card_payment) -> dict:
+    """정산서 전체 — calc.ts calcSettlement. 최종 = ΣR − 책상비 + (Σ차비/실적이관 + 카판결제) × 50%."""
+    g = num(rate)
+    items = list(items or [])
+    rows = [calc_row(a.get("fee"), a.get("supplies"), a.get("payback"), g) for a in items]
+    promo = calc_row(promo_amount, 0, 0, 0.5)
+    sum_q = sum(r["Q"] for r in rows) + promo["Q"]
+    sum_r = sum(r["R"] for r in rows) + promo["R"]
+    sum_tax = sum(r["P"] for r in rows) + promo["P"]
+    item_ded = sum(num(a.get("deduction")) for a in items)
+    card = CARD_PAYMENT.get(card_payment or "", 0)
+    sum_s = item_ded + card
+    desk = num(desk_fee)
+    support = sum(num(a.get("supplies")) + num(a.get("payback")) for a in items)
+    ag = sum(num(a.get("fee")) for a in items) + num(promo_amount)
+    cars = [a for a in items if _is_car(a)]
+    rent = len([a for a in cars if _is_rent(a)])
+    deal = sum(num(a.get("fee")) for a in cars)
+    return {"rows": rows, "promo": promo, "sumQ": sum_q, "sumR": sum_r, "sumTax": sum_tax,
+            "itemDeduction": item_ded, "cardDeduction": card, "sumS": sum_s, "deskFee": desk,
+            "final": sum_r - desk + 0.5 * sum_s, "support": support, "ag": ag, "expected": ag - support,
+            "rentLease": rent, "installment": len(cars) - rent, "cars": len(cars), "dealFee": deal,
+            "avgPerCar": deal / len(cars) if cars else 0}
+
+
+def bundle_rate(b: dict) -> float:
+    s = b.get("settlement") or {}
+    e = b.get("employee") or {}
+    return num(s["rate"]) if s.get("rate") is not None else num(e.get("rate"))
+
+
+def bundle_desk(b: dict) -> float:
+    s = b.get("settlement") or {}
+    e = b.get("employee") or {}
+    return num(s["desk_fee"]) if s.get("desk_fee") is not None else num(e.get("desk_fee"))
+
+
+def summarize(bundles) -> dict:
+    """관리자 '정산 현황' — summary.ts. 정산서가 없는 직원의 실 지급액은 0(책상비만 빠지지 않게)."""
+    rows = []
+    for b in bundles or []:
+        s = b.get("settlement")
+        e = b.get("employee") or {}
+        c = calc_settlement(b.get("items") or [], num((s or {}).get("rate")) if s and s.get("rate") is not None
+                            else num(e.get("rate")), num(s.get("desk_fee")) if s else 0,
+                            num((s or {}).get("promo_amount")), (s or {}).get("card_payment") or "미결제")
+        rows.append({"id": e.get("id"), "name": e.get("name") or "", "rank": e.get("rank") or "",
+                     "status": (s or {}).get("status") or "none", "updated_at": (s or {}).get("updated_at"),
+                     "support": c["support"], "ag": c["ag"], "expected": c["expected"],
+                     "final": c["final"] if s else 0, "avgPerCar": c["avgPerCar"], "rentLease": c["rentLease"],
+                     "installment": c["installment"], "cars": c["cars"], "dealFee": c["dealFee"],
+                     "memo": (s or {}).get("memo") or ""})
+
+    def tot(k):
+        return sum(num(r[k]) for r in rows)
+    n = len(rows) or 1
+    totals = {k: tot(k) for k in ("support", "ag", "expected", "final", "rentLease", "installment", "cars",
+                                  "dealFee")}
+    for k in ("rentLease", "installment", "cars"):
+        totals[k] = int(totals[k])                 # 대수는 정수로(2.0 이 아니라 2)
+    totals["avgPerCar"] = totals["dealFee"] / totals["cars"] if totals["cars"] else 0
+    averages = {k: totals[k] / n for k in ("support", "ag", "expected", "final", "cars")}
+    return {"rows": rows, "totals": totals, "averages": averages}
+
+
+CSV_HEAD = ["이름", "직급", "상태", "용품지원 대납/페이백", "AG 수수료 대리점수당", "예상금액<공제전>", "실 지급 급여액",
+            "대당 평균 수수료", "렌트/리스", "할부/일시불", "총 대수", "메모"]
+
+
+def csv_lines(month: str, sm: dict) -> list:
+    """엑셀(CSV) — 홈페이지 /admin/export 와 같은 칸."""
+    lines = [[f"{month} 정산 현황"], CSV_HEAD]
+    for r in sm["rows"]:
+        lines.append([r["name"], r["rank"], STATUS_LABEL.get(r["status"], r["status"]), js_round(r["support"]),
+                      js_round(r["ag"]), js_round(r["expected"]), js_round(r["final"]), js_round(r["avgPerCar"]),
+                      r["rentLease"], r["installment"], r["cars"], r["memo"]])
+    t, a = sm["totals"], sm["averages"]
+    lines.append(["총 금액", "", "", js_round(t["support"]), js_round(t["ag"]), js_round(t["expected"]),
+                  js_round(t["final"]), js_round(t["avgPerCar"]), t["rentLease"], t["installment"], t["cars"], ""])
+    lines.append(["평균 금액", "", "", js_round(a["support"]), js_round(a["ag"]), js_round(a["expected"]),
+                  js_round(a["final"]), "", "", "", round(a["cars"], 1), ""])
+    return lines
+
+
+def payload(items, promo_level, promo_amount, card_payment, memo, status=None, rate=None, desk_fee=None) -> dict:
+    """저장할 내용 — 빈 줄은 서버도 버리지만 여기서도 뺀다."""
+    d = {"promo_level": promo_level or "미달성", "promo_amount": num(promo_amount),
+         "card_payment": card_payment if card_payment in CARD_PAYMENT else "미결제", "memo": memo or "",
+         "items": [{**{k: str(it.get(k) or "").strip() for k in TEXT_FIELDS},
+                    **{k: num(it.get(k)) for k in NUM_FIELDS}} for it in items if not is_blank(it)]}
+    if status:
+        d["status"] = status
+    if rate is not None:
+        d["rate"] = num(rate)
+    if desk_fee is not None:
+        d["desk_fee"] = num(desk_fee)
+    return d
+
+
+# ------------------------------------------------------------------ 서버
+
+ERRORS = {
+    "no_access": "직원 정산 권한이 없는 계정입니다. 지점장에게 권한을 요청해 주세요.",
+    "unauthorized": "정산 로그인이 끝났습니다. 다시 열어 주세요.",
+    "forbidden": "이 작업을 할 권한이 없습니다.",
+    "locked": "관리자가 확정한 정산서라 고칠 수 없습니다. 수정이 필요하면 관리자에게 요청하세요.",
+    "not_found": "직원을 찾지 못했습니다.",
+    "cannot_demote_self": "자기 자신의 관리자 권한 · 사용 · 구글 계정은 바꿀 수 없습니다.",
+    "email_taken": "이 구글 계정은 이미 다른 직원에 이어져 있습니다.",
+    "owner_only": "구글 계정을 잇고 끊는 것은 지점장만 할 수 있습니다.",
+    "name_required": "이름을 입력해 주세요.",
+    "auth": "구글 로그인을 확인하지 못했습니다. 다시 로그인해 주세요.",
+}
+
+
+class SettleError(Exception):
+    def __init__(self, code: str, text: str = ""):
+        super().__init__(text or ERRORS.get(code) or f"서버 오류({code})")
+        self.code = code
+
+
+def _bearer(auth) -> str:
+    try:
+        a = str(dict(auth._headers()).get("Authorization") or "")
+    except Exception:
+        return ""
+    return a[7:].strip() if a.startswith("Bearer ") else ""
+
+
+def _code_of(text: str) -> str:
+    for k in ERRORS:
+        if re.search(r"\b" + k + r"\b", text or ""):
+            return k
+    return ""
+
+
+class Session:
+    """한 계정의 정산 세션. login() 뒤 rpc 들을 부른다 — 세션이 끝났으면 한 번 다시 로그인한다."""
+
+    def __init__(self, auth, post=None, timeout: float = 20):
+        self.auth = auth
+        self._post = post or requests.post
+        self.timeout = timeout
+        self.token = ""
+        self.me: dict = {}
+        self._lock = threading.Lock()
+
+    @property
+    def is_admin(self) -> bool:
+        return (self.me or {}).get("role") == "admin"
+
+    def login(self) -> dict:
+        tok = _bearer(self.auth)
+        if not tok:
+            raise SettleError("auth")
+        try:
+            r = self._post(LOGIN_URL, json={"action": "st_login"},
+                           headers={"x-google-token": tok, "apikey": KEY, "Content-Type": "application/json"},
+                           timeout=self.timeout)
+        except Exception as e:
+            raise SettleError("net", f"서버에 닿지 못했습니다 — 인터넷 연결을 확인해 주세요. ({type(e).__name__})")
+        code = getattr(r, "status_code", 0)
+        try:
+            j = r.json() or {}
+        except Exception:
+            j = {}
+        if code == 200 and j.get("token"):
+            with self._lock:
+                self.token = str(j["token"])
+                self.me = dict(j.get("employee") or {})
+            return self.me
+        err = str(j.get("error") or "")
+        if code == 403 or err == "no_access":
+            raise SettleError("no_access")
+        if code == 401:
+            raise SettleError("auth")
+        raise SettleError(err or "http", f"정산 서버 오류(HTTP {code})")
+
+    def _call(self, fn: str, args: dict):
+        try:
+            r = self._post(RPC_URL + fn, json={"p_token": self.token, **args},
+                           headers={"apikey": KEY, "Authorization": "Bearer " + KEY,
+                                    "Content-Type": "application/json"}, timeout=self.timeout)
+        except Exception as e:
+            raise SettleError("net", f"서버에 닿지 못했습니다 — 인터넷 연결을 확인해 주세요. ({type(e).__name__})")
+        code = getattr(r, "status_code", 0)
+        if 200 <= code < 300:
+            try:
+                return r.json()
+            except Exception:
+                return None
+        try:
+            j = r.json() or {}
+            msg = str(j.get("message") or "")
+        except Exception:
+            msg = str(getattr(r, "text", "") or "")
+        c = _code_of(msg)
+        raise SettleError(c or "http", "" if c else f"정산 서버 오류(HTTP {code}) {msg[:80]}".strip())
+
+    def rpc(self, fn: str, **args):
+        if not self.token:
+            self.login()
+        try:
+            return self._call(fn, args)
+        except SettleError as e:
+            if e.code != "unauthorized":
+                raise
+        self.login()                       # 세션이 끝났다(12시간 · 권한이 바뀜) — 한 번만 다시
+        return self._call(fn, args)
+
+    # 홈페이지와 같은 함수들
+    def get(self, employee_id, month: str) -> dict:
+        return self.rpc("st_get_settlement", p_employee_id=employee_id, p_month=month) or {}
+
+    def save(self, employee_id, month: str, data: dict) -> dict:
+        return self.rpc("st_save_settlement", p_employee_id=employee_id, p_month=month, p_data=data) or {}
+
+    def admin_month(self, month: str) -> list:
+        return self.rpc("st_admin_month", p_month=month) or []
+
+    def employees(self) -> list:
+        return self.rpc("st_admin_employees") or []
+
+    def save_employee(self, data: dict) -> dict:
+        return self.rpc("st_admin_save_employee", p_data=data) or {}
+
+    def logout(self) -> None:
+        if self.token:
+            try:
+                self._call("st_logout", {})
+            except Exception:
+                pass
+        self.token, self.me = "", {}
+
+    def check(self) -> bool | None:
+        """이 계정이 정산을 쓸 수 있나 — True / False(권한 없음) / None(서버에 못 닿음 — 지금 모습 그대로 둔다)."""
+        try:
+            self.login()
+            return True
+        except SettleError as e:
+            if e.code in ("no_access", "auth"):
+                self.token, self.me = "", {}
+                return False
+            return None

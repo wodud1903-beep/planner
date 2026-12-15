@@ -34,6 +34,7 @@ from .google_auth import GoogleAuth, LoginCancelled
 from .kakao_macro_view import KakaoMacroWindow
 from . import members, omok
 from .member_lock import LockDialog
+from .settle_view import SettleMenu
 from .icon import make_icon
 from .kb_view import KbEditDialog, KbView, MeInfoDialog, QuickSearch
 from .settings import Settings
@@ -223,6 +224,11 @@ class MainWindow(QMainWindow):
                                   "자주 쓰는 문구 · 발송 간격은 내 구글 계정에 저장돼 일정관리기와 같이 씁니다.")
         self.btn_macro.clicked.connect(self.open_macro)
         tb.addWidget(self.btn_macro)
+        # 직원 정산(kb-v1.27.0) — 지점장이 일정관리기 회원 목록에서 정산 권한을 준 계정만 보인다
+        self.btn_settle = QPushButton("직원 정산")
+        self.btn_settle.setToolTip("직원 수수료 정산서 — 지점장이 권한을 준 계정만 보입니다(일정관리기와 같은 정산 자료)")
+        tb.addWidget(self.btn_settle)
+        self.settle_menu = SettleMenu(self.gauth, self.btn_settle, self)
         self.btn_settings = QPushButton("설정")
         self.btn_settings.clicked.connect(self.open_settings)
         tb.addWidget(self.btn_settings)
@@ -296,6 +302,7 @@ class MainWindow(QMainWindow):
                 members.ping_async(self.gauth, "kb", config.APP_VERSION)
                 self._online_timer.start()
             self._omok_account(self.gauth.email)    # 숨은 게임 — 초대가 오면 화면 맨 위에 묻는다
+            self.settle_menu.account(self.gauth.email)   # 직원 정산 권한(kb-v1.27.0)
             who = self.gauth.email or "구글 계정"
             role = " (관리자)" if config.is_admin(who) else ""
             self.lbl_account.setText(
@@ -304,6 +311,7 @@ class MainWindow(QMainWindow):
             self.btn_logout.setVisible(not self._busy and self._login_cancel is None)
         else:
             self._omok_account("")
+            self.settle_menu.account("")
             if getattr(self, "_online_timer", None) is not None:
                 self._online_timer.stop()
             self.lbl_account.setText(f"로그인 안 함  ·  {shared}  ·  내 메모는 이 PC 에만 저장 "
