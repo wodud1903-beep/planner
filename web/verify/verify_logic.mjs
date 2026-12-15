@@ -348,6 +348,16 @@ console.log("\n[고객관리 시트 만들기 — v1.47] (PC sheet_maker 와 같
   eq("정산 현황 — 줄", gs.rows.every((r, i) => Object.keys(sm.rows[i]).every((k) => close(r[k], sm.rows[i][k]))), true);
   eq("정산 현황 — 합계 · 평균", Object.keys(sm.totals).every((k) => close(gs.totals[k], sm.totals[k]))
      && Object.keys(sm.averages).every((k) => close(gs.averages[k], sm.averages[k])), true);
+  {
+    const [tb, tsm] = V.settle.summary_team;
+    const g = ST.summarize(tb);
+    eq("팀 — 1팀(관리자 → 팀원) · 2팀 · 미지정 차례(PC 와 같다)", g.rows.map((r) => r.id), tsm.rows.map((r) => r.id));
+    eq("팀 — 줄 내용도 PC 와 같다", g.rows.every((r, i) => Object.keys(tsm.rows[i]).every((k) => close(r[k], tsm.rows[i][k]))), true);
+    const th = ST.summaryHtml(g, "2026-12");
+    eq("팀 — 머리줄 셋(1팀 · 2팀 · 팀 미지정)", (th.match(/<tr class="team">/g) || []).length, 3);
+    eq("팀 — 관리자는 이름 뒤 표시", th.includes("다관리 과장 · 관리자"), true);
+    eq("팀이 하나도 없으면 머리줄 없음", (ST.summaryHtml(gs, "2026-12").match(/<tr class="team">/g) || []).length, 0);
+  }
   for (const [v, w] of V.settle.won) eq(`won(${v})`, ST.won(v), w);
   for (const [v, w] of V.settle.pct) eq(`pct(${v})`, ST.pct(v), w);
   for (const [v, w] of V.settle.num) eq(`num(${JSON.stringify(v)})`, ST.num(v), w);

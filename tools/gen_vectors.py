@@ -348,7 +348,17 @@ def _settle_vectors():
         {"employee": emp("e3", "박영희", "차장", .5), "items": cases[3][0],
          "settlement": {"status": "draft", "rate": None, "desk_fee": 0, "promo_amount": 0, "card_payment": None}},
     ]
+    # 팀(v1.71.0) — 섞인 차례로 받아도 1팀(관리자 → 팀원) · 2팀 … · 팀 미지정 차례
+    tm = lambda i, n, role, team: dict(emp(i, n, "과장", .5), role=role, team=team)  # noqa: E731
+    team_b = [{"employee": tm("t1", "가팀원", "staff", 2), "items": [], "settlement": None},
+              {"employee": tm("t2", "나무소속", "staff", None), "items": [], "settlement": None},
+              {"employee": tm("t3", "다관리", "admin", 1), "items": cases[1][0],
+               "settlement": {"status": "submitted", "rate": .5, "desk_fee": 0, "promo_amount": 0}},
+              {"employee": tm("t4", "라관리", "admin", 2), "items": [], "settlement": None},
+              {"employee": tm("t5", "마팀원", "staff", 1), "items": [], "settlement": None},
+              {"employee": tm("t6", "바팀원", "staff", "1"), "items": [], "settlement": None}]
     return {"calc": calc, "summary": [bundles, st.summarize(bundles)],
+            "summary_team": [team_b, st.summarize(team_b)],
             "won": [[v, st.won(v)] for v in (0, 0.4, 0.5, -0.5, 1234567.4, -50000, 2.5, -2.5, 1e9)],
             "pct": [[v, st.pct(v)] for v in (0.4, 0.5, 0.355, 0.45, 0.333333, 1)],
             "num": [[v, st.num(v)] for v in ("12.5", "1,000", "", None, " 7 ", "-3", "abc", 5, True)],

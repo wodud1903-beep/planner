@@ -867,6 +867,25 @@ class SettleEditor(QWidget):
         return True
 
 
+def team_combo(team=None) -> QComboBox:
+    """팀 고르기 — '팀 미지정' · 1팀 ~ 5팀(예전 값이 그 밖이면 덧붙인다)."""
+    cb = QComboBox()
+    cb.addItem(st.NO_TEAM, None)
+    for t in st.TEAMS:
+        cb.addItem(st.team_label(t), t)
+    t = st.team_of({"team": team})
+    if t and cb.findData(t) < 0:
+        cb.addItem(st.team_label(t), t)
+    cb.setCurrentIndex(max(cb.findData(t), 0) if t else 0)
+    return cb
+
+
+def person_text(e: dict) -> str:
+    """'박진호 차장 · 관리자' — 관리자는 이름 뒤에 표시(팀 맨 위에 선다)."""
+    who = " ".join(x for x in dict.fromkeys([e.get("name") or "", e.get("rank") or ""]) if x)
+    return who + (" · 관리자" if e.get("role") == "admin" else "")
+
+
 SUM_COLS = ["이름", "상태", "용품지원\n대납/페이백", "AG 수수료\n대리점수당", "예상금액\n<공제전>", "실 지급\n급여액",
             "대당 평균\n수수료", "렌트\n/ 리스", "비제휴 기준\n할부 / 일시불", "총 대수", "최근 수정"]
 
@@ -929,9 +948,32 @@ class SummaryPage(QWidget):
         self.lbl_msg.setText("직원 줄을 두 번 누르면 그 사람의 정산서가 열립니다. 마우스를 올리면 메모가 보입니다.")
         self.sm = st.summarize(bundles or [])
         rows, t, a = self.sm["rows"], self.sm["totals"], self.sm["averages"]
-        self.tbl.setRowCount(len(rows) + 2)
+        # 팀마다 머리줄(v1.71.0) — 1팀(관리자 → 팀원) · 2팀 … · 팀 미지정. 팀이 하나도 없으면 머리줄 없이.
+        groups = [k for k in dict.fromkeys(x.get("team") for x in rows)]
+        heads = groups != [None]
+        self.tbl.clearSpans()
+        self.tbl.setRowCount(len(rows) + (len(groups) if heads else 0) + 2)
         today = datetime.now().astimezone().date()
-        for r, x in enumerate(rows):
+        r = -1
+        last = object()
+        for x in rows:
+            if heads and x.get("team") != last:
+                last = x.get("team")
+                r += 1
+                n_in = len([y for y in rows if y.get("team") == last])
+                hd = QTableWidgetItem(f"{st.team_label(last)} · {n_in}명")
+                f = hd.font()
+                f.setBold(True)
+                hd.setFont(f)
+                hd.setBackground(QColor(theme.strong_bg("violet")))
+                hd.setForeground(QColor(theme.strong("violet")))
+                self.tbl.setItem(r, 0, hd)
+                for c in range(1, len(SUM_COLS)):
+                    blank = QTableWidgetItem("")
+                    blank.setBackground(QColor(theme.strong_bg("violet")))
+                    self.tbl.setItem(r, c, blank)
+                self.tbl.setSpan(r, 0, 1, len(SUM_COLS))
+            r += 1
             upd, fresh = "", False
             if x.get("updated_at"):
                 try:
@@ -940,7 +982,7 @@ class SummaryPage(QWidget):
                     fresh = d.date() == today
                 except ValueError:
                     upd = ""
-            vals = [f"{x['name']} {x['rank']}", st.STATUS_LABEL.get(x["status"], x["status"]), st.won(x["support"]),
+            vals = [person_text(x), st.STATUS_LABEL.get(x["status"], x["status"]), st.won(x["support"]),
                     st.won(x["ag"]), st.won(x["expected"]), st.won(x["final"]), st.won(x["avgPerCar"]),
                     x["rentLease"] or "-", x["installment"] or "-", x["cars"] or "-", upd]
             for c, val in enumerate(vals):
@@ -957,7 +999,7 @@ class SummaryPage(QWidget):
                     it.setBackground(QColor(theme.row_tint("yellow")))
                     it.setForeground(QColor(theme.c("text")))
                     it.setToolTip((x["memo"] + "\n" if x["memo"] else "") + "오늘 수정됨")
-                if c == 5:
+                if c == 5 or (c == 0 and x.get("role") == "admin"):
                     f = it.font()
                     f.setBold(True)
                     it.setFont(f)
@@ -975,7 +1017,7 @@ class SummaryPage(QWidget):
                 it.setFont(f)
                 it.setBackground(QColor(theme.strong_bg("gray")))
                 it.setTextAlignment((Qt.AlignRight if 2 <= c <= 9 else Qt.AlignHCenter) | Qt.AlignVCenter)
-                self.tbl.setItem(len(rows) + i, c, it)
+                self.tbl.setItem(r + 1 + i, c, it)
         sub = len([x for x in rows if x["status"] == "submitted"])
         conf = len([x for x in rows if x["status"] == "confirmed"])
         self.k_final.set(f"{st.won(t.get('final', 0))}원", f"{st.month_label(self.month)} · 직원 {len(rows)}명")
@@ -1007,7 +1049,7 @@ class SummaryPage(QWidget):
         self.lbl_msg.setText(f"저장했습니다 — {path}")
 
 
-STAFF_COLS = ["이름", "직급", "지급률", "책상비", "권한", "사용", "구글 계정"]
+STAFF_COLS = ["이름", "팀", "직급", "지급률", "책상비", "권한", "사용", "구글 계정"]
 
 
 class StaffPage(QWidget):
@@ -1021,7 +1063,8 @@ class StaffPage(QWidget):
         self._relay = _Relay(self)
         v = QVBoxLayout(self)
         v.setContentsMargins(0, 0, 0, 0)
-        v.addWidget(_label("사용을 끄면 정산 메뉴가 사라지고 다음 달 현황에서 빠집니다(지난 정산 기록은 그대로). "
+        v.addWidget(_label("팀을 정하면 현황 · 목록이 1팀(관리자 → 팀원) · 2팀 … 차례로 섭니다. "
+                           "사용을 끄면 정산 메뉴가 사라지고 다음 달 현황에서 빠집니다(지난 정산 기록은 그대로). "
                            "구글 계정은 지점장이 [회원 목록]에서 이어 줍니다. 지급률이 '자동'이면 직급 기준(사원·주임·"
                            "대리 40%, 그 위 50%)입니다.", sub=True))
         self.tbl = QTableWidget(0, len(STAFF_COLS))
@@ -1047,7 +1090,7 @@ class StaffPage(QWidget):
         _bg(self, self._relay, self.s.employees, self._loaded, lambda e: self.lbl_msg.setText(str(e)))
 
     def _loaded(self, rows):
-        self.rows = list(rows or [])
+        self.rows = st.sort_team(list(rows or []))
         self.tbl.setRowCount(0)
         for e in self.rows:
             self._add(e)
@@ -1060,10 +1103,11 @@ class StaffPage(QWidget):
         name = QTableWidgetItem(e.get("name") or "")
         name.setData(Qt.UserRole, e.get("id"))
         self.tbl.setItem(r, 0, name)
+        self.tbl.setCellWidget(r, 1, team_combo(e.get("team")))
         rank = QComboBox()
         rank.addItems(st.RANKS + ([] if (e.get("rank") or "주임") in st.RANKS else [e.get("rank")]))
         rank.setCurrentText(e.get("rank") or "주임")
-        self.tbl.setCellWidget(r, 1, rank)
+        self.tbl.setCellWidget(r, 2, rank)
         ro = e.get("rate_override")
         # 지급률은 40% · 50% 둘 중에서만 고른다(v1.70.0 지점장 요청). '자동' = 직급 기준.
         rate = QComboBox()
@@ -1077,23 +1121,23 @@ class StaffPage(QWidget):
                 i = rate.count() - 1
             rate.setCurrentIndex(i)
         rank.currentTextChanged.connect(lambda t, cb=rate: cb.setItemText(0, f"자동({st.pct(st.rank_rate(t))})"))
-        self.tbl.setCellWidget(r, 2, rate)
+        self.tbl.setCellWidget(r, 3, rate)
         desk = QLineEdit(f"{st.js_round(e.get('desk_fee', 400000)):,}")
-        self.tbl.setCellWidget(r, 3, desk)
+        self.tbl.setCellWidget(r, 4, desk)
         role = QComboBox()
         role.addItem("직원", "staff")
         role.addItem("관리자", "admin")
         role.setCurrentIndex(1 if e.get("role") == "admin" else 0)
         role.setEnabled(not me)
-        self.tbl.setCellWidget(r, 4, role)
+        self.tbl.setCellWidget(r, 5, role)
         act = QCheckBox()
         act.setChecked(bool(e.get("active", True)))
         act.setEnabled(not me)
-        self.tbl.setCellWidget(r, 5, act)
+        self.tbl.setCellWidget(r, 6, act)
         em = QTableWidgetItem(e.get("email") or "— (회원 목록에서 연결)")
         em.setFlags(Qt.ItemIsEnabled)
         em.setForeground(QColor(theme.c("text") if e.get("email") else theme.c("subtext")))
-        self.tbl.setItem(r, 6, em)
+        self.tbl.setItem(r, 7, em)
 
     def add_row(self):
         self._add({"name": "", "rank": "주임", "role": "staff", "desk_fee": 400000, "active": True})
@@ -1102,16 +1146,19 @@ class StaffPage(QWidget):
 
     def _row_data(self, r: int) -> dict:
         w = self.tbl.cellWidget
-        rate = w(r, 2).currentData()
+        rate = w(r, 3).currentData()
+        team = w(r, 1).currentData()
         return {"id": self.tbl.item(r, 0).data(Qt.UserRole) or "", "name": (self.tbl.item(r, 0).text() or "").strip(),
-                "rank": w(r, 1).currentText(), "role": w(r, 4).currentData(),
+                "team": "" if team is None else int(team),
+                "rank": w(r, 2).currentText(), "role": w(r, 5).currentData(),
                 "rate_override": "" if rate is None else float(rate),
-                "desk_fee": parse_num(w(r, 3).text()), "active": w(r, 5).isChecked()}
+                "desk_fee": parse_num(w(r, 4).text()), "active": w(r, 6).isChecked()}
 
     @staticmethod
     def _same(d: dict, e: dict) -> bool:
         ro = e.get("rate_override")
         return (d["name"] == (e.get("name") or "") and d["rank"] == e.get("rank") and d["role"] == e.get("role")
+                and (d["team"] or None) == st.team_of(e)
                 and (d["rate_override"] == "" if ro is None else d["rate_override"] != ""
                      and abs(float(d["rate_override"]) - float(ro)) < 1e-9)
                 and abs(d["desk_fee"] - st.num(e.get("desk_fee"))) < 0.5 and d["active"] == bool(e.get("active")))
@@ -1213,11 +1260,12 @@ class SettleWindow(QWidget):
 
     def _fill_staff(self, rows):
         cur = self.cb_emp.currentData()
-        self._staff_list = [e for e in rows or [] if e.get("role") == "staff"]
+        # 직원 + 팀이 있는 관리자(팀장도 정산서가 있다 — v1.71.0) · 1팀(관리자 → 팀원) · 2팀 … 차례
+        self._staff_list = st.sort_team([e for e in rows or [] if e.get("role") == "staff" or st.team_of(e)])
         self.cb_emp.clear()
         for e in self._staff_list:
-            self.cb_emp.addItem(f"{e.get('name', '')} {e.get('rank', '')}" + ("" if e.get("active") else " (사용 안 함)"),
-                                e.get("id"))
+            tag = f"[{st.team_label(st.team_of(e))}] " if st.team_of(e) else ""
+            self.cb_emp.addItem(tag + person_text(e) + ("" if e.get("active") else " (사용 안 함)"), e.get("id"))
         if cur:
             i = self.cb_emp.findData(cur)
             if i >= 0:
@@ -1300,11 +1348,14 @@ class GrantDialog(QDialog):
         self.cb_rank.addItems(st.RANKS)
         self.cb_rank.setCurrentText("주임")
         g.addWidget(self.cb_rank, 2, 1)
-        g.addWidget(QLabel("권한"), 3, 0)
+        g.addWidget(QLabel("팀"), 3, 0)
+        self.cb_team = team_combo(None)
+        g.addWidget(self.cb_team, 3, 1)
+        g.addWidget(QLabel("권한"), 4, 0)
         self.cb_role = QComboBox()
-        self.cb_role.addItem("직원 — 내 정산서만", "staff")
-        self.cb_role.addItem("관리자 — 모든 직원 정산 · 확정", "admin")
-        g.addWidget(self.cb_role, 3, 1)
+        self.cb_role.addItem("팀원 — 내 정산서만", "staff")
+        self.cb_role.addItem("관리자 — 모든 직원 정산 · 팀 맨 위", "admin")
+        g.addWidget(self.cb_role, 4, 1)
         v.addLayout(g)
         self.lbl_msg = _label("", sub=True)
         self.lbl_msg.setWordWrap(True)
@@ -1327,7 +1378,7 @@ class GrantDialog(QDialog):
         _bg(self, self._relay, self.s.employees, self._loaded, self._failed)
 
     def _enable(self, on: bool):
-        for w in (self.cb_emp, self.ed_name, self.cb_rank, self.cb_role, self.btn_ok):
+        for w in (self.cb_emp, self.ed_name, self.cb_rank, self.cb_team, self.cb_role, self.btn_ok):
             w.setEnabled(on)
         self.btn_revoke.setEnabled(on and self.linked() is not None)
 
@@ -1341,7 +1392,7 @@ class GrantDialog(QDialog):
         self.lbl_now.setText(str(err))
 
     def _loaded(self, rows):
-        self.rows = list(rows or [])
+        self.rows = st.sort_team(list(rows or []))
         cur = self.linked()
         self.cb_emp.blockSignals(True)
         self.cb_emp.clear()
@@ -1349,11 +1400,12 @@ class GrantDialog(QDialog):
         for e in self.rows:
             tag = "이 계정" if e is cur else (e.get("email") and "다른 계정 연결됨") or "연결 안 됨"
             off = "" if e.get("active") else " · 사용 안 함"
-            self.cb_emp.addItem(f"{e.get('name', '')} {e.get('rank', '')} ({tag}{off})", e.get("id"))
+            team = f"[{st.team_label(st.team_of(e))}] " if st.team_of(e) else ""
+            self.cb_emp.addItem(f"{team}{person_text(e)} ({tag}{off})", e.get("id"))
         self.cb_emp.blockSignals(False)
         if cur:
             self.lbl_now.setText(f"지금: {cur.get('name', '')} {cur.get('rank', '')} · "
-                                 f"{'관리자' if cur.get('role') == 'admin' else '직원'}"
+                                 f"{st.team_label(st.team_of(cur))} {'관리자' if cur.get('role') == 'admin' else '팀원'}"
                                  + ("" if cur.get("active") else " · 사용 안 함(직원 관리에서 켜야 메뉴가 생깁니다)"))
             self.cb_emp.setCurrentIndex(self.cb_emp.findData(cur.get("id")))
         else:
@@ -1371,10 +1423,12 @@ class GrantDialog(QDialog):
                 self.cb_rank.addItem(e.get("rank"))
             self.cb_rank.setCurrentText(e.get("rank") or "주임")
             self.cb_role.setCurrentIndex(1 if e.get("role") == "admin" else 0)
+            self.cb_team.setCurrentIndex(max(self.cb_team.findData(st.team_of(e)), 0) if st.team_of(e) else 0)
         else:
             self.ed_name.setText("")
             self.cb_rank.setCurrentText("주임")
             self.cb_role.setCurrentIndex(0)
+            self.cb_team.setCurrentIndex(0)
 
     def grant(self):
         name = self.ed_name.text().strip()
@@ -1389,8 +1443,9 @@ class GrantDialog(QDialog):
                 f"{self.email} 로 바꿀까요? (예전 계정은 정산 메뉴가 사라집니다)") != QMessageBox.Yes:
             return
         old = self.linked()
+        team = self.cb_team.currentData()
         data = {"id": eid, "name": name, "rank": self.cb_rank.currentText(), "role": self.cb_role.currentData(),
-                "email": self.email, "active": True}
+                "team": "" if team is None else int(team), "email": self.email, "active": True}
         self._enable(False)
         self.lbl_msg.setText("저장 중…")
 
@@ -1400,7 +1455,8 @@ class GrantDialog(QDialog):
             return self.s.save_employee(data)
 
         def ok(saved):
-            self.result_text = f"{saved.get('name', '')} {saved.get('rank', '')}"
+            t = st.team_of(saved)
+            self.result_text = (f"{st.team_label(t)} " if t else "") + person_text(saved)
             self.accept()
 
         def bad(err):

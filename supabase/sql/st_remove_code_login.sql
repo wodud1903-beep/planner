@@ -11,7 +11,7 @@ create or replace function public.st_employee_json(e public.st_employees) return
 language sql stable set search_path to '' as $$
   select jsonb_build_object('id', e.id, 'name', e.name, 'rank', e.rank, 'role', e.role,
     'rate', coalesce(e.rate, public.st_rank_rate(e.rank)), 'rate_override', e.rate,
-    'desk_fee', e.desk_fee, 'active', e.active, 'sort_order', e.sort_order)
+    'desk_fee', e.desk_fee, 'active', e.active, 'sort_order', e.sort_order, 'team', e.team)
 $$;
 
 alter table public.st_employees drop column if exists code;
