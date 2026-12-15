@@ -6,6 +6,9 @@
 // 지점장: "일정관리기 및 자료검색 앱에서 로그인한 목록은 내 관리자 계정으로 회원 리스트를 이메일로 알고 싶어."
 //
 //   POST /api/members  {app: "planner"|"kb", ver}   Authorization: Bearer <그 앱의 구글 접근 토큰>
+//   웹 로그인(v1.72.0 지점장: "프로그램을 설치 안하고 웹에서만 동기화 한 사람은 회원목록에 안나와"):
+//        일정관리기 웹(auth/token → app "web") · 업무자료검색 웹(auth/kb-token → app "kbweb") 이 토큰을 받을 때마다
+//        이 서버가 직접 기록한다(touch — 웹은 따로 알리지 않는다 · 켤 때 · 1시간마다 · 지점장 [새로고침] 에 바로 보인다).
 //        → 200 {ok}        서버가 그 토큰으로 구글에 '누구냐' 를 직접 물어 이메일을 정한다(앱이 보낸 이메일은 믿지 않는다)
 //   GET  /api/members                                Authorization: Bearer <지점장 계정 토큰>
 //        → 200 {owner, members: [{email, apps: {planner|kb: {first, last, ver, n}}, blocked, admin}]}  아니면 403
@@ -32,7 +35,8 @@ const s = require("./_session.js");
 const OWNER = "wodud1903@gmail.com";
 const ACTIONS = new Set(["block", "unblock", "admin", "unadmin"]);
 const ROLES = "_roles";                                    // members/_roles.json — 회원 기록과 섞이지 않게 밑줄
-const APPS = new Set(["planner", "kb"]);
+const APPS = new Set(["planner", "kb", "web", "kbweb"]);   // 회원 기록의 앱(웹 둘은 서버가 직접 — touch)
+const PC_APPS = new Set(["planner", "kb"]);                 // POST 로 알릴 수 있는 앱(PC 프로그램)
 const TOKENINFO = "https://oauth2.googleapis.com/tokeninfo";
 // 우리 앱이 받은 토큰만 믿는다(v1.64.3) — PC 앱(일정관리기 · 업무자료검색)과 웹(jyplanner · 업무자료검색 웹)의
 // 클라이언트 ID. 예전엔 구글에 '누구냐' 만 물어, 아무 구글 계정이나 다른 곳(예: 구글 OAuth 놀이터)에서 받은
@@ -174,17 +178,8 @@ async function handle(req, res) {
   if (req.method === "POST") {
     const b = body(req);
     const app = String(b.app || "");
-    if (!APPS.has(app)) { s.send(res, 400, { error: "app" }); return; }
-    const ver = String(b.ver || "").slice(0, 20);
-    const id = idOf(email);
-    const at = now().toISOString();
-    let a;
-    try { a = await st.get(`${id}.${app}`); } catch (e) { if (!notFound(e)) throw new StoreDown(String(e && e.message || e)); }
-    if (!a) {                                      // 이 앱은 처음 — v1.37 묶음 파일에 있던 처음 날 · 횟수를 이어 받는다
-      const old = await st.get(id).catch(() => null);
-      a = (old && old.apps && old.apps[app]) || { first: at, n: 0 };
-    }
-    await st.put(`${id}.${app}`, { email, app, first: a.first || at, last: at, ver, n: (a.n || 0) + 1 });
+    if (!PC_APPS.has(app)) { s.send(res, 400, { error: "app" }); return; }
+    await record(st, email, app, String(b.ver || "").slice(0, 20));
     s.send(res, 200, { ok: true, ...statusOf(await readRoles(st), email) });
     return;
   }
@@ -202,6 +197,27 @@ async function handle(req, res) {
   if (email !== OWNER) { s.send(res, 403, { error: "admin" }); return; }
   const rl = await readRoles(st);
   s.send(res, 200, { owner: OWNER, members: await allMembers(st, rl) });
+}
+
+/** 한 계정 · 한 앱의 기록을 고쳐 쓴다(처음 날 · 마지막 · 판 · 횟수). */
+async function record(st, email, app, ver) {
+  const id = idOf(email);
+  const at = now().toISOString();
+  let a;
+  try { a = await st.get(`${id}.${app}`); } catch (e) { if (!notFound(e)) throw new StoreDown(String(e && e.message || e)); }
+  if (!a) {                                      // 이 앱은 처음 — v1.37 묶음 파일에 있던 처음 날 · 횟수를 이어 받는다
+    const old = await st.get(id).catch(() => null);
+    a = (old && old.apps && old.apps[app]) || { first: at, n: 0 };
+  }
+  await st.put(`${id}.${app}`, { email, app, first: a.first || at, last: at, ver: ver || a.ver || "", n: (a.n || 0) + 1 });
+}
+
+/** 웹 로그인 기록(v1.72.0) — auth/token(일정관리기 웹) · auth/kb-token(업무자료검색 웹)이 토큰을 줄 때마다.
+ *  실패해도 조용히(토큰 주는 일을 막지 않는다). */
+async function touch(email, app) {
+  const who = String(email || "").trim().toLowerCase();
+  if (!who || !looksEmail(who) || !APPS.has(app) || PC_APPS.has(app) || !storeReady()) return false;
+  try { await record(store(), who, app, ""); return true; } catch (e) { return false; }
 }
 
 /** 회원 기록 전부 → [{email, apps, owner, admin, blocked}] (최근 쓴 사람 먼저). */
@@ -241,6 +257,7 @@ async function allMembers(st, rl) {
 }
 
 module.exports.check = check;
+module.exports.touch = touch;
 module.exports.who = who;
 module.exports.CLIENT_IDS = CLIENT_IDS;            // 폰 알림(_notify.js)도 같은 방법으로 계정을 확인한다
 

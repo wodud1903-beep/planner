@@ -614,6 +614,30 @@ console.log("\n[저장소] Supabase kv(2026-12-15) — 회원 · 폰 알림 구�
   const body = JSON.parse(r.body);
   ok("회원 목록에 보인다(관리자 표시까지)", r.statusCode === 200 && body.members.length === 1
      && body.members[0].email === "staff@example.com" && body.members[0].admin === true, r.body);
+  // 웹 로그인(v1.72.0) — 프로그램 없이 웹에서만 쓰는 사람도 회원 목록에(토큰을 줄 때마다 서버가 직접)
+  ok("웹 로그인 기록(touch) — 일정관리기 웹 · 업무자료검색 웹", await M.touch("Web@Example.com", "web") === true
+     && await M.touch("web@example.com", "kbweb") === true);
+  ok("touch 는 웹 둘만(PC 앱 이름 · 이상한 이메일은 안 쓴다)", await M.touch("web@example.com", "planner") === false
+     && await M.touch("not-an-email", "web") === false && await M.touch("", "web") === false);
+  r = await call("GET", "T-admin");
+  const wm = JSON.parse(r.body).members.find((m) => m.email === "web@example.com");
+  ok("…지점장 [새로고침] 에 바로 보인다(웹 · 업무자료검색 웹 따로)", r.statusCode === 200 && wm && wm.apps.web
+     && wm.apps.kbweb && wm.apps.web.n === 1 && !wm.apps.planner, r.body);
+  await M.touch("web@example.com", "web");
+  r = await call("GET", "T-admin");
+  ok("…다시 받으면 횟수 · 마지막이 갱신", JSON.parse(r.body).members.find((m) => m.email === "web@example.com").apps.web.n === 2);
+  r = await call("POST", "T-staff", { app: "web", ver: "x" });
+  ok("웹 이름으로 직접 알리기는 막는다(서버만 기록 — 400)", r.statusCode === 400);
+  r = await call("GET", "T-admin", undefined, "?emails=1");
+  ok("웹만 쓰는 사람은 숨은 게임 초대 목록에 없다(게임은 PC 에만)", r.statusCode === 200
+     && !JSON.parse(r.body).emails.includes("web@example.com"), r.body);
+  {
+    const tk = readFileSync(join(ROOT, "api", "auth", "token.js"), "utf-8");
+    const kt = readFileSync(join(ROOT, "api", "auth", "kb-token.js"), "utf-8");
+    ok("토큰을 줄 때 기록 — token.js(web) · kb-token.js(kbweb) · 막힌 계정 확인 뒤",
+       /await members\.touch\(sess\.email, "web"\)/.test(tk) && tk.indexOf("members.touch") > tk.indexOf(".blocked")
+       && /await members\.touch\(sess\.email, "kbweb"\)/.test(kt) && kt.indexOf("members.touch") > kt.indexOf(".blocked"));
+  }
   r = await call("GET", "T-staff", undefined, "?me=1");
   ok("내 상태도 Supabase 에서", r.statusCode === 200 && JSON.parse(r.body).admin === true);
   r = await call("GET", "", undefined, "?health=1");
