@@ -319,6 +319,44 @@ def _parse_rates(rows):
     return out
 
 
+def _settle_vectors():
+    from planner import settle as st
+
+    def it(product, fee, supplies=0, payback=0, deduction=0, car_price=0):
+        d = st.blank_item()
+        d.update(product=product, fee=fee, supplies=supplies, payback=payback, deduction=deduction,
+                 car_price=car_price, customer="가나상사", car_model="그랜저")
+        return d
+    cases = [
+        [[it("렌트", 1200000, 110000, 200000), it("할부", 850000, 0, 0, -50000), it("", 300000),
+          it("리스", 990000, 55000, 150000, -30000)], .4, 400000, 500000, "3개월"],
+        [[it("일시불", 777777, 12345)], .55, 0, 0, "미결제"],
+        [[], .5, 400000, 0, "1년"],
+        [[it("렌트", 1605053, 0, 0, -50000, 63890000), it("할부", 134400, 0, 0, -50000),
+          it("", 1495474), it("", 0, 0, 1352872), it("", 1000000)], .5, 0, 0, "미결제"],
+        [[it("리스", "1234.5", "x", None, "-3")], "0.5", "400000", "70000", "모름"],
+    ]
+    calc = []
+    for items, rate, desk, promo, card in cases:
+        calc.append([[items, rate, desk, promo, card], st.calc_settlement(items, st.num(rate), desk, promo, card)])
+    emp = lambda i, n, r, rate: {"id": i, "name": n, "rank": r, "rate": rate, "desk_fee": 400000}  # noqa: E731
+    bundles = [
+        {"employee": emp("e1", "홍길동", "주임", .4), "items": cases[0][0],
+         "settlement": {"status": "submitted", "rate": .4, "desk_fee": 400000, "promo_amount": 500000,
+                        "card_payment": "3개월", "memo": "미 정산 2대", "updated_at": "2026-12-14T05:00:00Z"}},
+        {"employee": emp("e2", "김민수", "과장", .5), "items": [], "settlement": None},
+        {"employee": emp("e3", "박영희", "차장", .5), "items": cases[3][0],
+         "settlement": {"status": "draft", "rate": None, "desk_fee": 0, "promo_amount": 0, "card_payment": None}},
+    ]
+    return {"calc": calc, "summary": [bundles, st.summarize(bundles)],
+            "won": [[v, st.won(v)] for v in (0, 0.4, 0.5, -0.5, 1234567.4, -50000, 2.5, -2.5, 1e9)],
+            "pct": [[v, st.pct(v)] for v in (0.4, 0.5, 0.355, 0.45, 0.333333, 1)],
+            "num": [[v, st.num(v)] for v in ("12.5", "1,000", "", None, " 7 ", "-3", "abc", 5, True)],
+            "month": [[m, k, st.shift_month(m, k), st.month_label(st.shift_month(m, k))]
+                      for m, k in (("2026-12", 1), ("2026-01", -1), ("2026-06", 0), ("2025-11", 14))],
+            "rank_rate": [[r, st.rank_rate(r)] for r in st.RANKS]}
+
+
 def main() -> int:
     out = {
         "_설명": "파이썬이 만든 정답표. JS 포팅이 이걸 맞혀야 한다. "
@@ -425,6 +463,9 @@ def main() -> int:
     out["greetings_defaults"] = greetings.defaults()
     out["bizcard_keys"] = [[n, bizcard.key_of(n)] for n in (
         "에이원오토", "우리금융", "BNK캐피탈", "KB캐피탈", "  하나캐피탈 ", "롯데렌터카 본점", "A1 Auto", "😊 이모지", "")]
+
+    # 직원 정산 조회(v1.69.1, 웹) — PC settle.py 와 같은 계산(web/js/settle.js · kbsearch 웹도 같은 파일)
+    out["settle"] = _settle_vectors()
 
     dest = ROOT / "web" / "verify" / "vectors.json"
     dest.parent.mkdir(parents=True, exist_ok=True)

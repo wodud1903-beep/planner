@@ -3182,6 +3182,95 @@ console.log("\n[33] v1.40 — 지점장이 사용을 제한한 계정: 화면 �
   await c34.close();
 }
 
+console.log("\n[34] v1.69.1 — 직원 정산 조회(보기만) · 권한 준 계정만 홈에 [직원 정산]");
+{
+  const today = new Date().toISOString();
+  const emp = (id, name, rank, role = "staff") => ({ id, name, rank, role, rate: 0.5, desk_fee: 0, active: true });
+  const it = (product, fee, customer, deduction = 0) => ({ db_route: "기존거래처", finance: "IM캐피탈", product, customer,
+    car_model: "그랜저", car_price: 63890000, fee, supplies: 0, payback: 0, deduction });
+  const mine = { employee: emp("e1", "박진호", "차장"), items: [it("리스", 1605053, "지종혁", -50000), it("할부", 134400, "심규철", -50000)],
+                 settlement: { status: "draft", rate: 0.5, desk_fee: 0, promo_level: "과장_9대이상", promo_amount: 0,
+                               card_payment: "미결제", memo: "미 정산 1대", updated_at: today } };
+  const other = { employee: emp("e2", "김대엽", "과장"), items: [],
+                  settlement: { status: "submitted", rate: 0.5, desk_fee: 0, promo_amount: 0, card_payment: "1개월",
+                                updated_at: "2026-01-02T00:00:00Z" } };
+  async function ctxFor(role) {
+    const c = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: "Asia/Seoul" });
+    await c.addInitScript(() => sessionStorage.setItem("planner.tok", JSON.stringify({
+      token: "test-token-ascii-only", expiresAt: Date.now() + 3600e3, email: "me@example.com" })));
+    await c.route("**/accounts.google.com/**", (r) => r.abort());
+    const log = [];
+    await c.route("**/functions/v1/settle", (r) => {
+      log.push(["login", r.request().headers()["x-google-token"]]);
+      if (role === "none") return r.fulfill({ status: 403, json: { error: "no_access" } });
+      return r.fulfill({ json: { token: "ST", employee: role === "admin" ? emp("a1", "관리자", "관리자", "admin")
+                                                                             : mine.employee } });
+    });
+    await c.route("**/rest/v1/rpc/**", (r) => {
+      const fn = r.request().url().split("/rpc/")[1];
+      const body = JSON.parse(r.request().postData() || "{}");
+      log.push([fn, body.p_token, body.p_employee_id || "", body.p_month || ""]);
+      if (fn === "st_admin_month") return r.fulfill({ json: [mine, other] });
+      if (fn === "st_get_settlement") return r.fulfill({ json: body.p_employee_id === "e2" ? other : mine });
+      return r.fulfill({ status: 400, json: { message: "nope" } });
+    });
+    return [c, log];
+  }
+  // 권한 없는 계정 — 홈에 칩이 없다
+  const [cN, logN] = await ctxFor("none");
+  const pN = await page(cN);
+  await pN.goto(s2.url + "#/agenda");
+  for (let i = 0; i < 50 && !logN.length; i++) await pN.waitForTimeout(100);
+  await pN.waitForTimeout(300);
+  ok("권한 없는 계정 — 홈에 [직원 정산] 없음", !(await pN.locator("#agsettle").isVisible()) && logN.some((x) => x[0] === "login"),
+     JSON.stringify(logN));
+  await cN.close();
+
+  // 직원 — 내 정산서
+  const [cS, logS] = await ctxFor("staff");
+  const pS = await page(cS);
+  await pS.goto(s2.url + "#/agenda");
+  await pS.waitForSelector("#agsettle:not([hidden])", { timeout: 6000 }).catch(() => {});
+  ok("권한 준 계정 — 홈에 [직원 정산]", await pS.locator("#agsettle").isVisible());
+  ok("구글 토큰으로 정산 로그인", logS.some((x) => x[0] === "login" && x[1] === "test-token-ascii-only"));
+  await pS.locator("#agsettle").click();
+  await pS.waitForSelector(".stl table", { timeout: 6000 }).catch(() => {});
+  const txt = await pS.locator("#settlebox").innerText();
+  ok("내 정산서 — 줄 · 최종 · 메모", txt.includes("지종혁") && txt.includes("1,605,053") && txt.includes("미 정산 1대")
+     && txt.includes("박진호 차장"), txt.slice(0, 160));
+  ok("내 것만 묻는다(직원 id · 이번 달)", logS.some((x) => x[0] === "st_get_settlement" && x[1] === "ST" && x[2] === "e1"));
+  ok("프로모션 · 카판 줄은 한 번씩", (txt.match(/프로모션 \(50% 지급\)/g) || []).length === 1
+     && (txt.match(/카판결제 여부/g) || []).length === 1);
+  const al = await pS.evaluate(() => {
+    const tds = [...document.querySelectorAll(".stl tbody tr:first-child td")];
+    return tds.map((t) => getComputedStyle(t).textAlign);
+  });
+  ok("글자는 가운데 · 숫자는 오른쪽", al[4] === "center" && al[5] === "center" && al[7] === "right" && al[13] === "right", al.join(","));
+  ok("저장 · 확정 단추 없음(보기만)", !(await pS.locator(".stl button", { hasText: /저장|확정|제출/ }).count()));
+  await pS.locator(".stl button[data-k=prev]").click();
+  await pS.waitForTimeout(500);
+  const prevM = (() => { const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - 1);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`; })();
+  ok("◀ 이전 달", logS.some((x) => x[0] === "st_get_settlement" && x[3] === prevM));
+  await cS.close();
+
+  // 관리자 — 정산 현황 · 직원 정산서
+  const [cA, logA] = await ctxFor("admin");
+  const pA = await page(cA);
+  await pA.goto(s2.url + "#/settle");
+  await pA.waitForSelector(".stl tr[data-eid]", { timeout: 6000 }).catch(() => {});
+  ok("관리자 — 정산 현황(직원별)", await pA.locator(".stl tr[data-eid]").count() === 2);
+  const yellow = await pA.evaluate(() => [...document.querySelectorAll(".stl tr[data-eid]")].map((tr) =>
+    tr.lastElementChild.classList.contains("today")));
+  ok("오늘 고친 줄만 '최근 수정' 노랑", JSON.stringify(yellow) === "[true,false]", JSON.stringify(yellow));
+  await pA.locator(".stl tr[data-eid=e2]").click();
+  await pA.waitForTimeout(400);
+  const t2 = await pA.locator("#settlebox").innerText();
+  ok("직원 줄을 누르면 그 사람 정산서", t2.includes("김대엽 과장") && t2.includes("-66,000"), t2.slice(0, 120));
+  ok("부른 함수는 읽기만", logA.every((x) => ["login", "st_admin_month", "st_get_settlement"].includes(x[0])));
+  await cA.close();
+}
+
 await browser.close();
 await s2.close();
 console.log("\n" + (fails ? `${fails}건 실패` : "전부 통과"));

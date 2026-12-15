@@ -14,6 +14,7 @@ import { setBody, markTab, paintState, toast } from "./chrome.js";
 import { icon } from "./icons.js";
 import * as router from "../router.js";
 import * as auth from "../auth.js";
+import * as settleui from "./settle.js";
 import { DEF_BRANCH_CAL } from "../config.js";
 
 const DAY = ["일", "월", "화", "수", "목", "금", "토"];
@@ -90,6 +91,7 @@ export async function screen() {
         </div>
         <a class="chip" id="agment" href="#/ment" title="채널마다 상담후 · 부재중 멘트와 명함을 카카오톡으로">멘트·명함</a>
         <a class="chip" id="agotp" href="#/otp" title="휴대폰으로 온 인증번호 보기">인증번호</a>
+        <a class="chip" id="agsettle" href="#/settle" title="내 수수료 정산서 보기(지점장이 권한을 준 계정만)" hidden>직원 정산</a>
         <button class="primary" id="agadd">${raw(icon("plus", 18))}할일 추가</button>
       </div>
       <div id="agwarn"></div>
@@ -143,6 +145,7 @@ function wireAdd() {
     $("#agtitle").focus();
   };
   const close = () => { form.hidden = true; form.reset(); };
+  settleui.paintChip($("#agsettle"));                 // 직원 정산(v1.69.1) — 권한 준 계정만
   $("#agadd").onclick = () => (form.hidden ? open() : close());
   $("#agcancel").onclick = close;
   form.onsubmit = async (e) => {
