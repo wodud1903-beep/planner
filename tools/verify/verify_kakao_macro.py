@@ -454,26 +454,17 @@ ok("고객 색인 — 셋 다 등록 · 보낸 횟수 1 · 최종발송 시각",
     st.items[n].send_count == 1 and st.items[n].last_sent and st.items[n].first_seen for n in ("김민", "김민수", "이영희")))
 
 # ===========================================================================
-print("[3] 중복 발송 막기 — 최근 N일(기본 1) · 3번 연달아 건너뛰면 안전 중단")
+print("[3] 최근 N일 건너뛰기는 없다(v1.74.0 지점장) — 어제 보낸 사람에게도 다시 보낸다 · 같은 문구 기억만 남는다")
 env, win, sim, ui, eng = make(friends("김민", "김민수", "이영희"), count="3", store=first_store)
 eng.button1_click()
 run(env, eng)
-ok("셋 다 건너뜀(보내지 않음)", sim.sent == [])
-ok("로그: 건너뜀 3줄(호박색) + '연속 3회 실패 — 안전 중단'", kinds(ui) == ["skip", "skip", "skip", "stop"]
-   and all(re.fullmatch(f"⏭ {STAMP} → 건너뜀: 최근 1일 내 발송함: {n}", t)
-           for (k, t), n in zip(ui.logs, ("김민", "김민수", "이영희")))
-   and ui.logs[-1][1].endswith("→ 중단: 연속 3회 실패 — 안전 중단"), ui.logs)
-ok("세 번째는 다음 방으로 가지 않고 멈춘다(A1Auto 그대로)", seq(win) == ["ENTER", "ESC", "DOWN"] * 2 + ["ENTER"], seq(win))
-ok("풍선 '성공 0 · 건너뜀 3 · 처리 2건'", ui.balloons == [("A1Auto — 연속 3회 실패 — 안전 중단", "성공 0 · 건너뜀 3 · 처리 2건")],
-   ui.balloons)
-pre = km.Prefs(TMP / "dup0.json")
-pre.set_intervals(700, 700, 1200, dupdays=0)
-env, win, sim, ui, eng = make(friends("김민"), count="1", store=first_store, prefs=pre)
-eng.button1_click()
-run(env, eng)
-ok("중복 일수 0 = 검사 안 함 → 다시 보낸다 · 횟수 2", len(sim.sent) == 1 and first_store.items["김민"].send_count == 2)
+ok("방금 보낸 셋에게 다시 보낸다(건너뛰지 않음)", [s_[0] for s_ in sim.sent] == ["김민", "김민수", "이영희"], sim.sent)
+ok("로그에 '최근 N일 내 발송함' 이 없다", not any("최근" in t for _k, t in ui.logs), ui.logs)
+ok("보낸 횟수가 2로 는다", all(first_store.items[n].send_count == 2 for n in ("김민", "김민수", "이영희")))
+src = (_ROOT / "python" / "planner" / "kakao_macro.py").read_text(encoding="utf-8")
+ok("엔진에 최근 N일 검사가 없다", "sent_within_days(name, self.dupdays)" not in src)
 first_store.items["김민수"].last_sent = env.now() - timedelta(hours=25)
-ok("25시간 전에 보냈으면 1일 검사에 안 걸린다", not first_store.sent_within_days("김민수", 1)
+ok("(고객 색인의 '최근 N일' 계산은 남아 있다 — 목록 화면용)", not first_store.sent_within_days("김민수", 1)
    and first_store.sent_within_days("김민수", 2))
 
 # ===========================================================================
@@ -944,8 +935,8 @@ env, win, sim, ui, eng = make(friends("김민", "김민수"), count="2", store=f
 ui.already_got = lambda n: n == "김민"
 eng.button1_click()
 run(env, eng)
-ok("어제 보낸 사람이어도 같은 문구를 받았으면 '같은 문구 받음' 으로(중복 일수 검사보다 먼저)",
-   ui.logs[0][1].endswith("건너뜀: 같은 문구 받음: 김민") and ui.logs[1][1].endswith("최근 1일 내 발송함: 김민수"), ui.logs)
+ok("같은 문구를 받은 사람만 건너뛰고 · 어제 보낸 사람(다른 문구)에게는 보낸다(v1.74.0)",
+   ui.logs[0][1].endswith("건너뜀: 같은 문구 받음: 김민") and ui.logs[1][1].endswith("김민수 발송완료"), ui.logs)
 env, win, sim, ui, eng = make(friends("가나", "다라"), count="2")
 ui.already_got = lambda n: False
 

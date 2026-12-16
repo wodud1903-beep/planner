@@ -155,6 +155,11 @@ class _HistorySync(QObject):
         threading.Thread(target=self._run, args=(io, account), daemon=True).start()
 
     def _run(self, io, account):
+        if io is not None:
+            try:
+                self.book.deleted.sync(io, account)    # 지운 기록(v1.74.0) 먼저 — 합칠 때 다른 PC 가 지운 것도 빼게
+            except Exception:
+                pass
         try:
             plan, err = self.book.prepare(io, account), ""
         except Exception as e:          # 인터넷 · 계정 오류 · 깨진 파일 — 이 PC 기록으로 계속, 다음에 다시
@@ -666,6 +671,12 @@ class KakaoMacroView(QWidget):
         self.btn_loadlog.setObjectName("kmGhost")
         self.btn_loadlog.clicked.connect(self.load_log)                # BtnLoadLogClick
         lt.addWidget(self.btn_loadlog)
+        # [전체 삭제](v1.74.0 지점장: "현재 올라와 있는 로그 전체삭제 버튼") — 화면 글 · 원하면 발송 기록에서도
+        self.btn_clearlog = QPushButton("전체 삭제")
+        self.btn_clearlog.setObjectName("kmGhost")
+        self.btn_clearlog.setToolTip("화면의 발송 로그를 모두 지웁니다 — 발송 기록(계정)에서도 지울지 고릅니다")
+        self.btn_clearlog.clicked.connect(self.clear_log)
+        lt.addWidget(self.btn_clearlog)
         ll.addLayout(lt)
         self.log = QTextEdit()
         self.log.setObjectName("kmLog")
@@ -988,6 +999,47 @@ class KakaoMacroView(QWidget):
         self.lbl_image.setToolTip(path)
         self._paint_same()
 
+    def clear_log(self) -> None:
+        """[전체 삭제] — 화면의 발송 로그를 비운다. [기록까지 삭제] 면 그 줄들을 발송 기록에서도 지워(다른 PC 에도)
+        그 사람들이 같은 문구를 다시 받을 수 있게 한다. 보내는 중에는 하지 않는다."""
+        text = self.log.toPlainText()
+        if not text.strip():
+            return
+        if self.busy():
+            QMessageBox.information(self, TITLE, "보내는 중에는 지울 수 없습니다. 멈춘 뒤 다시 눌러 주세요.")
+            return
+        evs = [kh.make_event(*ev, self.history.me) for ev in (kh.parse_line(ln) for ln in text.splitlines()) if ev]
+        n_ok = sum(1 for e in evs if e[2] == "ok")
+        box = QMessageBox(self)
+        box.setWindowTitle(TITLE)
+        box.setIcon(QMessageBox.Question)
+        box.setText("화면의 발송 로그를 모두 지울까요?")
+        box.setInformativeText(
+            f"발송 기록에 남은 {len(evs)}줄(발송 {n_ok}건)도 함께 지우면 그 사람들은 같은 문구를 다시 받을 수 있습니다"
+            " — 다른 PC 에도 반영됩니다." if evs else "발송 기록에 남길 줄은 없습니다.")
+        b_all = box.addButton("기록까지 삭제", QMessageBox.DestructiveRole) if evs else None
+        b_view = box.addButton("화면만 지우기", QMessageBox.AcceptRole)
+        box.addButton("취소", QMessageBox.RejectRole)
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked not in (b_all, b_view) or clicked is None:
+            return
+        if clicked is b_all:
+            self.delete_records(evs)
+        self.log.clear()
+        self._stop_reason = ""
+
+    def delete_records(self, events) -> tuple:
+        """발송 기록에서 지운다(v1.74.0) — 같은 문구 기억에서도 그 사람을 빼고 계정과 맞춘다. → (줄, 문구에서 뺀 사람)."""
+        try:
+            n, m = self.history.delete(events, self.campaigns)
+        except Exception:
+            return 0, 0
+        self._paint_same()
+        self.sync_history()
+        self.history_synced.emit()
+        return n, m
+
     def load_log(self) -> None:
         """[로그 불러오기] — '===== 불러오기: 파일 =====' 아래에 이어 붙인다."""
         fn, _f = QFileDialog.getOpenFileName(self, "로그 불러오기", str(km.logs_dir()),
@@ -1285,7 +1337,6 @@ class EnvDialog(QDialog):
         self.ed1 = row("텍스트 입력 전 지연시간(ms) :", "└ 채팅창이 열리고 텍스트가 입력되기 전 지연시간")
         self.ed2 = row("다음 채팅창을 열기 전 지연시간(ms) : ", "└ 이번 채팅창이 닫히고 다음 채팅창이 열리기 전 지연시간")
         self.ed3 = row("이미지 전송 후 지연시간(ms) :", "└ 이미지 전송 후 다음 작업을 수행하기 전 지연시간")
-        self.ed4 = row("중복 발송 막기(일) :", "└ 이 일수 안에 보낸 사람은 건너뜀 (0 = 검사 안 함)")
         # 폰 알림(v1.41 K5)
         self.chk_notify = QCheckBox("끝나거나 저절로 멈추면 폰으로 알림")
         lay.addWidget(self.chk_notify)
@@ -1318,7 +1369,6 @@ class EnvDialog(QDialog):
         self.ed1.setText(str(p.interval1))
         self.ed2.setText(str(p.interval2))
         self.ed3.setText(str(p.interval3))
-        self.ed4.setText(str(p.dupdays))
         self.chk_notify.setChecked(p.option("notify"))
 
     def on_default(self) -> None:
@@ -1328,17 +1378,16 @@ class EnvDialog(QDialog):
         self.ed3.setText(str(d["imagesleep"]))
 
     def on_apply(self) -> None:
-        """[닫기(적용)] — 잘못 적은 칸은 950 · 800 · 1400(· 1) 로, 칸도 실제 값으로 고쳐 보이고 저장."""
+        """[닫기(적용)] — 잘못 적은 칸은 950 · 800 · 1400 으로, 칸도 실제 값으로 고쳐 보이고 저장."""
         d = km.DEFAULTS
         v1 = km.str_to_int_def(self.ed1.text(), d["textsleep"])
         v2 = km.str_to_int_def(self.ed2.text(), d["nextsleep"])
         v3 = km.str_to_int_def(self.ed3.text(), d["imagesleep"])
-        v4 = km.str_to_int_def(self.ed4.text(), d["dupdays"])
-        for ed, v in ((self.ed1, v1), (self.ed2, v2), (self.ed3, v3), (self.ed4, v4)):
+        for ed, v in ((self.ed1, v1), (self.ed2, v2), (self.ed3, v3)):
             ed.setText(str(v))
         if self.view.prefs.option("notify") != self.chk_notify.isChecked():
             self.view.prefs.set_option("notify", self.chk_notify.isChecked())
-        self.view.prefs.set_intervals(v1, v2, v3, dupdays=v4)
+        self.view.prefs.set_intervals(v1, v2, v3)
         self.view.sync()
         self.close()
 
@@ -1501,7 +1550,21 @@ class HistoryDialog(QDialog):
         self.m_log = _Rows(("시각", "결과", "이름", "내용", "PC"), self, align={1: Qt.AlignCenter},
                            color_of=self._log_color)
         self.t_log = self._table(self.m_log, 0)
+        self.t_log.setSelectionMode(QAbstractItemView.ExtendedSelection)   # Ctrl · Shift 로 여러 줄(v1.74.0)
         l1.addWidget(self.t_log, 1)
+        # 잘못 보낸 것 지우기(v1.74.0 지점장) — 고른 줄 · 지금 보이는 줄 전체. 같은 문구 기억에서도 빼 다시 보낼 수 있게
+        dl = QHBoxLayout()
+        self.lbl_del = QLabel("잘못 보낸 줄을 골라(Ctrl · Shift 로 여러 줄) 지우면 그 사람은 같은 문구를 다시 받을 수 있습니다"
+                              " — 다른 PC 에도 반영됩니다.")
+        self.lbl_del.setObjectName("kmSub")
+        self.lbl_del.setWordWrap(True)
+        dl.addWidget(self.lbl_del, 1)
+        self.btn_del_sel = QPushButton("고른 줄 삭제")
+        self.btn_del_all = QPushButton("보이는 줄 전체 삭제")
+        for b in (self.btn_del_sel, self.btn_del_all):
+            b.setFixedHeight(32)
+            dl.addWidget(b)
+        l1.addLayout(dl)
         self.tabs.addTab(w1, "발송 로그")
 
         # ---- 고객 목록 ----
@@ -1555,6 +1618,8 @@ class HistoryDialog(QDialog):
         self.btn_reload.clicked.connect(self.on_reload)
         self.btn_export.clicked.connect(self.export)
         self.btn_close.clicked.connect(self.close)
+        self.btn_del_sel.clicked.connect(self.delete_selected)
+        self.btn_del_all.clicked.connect(self.delete_shown)
         view.history_synced.connect(self._on_synced)
 
     def _table(self, model, sort_col: int) -> QTableView:
@@ -1625,7 +1690,7 @@ class HistoryDialog(QDialog):
             if q and q not in (e[3] + " " + e[4]).lower():
                 continue
             rows.append((e[1], kh.KIND_TEXT.get(e[2], e[2]), e[3], e[4], self.view.history.pc_name(self.doc, e[5]),
-                         e[2]))
+                         e[2], e))
         self.m_log.set_rows(rows)
         n_ok = sum(1 for r in rows if r[5] == "ok")
         self.lbl_log.setText(f"{len(rows)}줄 · 발송 {n_ok}건")
@@ -1671,6 +1736,38 @@ class HistoryDialog(QDialog):
     def on_reload(self) -> None:
         self.reload()
         self.view.sync_history()
+
+    # ---- 지우기(v1.74.0) ----
+    def selected_events(self) -> list:
+        sm = self.t_log.selectionModel()
+        rows = sorted({i.row() for i in (sm.selectedRows() if sm is not None else [])})
+        return [self.m_log.rows[r][6] for r in rows if 0 <= r < len(self.m_log.rows)]
+
+    def delete_selected(self) -> None:
+        self._delete(self.selected_events(), "고른")
+
+    def delete_shown(self) -> None:
+        self._delete([r[6] for r in self.m_log.rows], "보이는")
+
+    def _delete(self, events: list, what: str) -> None:
+        if not events:
+            QMessageBox.information(self, TITLE, "지울 줄을 먼저 고르세요." if what == "고른" else "보이는 줄이 없습니다.")
+            return
+        if self.view.busy():
+            QMessageBox.information(self, TITLE, "보내는 중에는 지울 수 없습니다. 멈춘 뒤 다시 눌러 주세요.")
+            return
+        n_ok = sum(1 for e in events if e[2] == "ok")
+        names = list(dict.fromkeys(e[3] for e in events if e[2] == "ok" and e[3]))
+        show = ", ".join(names[:8]) + (f" 외 {len(names) - 8}명" if len(names) > 8 else "")
+        if QMessageBox.question(
+                self, TITLE, f"{what} {len(events)}줄(발송 {n_ok}건)을 발송 기록에서 지울까요?\n\n"
+                + (f"{show}\n\n이 사람들은 같은 문구를 다시 받을 수 있게 됩니다.\n" if names else "")
+                + "다른 PC · 업무자료검색에도 반영됩니다. 되돌릴 수 없습니다.",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
+        n, _m = self.view.delete_records(events)
+        self.reload()
+        self.lbl_state.setText(f"{n}줄을 지웠습니다 — 내 구글 계정과 맞추는 중…" if n else "지우지 못했습니다.")
 
     def _show_person(self, index) -> None:
         if not index.isValid():
