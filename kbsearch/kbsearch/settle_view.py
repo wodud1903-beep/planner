@@ -271,10 +271,13 @@ class SettleEditor(QWidget):
     """한 직원 · 한 달의 정산서."""
     saved = Signal()
 
-    def __init__(self, session: st.Session, is_admin: bool):
+    def __init__(self, session: st.Session, is_admin: bool, customer_source=None, parse_date=None):
         super().__init__()
         self.s = session
         self.is_admin = is_admin
+        # [정산 불러오기](v1.73.0) — 고객관리 줄을 주는 함수(일정관리기만 · 업무자료검색은 None → 단추 없음)
+        self.customer_source = customer_source
+        self.parse_date = parse_date
         self.bundle: dict = {}
         self.employee_id = None
         self.month = st.this_month()
@@ -358,6 +361,16 @@ class SettleEditor(QWidget):
         self.btn_undo.setEnabled(False)
         for b in (self.btn_add, self.btn_add5, self.btn_del, self.btn_undo):
             rb.addWidget(b)
+        # [정산 불러오기](v1.73.0 지점장) — 고객관리에서 출고일이 이 달인 고객의 고객명 · 차종 · 금융사 · 차량가 · 수수료
+        self.btn_import = QPushButton("정산 불러오기")
+        self.btn_import.setToolTip("고객관리에서 출고일이 이 달인 고객을 넣습니다 — 고객명 · 차종 · 금융사 · 차량가 · 수수료만.\n"
+                                   "용품비 · 페이백 · 차비 등은 직접 적어 주세요. 이미 있는 고객(이름 · 차종)은 건너뜁니다.")
+        self.btn_import.setStyleSheet(f"QPushButton {{ background:{theme.fill('teal')}; color:{theme.fill_text()};"
+                                      f" border:none; border-radius:6px; padding:6px 14px; font-weight:bold; }}"
+                                      f" QPushButton:hover {{ background:{theme.fill_hover('teal')}; }}")
+        self.btn_import.clicked.connect(self.import_customers)
+        self.btn_import.hide()
+        rb.addWidget(self.btn_import)
         rb.addStretch(1)
         hint = _label("차량 건은 '상품'을 꼭 입력해 주세요(대수 집계 기준). 대리점수당 · 기본급 · 페이백 일괄은 상품을 "
                       "비워 두면 됩니다. 공제는 −(마이너스)로 입력.", sub=True)
@@ -650,6 +663,7 @@ class SettleEditor(QWidget):
         else:
             self.lbl_notice.hide()
         self.btn_submit.setVisible(not self.is_admin and not self.locked and self.status != "submitted")
+        self.btn_import.setVisible(self.can_import())
         self.btn_unconfirm.setVisible(self.is_admin and self.status == "confirmed")
 
     def _notice(self, text, tone):
@@ -749,6 +763,50 @@ class SettleEditor(QWidget):
         self._rebuild()
         self.tbl.setCurrentCell(min(r, len(self.items) - 1), 1)
         self._msg(f"{r + 1}번 행을 되살렸습니다.", good=True)
+
+    def can_import(self) -> bool:
+        """[정산 불러오기] — 일정관리기(고객관리가 있는 앱) · 내 정산서 · 고칠 수 있을 때만."""
+        me = (getattr(self.s, "me", None) or {}).get("id")
+        return (self.customer_source is not None and not self.locked and me is not None
+                and self.employee_id == me)
+
+    def import_customers(self):
+        """고객관리 → 이 달 출고 고객을 정산서 줄로(기본 정보만). 이미 있는 고객은 건너뛰고 빈 줄부터 채운다."""
+        if not self.can_import() or not self.loaded:
+            return
+        try:
+            rows = self.customer_source()
+        except Exception as e:                      # 고객 목록을 못 받았다 — 정산서는 그대로
+            rows, err = None, str(e)
+        else:
+            err = ""
+        label = st.month_label(self.month)
+        if not rows:
+            QMessageBox.information(self, "정산 불러오기", err or "고객관리 목록이 비어 있거나 아직 불러오지 않았습니다.\n"
+                                    "일정관리기 [고객관리] 에서 목록이 보이는지 확인한 뒤 다시 눌러 주세요.")
+            return
+        new = st.customers_for_month(rows, self.month, parse_date=self.parse_date)
+        if not new:
+            QMessageBox.information(self, "정산 불러오기", f"고객관리에 출고일이 {label}인 고객이 없습니다.\n"
+                                    "(취소된 고객 · 출고일이 비어 있는 고객은 넣지 않습니다)")
+            return
+        out, added, skipped = st.merge_customers(self.items, new)
+        if not added:
+            QMessageBox.information(self, "정산 불러오기", f"{label} 출고 고객 {len(new)}명이 모두 이미 정산서에 있습니다.")
+            return
+        names = ", ".join(it["customer"] for it in new if not any(st._same_deal(it, x) for x in self.items
+                                                                   if not st.is_blank(x)))
+        more = f"\n(이미 있는 {skipped}명은 그대로 둡니다)" if skipped else ""
+        if QMessageBox.question(
+                self, "정산 불러오기",
+                f"{label} 출고 고객 {added}명을 정산서에 넣을까요?{more}\n\n{names}\n\n"
+                "고객명 · 차종 · 금융사 · 차량가 · 수수료만 넣습니다. 용품비 · 페이백 · 차비 등은 직접 적어 주세요."
+        ) != QMessageBox.Yes:
+            return
+        self.items = out
+        self._set_dirty(True)
+        self._rebuild()
+        self._msg(f"고객관리에서 {added}명을 넣었습니다" + (f" · {skipped}명은 이미 있어 건너뜀" if skipped else ""), good=True)
 
     def _set_dirty(self, on: bool):
         self.dirty = on
@@ -1203,7 +1261,7 @@ class StaffPage(QWidget):
 class SettleWindow(QWidget):
     """[직원 정산] 창 — 직원은 내 정산서, 관리자는 현황 · 정산서 · 직원 관리."""
 
-    def __init__(self, session: st.Session, parent=None):
+    def __init__(self, session: st.Session, parent=None, customer_source=None, parse_date=None):
         super().__init__(parent, Qt.Window)
         self.s = session
         me = session.me or {}
@@ -1223,7 +1281,7 @@ class SettleWindow(QWidget):
         self.nav.changed.connect(self._month)
         top.addWidget(self.nav)
         v.addLayout(top)
-        self.editor = SettleEditor(session, self.is_admin)
+        self.editor = SettleEditor(session, self.is_admin, customer_source=customer_source, parse_date=parse_date)
         if self.is_admin:
             self.tabs = QTabWidget()
             self.summary = SummaryPage(session)
@@ -1490,11 +1548,13 @@ class SettleMenu(QObject):
     서버에 못 닿음 → 지금 모습 그대로(다음 30분에 다시). 로그아웃 · 다른 계정이면 account("")/새 이메일."""
     _checked = Signal(str, object)              # (이메일, True/False/None)
 
-    def __init__(self, auth, button, parent=None):
+    def __init__(self, auth, button, parent=None, customer_source=None, parse_date=None):
         super().__init__(parent)
         self.auth = auth
         self.btn = button
         self.parent_window = parent
+        self.customer_source = customer_source      # [정산 불러오기](v1.73.0) — 일정관리기만 넘긴다
+        self.parse_date = parse_date
         self.email = ""
         self.session: st.Session | None = None
         self.win: SettleWindow | None = None
@@ -1565,7 +1625,8 @@ class SettleMenu(QObject):
             self.check()
             return
         if self.win is None:
-            self.win = SettleWindow(self.session, self.parent_window)
+            self.win = SettleWindow(self.session, self.parent_window, customer_source=self.customer_source,
+                                    parse_date=self.parse_date)
         self.win.show()
         self.win.raise_()
         self.win.activateWindow()
