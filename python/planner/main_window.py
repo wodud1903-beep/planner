@@ -1341,7 +1341,9 @@ class MainWindow(QMainWindow):
         self.btn_settings.clicked.connect(self.on_settings_click)
         self.sidebar.btn_members.clicked.connect(self.open_members)
         # 직원 정산(v1.69.0) — 지점장이 권한을 준 계정만 [직원 정산] 이 보인다(계정이 확인되면 서버에 묻는다)
-        self.settle_menu = SettleMenu(self.gauth, self.sidebar.btn_settle, self)
+        # [정산 불러오기](v1.73.0) — 내 정산서에 고객관리의 그 달 출고 고객(고객명 · 차종 · 금융사 · 차량가 · 수수료)을
+        self.settle_menu = SettleMenu(self.gauth, self.sidebar.btn_settle, self,
+                                      customer_source=self._settle_customers, parse_date=sheets.parse_date)
         self.btn_calendar = self.sidebar.btn_calendar
         # ⚠️ 람다로 감싼다 — 단추는 눌림 여부(False)를 넘겨, open_calendar 가 그걸 '갈 날짜' 로
         #    받아 오류가 났다(v1.22.1 기록: 'bool' object has no attribute 'year').
@@ -1603,6 +1605,10 @@ class MainWindow(QMainWindow):
             return ""
         return ("카톡 매크로는 구글 로그인을 해야 쓸 수 있습니다.\n"
                 "대시보드 위의 구글 로그인 단추나 [설정] 에서 로그인한 뒤 다시 눌러 주세요.")
+
+    def _settle_customers(self) -> list:
+        """[정산 불러오기] 가 쓰는 고객관리 줄(지금 화면에 읽어 둔 것) — 필드키 → 값. 아직 못 읽었으면 []."""
+        return [dict(cr.values) for cr in (self.sheet_rows or [])]
 
     def open_members(self):
         """[회원 목록] — 지점장만(서버도 다시 확인한다). 사용 제한 · 관리자 지정도 여기서(v1.40)."""

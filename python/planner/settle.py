@@ -256,6 +256,99 @@ def csv_lines(month: str, sm: dict) -> list:
     return lines
 
 
+# ------------------------------------------------------------------ 정산 불러오기(v1.73.0)
+# 지점장: "일정관리기를 쓰는 사람은 고객관리에 있는 고객들을 자동으로 넘겨줄 수 있어? 출고일 기준으로 해당 월에 맞게
+# 고객명, 차종, 금융사, 차량가, 수수료 정도만 — 나머지 용품비 등 상세정보는 별도 입력. 개인정산서에 '정산 불러오기'."
+# 고객관리 시트의 칸(sheets.FIELDS 의 열쇠): customer 고객명 · model 차종 · finance 금융사 · price 차량가격 ·
+# fee 금융수수료(대리점 수당은 정산서에 따로 적는 줄이라 넣지 않는다) · deliver_date 출고일 · status 진행현황 · kind 출고유형.
+CANCEL_WORD = "취소"
+
+
+def _money(v) -> float:
+    """'₩57,035,000' · '1,200,000원' · '(1,000)' → 숫자. 못 읽으면 0."""
+    t = str(v or "").strip()
+    if not t:
+        return 0.0
+    neg = t.startswith("(") and t.endswith(")") or "-" in t
+    m = re.sub(r"[^0-9.]", "", t)
+    try:
+        f = float(m) if m else 0.0
+    except ValueError:
+        return 0.0
+    return -f if neg else f
+
+
+def _parse_date(d):
+    """출고일 글 → date('2026. 12. 3' · '2026-12-03' · '2026년 12월 3일' · '26.12.3'). 못 읽으면 None.
+    일정관리기는 sheets.parse_date(더 넓게 읽는다)를 넘긴다."""
+    from datetime import date as _date
+    if isinstance(d, _date):
+        return d
+    m = re.match(r"^\s*(\d{2,4})\s*[.\-/년]\s*(\d{1,2})\s*[.\-/월]\s*(\d{1,2})", str(d or ""))
+    if not m:
+        return None
+    y = int(m.group(1))
+    try:
+        return _date(y + 2000 if y < 100 else y, int(m.group(2)), int(m.group(3)))
+    except ValueError:
+        return None
+
+
+def _product_of(c: dict) -> str:
+    """출고유형에 렌트 · 리스 · 할부 · 일시불 · 중고할부가 적혀 있으면 그것(차량 대수에 든다). 아니면 빈칸."""
+    t = str(c.get("kind") or "")
+    for p in ("중고할부", "렌트", "리스", "할부", "일시불"):
+        if p in t:
+            return p
+    return ""
+
+
+def customers_for_month(customers, month: str, parse_date=None) -> list:
+    """고객관리 줄들 중 출고일이 그 달인 것(취소 · 고객명 없는 줄은 빼고) → 정산서 줄(기본 정보만), 출고일 차례.
+    parse_date: 출고일 글 → date(일정관리기는 sheets.parse_date 를 넘긴다)."""
+    pd = parse_date or _parse_date
+    picked = []
+    for c in customers or []:
+        name = str(c.get("customer") or "").strip()
+        if not name or str(c.get("status") or "").strip() == CANCEL_WORD:
+            continue
+        d = pd(c.get("deliver_date"))
+        if d is None or f"{d.year:04d}-{d.month:02d}" != month:
+            continue
+        it = blank_item()
+        it.update(customer=name, car_model=str(c.get("model") or "").strip(),
+                  finance=str(c.get("finance") or "").strip(), product=_product_of(c),
+                  car_price=_money(c.get("price")), fee=_money(c.get("fee")))
+        picked.append((d, it))
+    picked.sort(key=lambda x: x[0])
+    return [it for _d, it in picked]
+
+
+def _same_deal(a: dict, b: dict) -> bool:
+    k = lambda it: (re.sub(r"\s+", "", str(it.get("customer") or "")), re.sub(r"\s+", "", str(it.get("car_model") or "")))  # noqa: E731
+    return k(a) == k(b)
+
+
+def merge_customers(items, new) -> tuple:
+    """정산서 줄에 불러온 줄을 넣는다 — 이미 있는 고객(이름 · 차종이 같은 줄)은 건너뛰고(고쳐 둔 것을 지키려고),
+    빈 줄부터 채운 뒤 뒤에 붙인다. → (새 줄 목록, 넣은 수, 건너뛴 수)."""
+    out = [dict(it) for it in items or []]
+    added = skipped = 0
+    for it in new or []:
+        if any(_same_deal(it, x) for x in out if not is_blank(x)):
+            skipped += 1
+            continue
+        slot = next((i for i, x in enumerate(out) if is_blank(x)), None)
+        if slot is None:
+            out.append(dict(it))
+        else:
+            out[slot] = dict(it)
+        added += 1
+    while len(out) < MIN_ROWS:
+        out.append(blank_item())
+    return out, added, skipped
+
+
 def payload(items, promo_level, promo_amount, card_payment, memo, status=None, rate=None, desk_fee=None) -> dict:
     """저장할 내용 — 빈 줄은 서버도 버리지만 여기서도 뺀다."""
     d = {"promo_level": promo_level or "미달성", "promo_amount": num(promo_amount),
