@@ -229,6 +229,178 @@ class Plan:
 
 
 # ---------------------------------------------------------------------------
+# 지운 발송 기록(v1.74.0 지점장: "카톡 매크로에서 실수로 잘못 보낸 경우 로그를 삭제하고 싶어 · 로그 전체 삭제 버튼")
+#   발송 기록 · 같은 문구 기억은 PC 사이에서 합집합으로 합쳐져(예전 판도) 그냥 지우면 다른 PC 에서 되살아난다.
+#   그래서 '지운 것' 을 따로 적어 모든 새 판이 보일 때 · 합칠 때 · 같은 문구를 물을 때 뺀다. 예전 판이 모르는 칸을
+#   지우지 않게 따로 둔다 — 이 PC customers.deleted.json · 계정 kakao_deleted.json(두 프로그램 · 모든 PC).
+#     {"v": 1, "e": {로그 줄 id: 지운 시각},
+#              "c": {문구 표: {이름: [지운 시각, 다시 보낸 시각]}}}     ← 지운 시각 > 다시 보낸 시각이면 '안 받음'
+#   합치기는 합집합 · 시각은 늦은 쪽(몇 번을 맞춰도 같다). 지운 뒤 다시 보내면 다시 보낸 시각이 적혀 '받음' 이 된다.
+# ---------------------------------------------------------------------------
+DEL_REMOTE = "kakao_deleted.json"
+DEL_MAX = EVENTS_MAX
+CAMP_MATCH_SEC = 600               # 지운 로그 줄(✅) 시각 ± 10분 안에 받은 것으로 적힌 문구에서 그 사람을 뺀다
+
+
+def del_clean(o) -> dict:
+    o = o if isinstance(o, dict) else {}
+    e_ = o.get("e")
+    ev = {}
+    for k, at in (e_.items() if isinstance(e_, dict) else ()):
+        k, at = str(k), _ds(at)
+        if re.fullmatch(r"[0-9a-f]{16}", k) and at:
+            ev[k] = at
+    if len(ev) > DEL_MAX:
+        ev = dict(sorted(ev.items(), key=lambda kv: (kv[1], kv[0]), reverse=True)[:DEL_MAX])
+    c_ = o.get("c")
+    cs = {}
+    for k, names in (c_.items() if isinstance(c_, dict) else ()):
+        if not re.fullmatch(r"[0-9a-f]{16}", str(k)) or not isinstance(names, dict):
+            continue
+        out = {}
+        for nm, r in names.items():
+            nm = km.CustomerStore.normalize_key(nm)
+            r = list(r) if isinstance(r, list) else []
+            d, back = _ds(r[0] if r else ""), _ds(r[1] if len(r) > 1 else "")
+            if nm and d:
+                out[nm] = [d, back]
+        if out:
+            cs[str(k)] = out
+    return {"v": 1, "e": ev, "c": cs}
+
+
+def del_merge(a: dict, b: dict) -> dict:
+    ev = dict(b["e"])
+    for k, at in a["e"].items():
+        ev[k] = max(at, ev.get(k, ""))
+    cs = {k: {nm: list(r) for nm, r in v.items()} for k, v in b["c"].items()}
+    for k, names in a["c"].items():
+        tgt = cs.setdefault(k, {})
+        for nm, r in names.items():
+            o = tgt.get(nm, ["", ""])
+            tgt[nm] = [max(r[0], o[0]), max(r[1], o[1])]
+    return del_clean({"e": ev, "c": cs})
+
+
+def _secs(at: str):
+    try:
+        return datetime.strptime(at, "%Y-%m-%d %H:%M:%S").timestamp()
+    except (TypeError, ValueError):
+        return None
+
+
+class DeletedBook:
+    """지운 발송 기록 — 로그 줄 · 같은 문구 기억에서 뺄 것."""
+
+    def __init__(self, tsv=None):
+        tsv = Path(tsv) if tsv else km.data_file()
+        self.path = tsv.with_name(tsv.stem + ".deleted.json")
+        self.lock = threading.Lock()
+        self._cache = (None, del_clean({}))
+
+    def read(self) -> dict:
+        try:
+            st = self.path.stat()
+            sig = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            return del_clean({})
+        if self._cache[0] != sig:
+            try:
+                doc = del_clean(json.loads(self.path.read_text(encoding="utf-8")))
+            except (OSError, ValueError):
+                doc = del_clean({})
+            self._cache = (sig, doc)
+        return copy.deepcopy(self._cache[1])
+
+    def _write(self, doc: dict) -> None:
+        text = json.dumps(doc, ensure_ascii=False, separators=(",", ":"))
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_name(f"{self.path.name}.{os.getpid()}.tmp")
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, self.path)
+
+    def event_ids(self) -> set:
+        return set(self.read()["e"])
+
+    def camp_gone(self, key: str, name: str) -> bool:
+        """이 사람을 이 문구에서 지웠고(그 뒤 다시 보내지 않았다) → True."""
+        r = self.read()["c"].get(key, {}).get(km.CustomerStore.normalize_key(name))
+        return bool(r) and r[0] > r[1]
+
+    def add(self, event_ids=(), camps=None, at: str = "") -> bool:
+        """지운다 — 로그 줄 id 들 · {문구 표: [이름, …]}. 파일을 다시 읽어 더한다(옆 프로그램이 쓴 것을 덮지 않게)."""
+        now = _ds(at) or km.stamp(datetime.now())
+        add = {"e": {str(i): now for i in event_ids}, "c": {k: {nm: [now, ""] for nm in names}
+                                                            for k, names in (camps or {}).items()}}
+        with self.lock:
+            doc = del_merge(del_clean(add), self.read())
+            try:
+                self._write(doc)
+            except OSError:
+                return False
+        return True
+
+    def resent(self, key: str, name: str, at: str = "") -> None:
+        """지운 사람에게 이 문구를 다시 보냈다 — 다시 '받음' 으로(다른 PC 가 예전 기록을 합쳐 와도)."""
+        nm = km.CustomerStore.normalize_key(name)
+        now = _ds(at) or km.stamp(datetime.now())
+        with self.lock:
+            doc = self.read()
+            r = doc["c"].get(key, {}).get(nm)
+            if not r or r[0] <= r[1]:
+                return
+            r[1] = max(now, r[0])                      # 같은 초에 지우고 보냈어도 '받음' 이 되게
+            try:
+                self._write(doc)
+            except OSError:
+                pass
+
+    def sync(self, io, account: str = "") -> bool:
+        """계정과 맞춘다(합집합). 계정 파일이 깨졌으면 쓰지 않는다. 이 PC 사본이 바뀌었으면 True."""
+        fid = io.find(DEL_REMOTE)
+        R = del_clean({})
+        if fid:
+            txt = io.read(fid)
+            try:
+                o = json.loads(txt) if (txt or "").strip() else {}
+            except ValueError:
+                return False
+            if not isinstance(o, dict):
+                return False
+            R = del_clean(o)
+        with self.lock:
+            L = self.read()
+            out = del_merge(L, R)
+            changed = out != L
+            if changed:
+                self._write(out)
+        if (out["e"] or out["c"]) and out != R:
+            io.write(DEL_REMOTE, json.dumps(out, ensure_ascii=False, separators=(",", ":")))
+        return changed
+
+
+def drop_deleted(doc: dict, ids) -> dict:
+    """지운 로그 줄을 뺀 문서(그 자리에서 고친다)."""
+    if ids:
+        doc["events"] = [e for e in doc["events"] if e[0] not in ids]
+    return doc
+
+
+def camp_keys_for(camp_doc: dict, deleted: dict, name: str, at: str) -> list:
+    """지운 ✅ 줄(이름 · 시각) → 그 사람을 뺄 문구 표들 — 받은 시각(또는 지운 뒤 다시 보낸 시각)이 ±10분 안."""
+    nm = km.CustomerStore.normalize_key(name)
+    t = _secs(at)
+    if not nm or t is None:
+        return []
+    out = []
+    for k, r in camp_doc["c"].items():
+        times = [r["n"].get(nm, "")] + [deleted["c"].get(k, {}).get(nm, ["", ""])[1]]
+        if any(x and _secs(x) is not None and abs(_secs(x) - t) <= CAMP_MATCH_SEC for x in times):
+            out.append(k)
+    return out
+
+
+# ---------------------------------------------------------------------------
 # 이 PC 의 발송 기록
 # ---------------------------------------------------------------------------
 class HistoryBook:
@@ -239,6 +411,7 @@ class HistoryBook:
         self.new_path = self.tsv.with_name(self.tsv.stem + ".new.jsonl")
         self.me, self.pc = device(device_file)
         self.lock = threading.Lock()
+        self.deleted = DeletedBook(self.tsv)           # 지운 로그 줄(v1.74.0) — 보일 때 · 합칠 때 뺀다
 
     def logs_dir(self) -> Path:
         return self._logs if self._logs is not None else km.logs_dir()
@@ -365,7 +538,8 @@ class HistoryBook:
             base["events"] = own
         pend, plan.nbytes = self._pending()
         log_evs, plan.files = self._scan_logs(files)
-        L = build_local(self._store().items, base, self.me, self.pc, pend + log_evs)
+        gone = self.deleted.event_ids()
+        L = drop_deleted(build_local(self._store().items, base, self.me, self.pc, pend + log_evs), gone)
         plan.account = account or m["account"]
         plan.doc, plan.ver = L, ver
         dirty = L != base or plan.files != files or plan.account != m["account"]
@@ -393,7 +567,7 @@ class HistoryBook:
                 raise HistoryError("계정의 발송 기록 파일이 깨져 있어 맞추지 않았습니다.")
             remote = clean(o)
         R = remote if remote is not None else empty()
-        out = merge(L, R, base)
+        out = drop_deleted(merge(L, R, base), gone)
         # 매크로를 한 번도 안 쓴 계정엔 파일을 만들지 않는다(PC 이름만으로는 올리지 않음)
         if out != R and (out["customers"] or out["events"]):
             text = json.dumps(out, ensure_ascii=False, separators=(",", ":"))
@@ -435,7 +609,24 @@ class HistoryBook:
         """지금 보이는 것 — 지난번 맞춘 것 + 이 PC 의 customers.tsv · 아직 안 맞춘 줄(인터넷 · 파일 쓰기 없음)."""
         m = self.load_mirror()
         pend, _n = self._pending()
-        return build_local(self._store().items, m["doc"], self.me, self.pc, pend)
+        return drop_deleted(build_local(self._store().items, m["doc"], self.me, self.pc, pend), self.deleted.event_ids())
+
+    def delete(self, events, campaigns=None) -> tuple:
+        """발송 기록에서 지운다(v1.74.0) — 로그 줄들 [[id, 시각, 결과, 이름, …]]. 발송(✅) 줄이면 그때 받은 것으로 적힌
+        같은 문구에서도 그 사람을 빼 다시 보낼 수 있게. 다음 맞추기에 계정 · 다른 PC 에도. → (지운 줄 수, 뺀 문구 수)."""
+        evs = [e for e in events or [] if isinstance(e, (list, tuple)) and len(e) >= 4 and e[0]]
+        camps: dict = {}
+        if campaigns is not None:
+            cdoc, ddoc = campaigns.read_doc(), self.deleted.read()
+            for e in evs:
+                if e[2] != "ok":
+                    continue
+                for k in camp_keys_for(cdoc, ddoc, e[3], e[1]):
+                    camps.setdefault(k, set()).add(km.CustomerStore.normalize_key(e[3]))
+        if not evs:
+            return 0, 0
+        self.deleted.add([e[0] for e in evs], {k: sorted(v) for k, v in camps.items()})
+        return len(evs), sum(len(v) for v in camps.values())
 
     def pc_name(self, doc: dict, dev: str) -> str:
         if dev == self.me:
@@ -541,6 +732,7 @@ class CampaignBook:
         self.path = tsv.with_name(tsv.stem + ".campaigns.json")
         self.lock = threading.Lock()
         self._cache = (None, camp_clean({}))       # (파일 표, 문서) — 바뀌었을 때만 다시 읽는다
+        self.deleted = DeletedBook(tsv)            # 지운 사람(v1.74.0) — '받음' 에서 뺀다
 
     def _read(self) -> dict:
         try:
@@ -563,17 +755,23 @@ class CampaignBook:
         tmp.write_text(text, encoding="utf-8")
         os.replace(tmp, self.path)
 
+    def read_doc(self) -> dict:
+        return self._read()
+
     def count(self, key: str) -> int:
         if not key:
             return 0
         r = self._read()["c"].get(key)
-        return len(r["n"]) if r else 0
+        if not r:
+            return 0
+        return sum(1 for nm in r["n"] if not self.deleted.camp_gone(key, nm))
 
     def has(self, key: str, name: str) -> bool:
         if not key:
             return False
         r = self._read()["c"].get(key)
-        return bool(r) and km.CustomerStore.normalize_key(name) in r["n"]
+        nm = km.CustomerStore.normalize_key(name)
+        return bool(r) and nm in r["n"] and not self.deleted.camp_gone(key, nm)
 
     def add(self, key: str, title: str, name: str, at: str = "") -> bool:
         """받은 사람으로 적는다(이미 있으면 그대로). 파일을 다시 읽어 더한다 — 옆 프로그램이 그사이 쓴 것을 덮지 않게."""
@@ -584,6 +782,9 @@ class CampaignBook:
             doc = self._read()
             r = doc["c"].setdefault(key, {"t": km._sanitize(title)[:40], "n": {}})
             if nm in r["n"]:
+                if self.deleted.camp_gone(key, nm):
+                    self.deleted.resent(key, nm, at)   # 지웠던 사람에게 다시 보냈다 — 다시 '받음'
+                    return True
                 return False
             r["n"][nm] = _ds(at) or km.stamp(datetime.now())
             r["t"] = r["t"] or km._sanitize(title)[:40]
