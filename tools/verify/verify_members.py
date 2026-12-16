@@ -124,9 +124,28 @@ members.online = lambda auth, post=None: {"lee@example.com": {"kb"}}     # v1.68
 d = MembersDialog(Auth())
 d.show()
 ok("다 받으면 표로", (pump(0.5) or True) and d.tbl.rowCount() == 2 and d.tbl.item(0, 0).text() == "kim@example.com"
-   and d.tbl.item(0, 3).text() == "11/27 10:00" and d.tbl.item(1, 3).text() == "" and "자료 1.10.0" in d.tbl.item(0, 5).text())
+   and d.tbl.item(0, 3).text() == "11/27 10:00" and d.tbl.item(1, 3).text() == "" and "자료 1.10.0" in d.tbl.item(0, 6).text())
 ok("모두 · 접속 중 · 앱마다 몇 명", d.lbl.text().startswith("모두 2명 — 접속 중 1명(초록 O) · 일정관리기 1명 · 업무자료검색 2명"),
    d.lbl.text())
+print("[3-1] 웹에서만 쓰는 사람도(v1.72.0) — '웹 마지막' 칸")
+import planner.members_dialog as _mdw  # noqa: E402
+ok("칸 — 업무자료검색 마지막 다음에 '웹 마지막'", _mdw.COLS[4:6] == ["업무자료검색 마지막", "웹 마지막"])
+wrows = rows + [{"email": "web@example.com", "apps": {
+    "web": {"first": "2026-12-01T00:00:00.000Z", "last": "2026-12-14T01:00:00.000Z", "n": 3},
+    "kbweb": {"first": "2026-12-02T00:00:00.000Z", "last": "2026-12-15T02:00:00.000Z", "n": 1}}}]
+members.fetch = lambda auth, get=None: wrows
+dw = MembersDialog(Auth())
+pump(0.5)
+ri = next((i for i in range(dw.tbl.rowCount()) if dw.tbl.item(i, 0).text() == "web@example.com"), -1)
+ok("웹만 쓰는 사람 줄 — 웹 마지막(두 웹 중 나중) · 처음 로그인 · 프로그램 칸은 빈칸", ri >= 0
+   and dw.tbl.item(ri, 5).text() == "12/15 11:00" and dw.tbl.item(ri, 7).text() == "12/1 09:00"
+   and dw.tbl.item(ri, 3).text() == "" and dw.tbl.item(ri, 4).text() == "")
+ok("마우스를 올리면 어느 웹인지", ri >= 0 and "일정관리기 웹 12/14 10:00" in dw.tbl.item(ri, 5).toolTip()
+   and "업무자료검색 웹 12/15 11:00" in dw.tbl.item(ri, 5).toolTip())
+ok("머리글 — 웹 몇 명", "웹 1명" in dw.lbl.text(), dw.lbl.text())
+dw.close()
+members.fetch = lambda auth, get=None: rows
+
 print("[3-2] 접속 중인 사람만 옆에 초록 O(v1.68.0)")
 from planner import members_dialog as _md  # noqa: E402
 ok("'접속' 칸이 이메일 바로 옆", _md.COLS[1] == "접속")

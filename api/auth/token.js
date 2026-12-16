@@ -30,6 +30,7 @@ module.exports = async (req, res) => {
     s.send(res, 502, { error: g.j.error || "google" });
     return;
   }
+  await members.touch(sess.email, "web");   // 회원 목록에 웹 로그인도(v1.72.0) — 토큰을 줄 때마다 · 실패해도 조용히
   // 쓰는 동안은 쿠키 수명을 다시 늘린다 — 매일 쓰면 끊기지 않는다
   s.setCookies(res, [s.sessionCookie({ ...sess, at: Date.now() })]);
   s.send(res, 200, {

@@ -25,7 +25,8 @@ from PySide6.QtWidgets import (
 
 from . import config, members, theme
 
-COLS = ["이메일", "접속", "상태", "일정관리기 마지막", "업무자료검색 마지막", "판", "처음 로그인", "직원 정산"]
+COLS = ["이메일", "접속", "상태", "일정관리기 마지막", "업무자료검색 마지막", "웹 마지막", "판", "처음 로그인", "직원 정산"]
+WEB_APPS = {"web": "일정관리기 웹", "kbweb": "업무자료검색 웹"}   # v1.72.0 — 프로그램 없이 웹에서만 쓰는 사람도
 ONLINE_MARK = "O"                     # 지금 켜 있는 사람(v1.68.0 지점장 — "현재 로그인한 사람들만 옆에 초록색 O")
 APP_SHORT = {"planner": "일정관리기", "kb": "업무자료검색"}
 SHEET_URL = "https://docs.google.com/spreadsheets/d/{}/edit"
@@ -148,9 +149,12 @@ class MembersDialog(QDialog):
         for r, m in enumerate(rows):
             apps = m.get("apps") or {}
             p, k = apps.get("planner") or {}, apps.get("kb") or {}
+            webs = [(a, apps.get(a) or {}) for a in WEB_APPS if (apps.get(a) or {}).get("last")]
+            web_last = max((x.get("last", "") for _a, x in webs), default="")
+            web_tip = " · ".join(f"{WEB_APPS[a]} {members.short(x.get('last', ''))}" for a, x in webs)
             vers = " · ".join(x for x in (f"일정 {p.get('ver')}" if p.get("ver") else "",
                                           f"자료 {k.get('ver')}" if k.get("ver") else "") if x)
-            firsts = sorted(x.get("first", "") for x in (p, k) if x.get("first"))
+            firsts = sorted(x.get("first", "") for x in (p, k, *(x for _a, x in webs)) if x.get("first"))
             on = self.online.get(str(m.get("email", "")).lower()) or set()
             se = self.settle_map.get(str(m.get("email", "")).lower())
             st_txt = ""
@@ -160,7 +164,8 @@ class MembersDialog(QDialog):
                           + (" · 관리자" if se.get("role") == "admin" else "")
                           + ("" if se.get("active") else " (사용 안 함)"))
             cells = [m.get("email", ""), ONLINE_MARK if on else "", state_text(m), members.short(p.get("last", "")),
-                     members.short(k.get("last", "")), vers, members.short(firsts[0]) if firsts else "", st_txt]
+                     members.short(k.get("last", "")), members.short(web_last), vers,
+                     members.short(firsts[0]) if firsts else "", st_txt]
             tint = theme.row_tint("red") if m.get("blocked") else (
                 theme.row_tint("blue") if m.get("admin") and not m.get("owner") else "")
             for c, t in enumerate(cells):
@@ -176,16 +181,19 @@ class MembersDialog(QDialog):
                     f.setBold(True)
                     it.setFont(f)
                     it.setToolTip("지금 켜 있음 — " + " · ".join(APP_SHORT.get(a, a) for a in sorted(on) if a))
+                if c == 5 and web_tip:
+                    it.setToolTip(web_tip)
                 self.tbl.setItem(r, c, it)
         self.tbl.resizeColumnsToContents()
         self.tbl.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
         np = sum(1 for m in rows if (m.get("apps") or {}).get("planner"))
         nk = sum(1 for m in rows if (m.get("apps") or {}).get("kb"))
+        nw = sum(1 for m in rows if any((m.get("apps") or {}).get(a) for a in WEB_APPS))
         nb = sum(1 for m in rows if m.get("blocked"))
         na = sum(1 for m in rows if m.get("admin") and not m.get("owner"))
         no = sum(1 for m in rows if self.online.get(str(m.get("email", "")).lower()))
         on_txt = f"접속 중 {no}명(초록 O)" if not self.online_err else "접속 정보를 받지 못했습니다"
-        self.lbl.setText(f"모두 {len(rows)}명 — {on_txt} · 일정관리기 {np}명 · 업무자료검색 {nk}명 · 관리자 {na}명 · "
+        self.lbl.setText(f"모두 {len(rows)}명 — {on_txt} · 일정관리기 {np}명 · 업무자료검색 {nk}명 · 웹 {nw}명 · 관리자 {na}명 · "
                          f"사용 제한 {nb}명 (최근 로그인 순)")
         if keep:
             for r, m in enumerate(rows):

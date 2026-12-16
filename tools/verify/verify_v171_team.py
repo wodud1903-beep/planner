@@ -178,7 +178,7 @@ g.cb_team.setCurrentIndex(g.cb_team.findData(3))
 g.grant()
 ok("새 직원 — 팀 · 이메일과 함께", pump(lambda: fs.saved) and fs.saved[-1]["team"] == 3
    and fs.saved[-1]["email"] == "new@example.com" and fs.saved[-1]["role"] == "staff")
-ok("끝난 글에 팀", g.result_text.startswith("3팀 신입"), g.result_text)
+ok("끝난 글에 팀", pump(lambda: g.result_text.startswith("3팀 신입")), g.result_text)
 from planner import members, members_dialog as md  # noqa: E402
 members.fetch = lambda auth, get=None: [{"email": "boss@example.com", "apps": {}}]
 members.online = lambda auth, post=None: {}

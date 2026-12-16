@@ -34,6 +34,7 @@ module.exports = async (req, res) => {
            g.j.error === "invalid_grant" ? { error: "signin", reason: "revoked" } : { error: g.j.error || "google" });
     return;
   }
+  await members.touch(sess.email, "kbweb");   // 회원 목록에 웹 로그인도(v1.72.0) — 토큰을 줄 때마다 · 실패해도 조용히
   s.send(res, 200, {
     access_token: g.j.access_token,
     expires_in: g.j.expires_in || 3600,
