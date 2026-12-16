@@ -355,10 +355,12 @@ ok("지운 '인사' 는 계정에도 지운 표시", "인사" in json.loads(DRIV
 ok("위에 저장 위치 '내 구글 계정'", "구글 계정에 저장" in v.lbl_where.text(), v.lbl_where.text())
 d.btn_close.click()
 
-print("[5] 환경설정 — 지연 셋 + 중복 일수 · [기본값] 800/800/1200 · [닫기(적용)]")
+print("[5] 환경설정 — 지연 셋(중복 일수 칸은 v1.74.0 에 뺐다) · [기본값] · [닫기(적용)]")
 v.act_env.trigger()
 e = v._dlg_env
-ok("지금 값을 칸에", (e.ed1.text(), e.ed2.text(), e.ed3.text(), e.ed4.text()) == ("60", "60", "120", "1"))
+ok("지금 값을 칸에", (e.ed1.text(), e.ed2.text(), e.ed3.text()) == ("60", "60", "120"))
+ok("'중복 발송 막기(일)' 칸이 없다(최근 N일 건너뛰기 제거)", not hasattr(e, "ed4") and not any(
+    "중복 발송" in lb.text() for lb in e.findChildren(QLabel)))
 ok("설명 글 그대로", all(t in [lb.text() for lb in e.findChildren(QLabel)] for t in (
     "텍스트 입력 전 지연시간(ms) :", "└ 채팅창이 열리고 텍스트가 입력되기 전 지연시간",
     "다음 채팅창을 열기 전 지연시간(ms) : ", "└ 이번 채팅창이 닫히고 다음 채팅창이 열리기 전 지연시간",
@@ -366,11 +368,10 @@ ok("설명 글 그대로", all(t in [lb.text() for lb in e.findChildren(QLabel)]
 e.btn_default.click()
 ok("[기본값] → 950 / 800 / 1400", (e.ed1.text(), e.ed2.text(), e.ed3.text()) == ("950", "800", "1400"))
 e.ed2.setText("abc")
-e.ed4.setText("3")
 e.btn_apply.click()
-ok("[닫기(적용)] — 잘못 적은 칸은 기본값 · 저장 · 닫힘", (v.prefs.interval1, v.prefs.interval2, v.prefs.interval3, v.prefs.dupdays)
-   == (950, 800, 1400, 3) and e.ed2.text() == "800" and not e.isVisible())
-ok("계정에도 올림", wait(lambda: json.loads(DRIVE.files[km.REMOTE_NAME])["settings"]["dupdays"] == 3, 5))
+ok("[닫기(적용)] — 잘못 적은 칸은 기본값 · 저장 · 닫힘", (v.prefs.interval1, v.prefs.interval2, v.prefs.interval3)
+   == (950, 800, 1400) and e.ed2.text() == "800" and not e.isVisible())
+ok("계정에도 올림", wait(lambda: json.loads(DRIVE.files[km.REMOTE_NAME])["settings"]["textsleep"] == 950, 5))
 old = TMP / "A1Auto"
 (old / "data").mkdir(parents=True)
 (old / "data" / "customers.tsv").write_bytes("이름\t최초발견\t최종발송\t발송횟수\t수신거부\t메모\r\n옛고객\t\t\t2\t0\t\r\n"
