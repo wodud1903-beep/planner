@@ -361,16 +361,26 @@ class SettleEditor(QWidget):
         self.btn_undo.setEnabled(False)
         for b in (self.btn_add, self.btn_add5, self.btn_del, self.btn_undo):
             rb.addWidget(b)
-        # [정산 불러오기](v1.73.0 지점장) — 고객관리에서 출고일이 이 달인 고객의 고객명 · 차종 · 금융사 · 차량가 · 수수료
-        self.btn_import = QPushButton("정산 불러오기")
-        self.btn_import.setToolTip("고객관리에서 출고일이 이 달인 고객을 넣습니다 — 고객명 · 차종 · 금융사 · 차량가 · 수수료만.\n"
-                                   "용품비 · 페이백 · 차비 등은 직접 적어 주세요. 이미 있는 고객(이름 · 차종)은 건너뜁니다.")
-        self.btn_import.setStyleSheet(f"QPushButton {{ background:{theme.fill('teal')}; color:{theme.fill_text()};"
-                                      f" border:none; border-radius:6px; padding:6px 14px; font-weight:bold; }}"
-                                      f" QPushButton:hover {{ background:{theme.fill_hover('teal')}; }}")
+        # [정산 자동 불러오기](v1.73.0 지점장) — 고객관리에서 출고일이 이 달인 고객의 고객명 · 차종 · 금융사 · 차량가 ·
+        # 금융수수료(+ v1.75.0 대리점수당 줄). [정산 수동 불러오기](v1.75.0) — 고객관리 목록에서 체크해 고른 고객만.
+        def _fill_btn(b, tone):
+            b.setStyleSheet(f"QPushButton {{ background:{theme.fill(tone)}; color:{theme.fill_text()};"
+                            f" border:none; border-radius:6px; padding:6px 14px; font-weight:bold; }}"
+                            f" QPushButton:hover {{ background:{theme.fill_hover(tone)}; }}")
+        self.btn_import = QPushButton("정산 자동 불러오기")
+        self.btn_import.setToolTip("고객관리에서 출고일이 이 달인 고객을 모두 넣습니다 — 고객명 · 차종 · 금융사 · 차량가 ·\n"
+                                   "금융수수료, 대리점수당이 있으면 따로 한 줄(상품 빈칸). 용품비 · 페이백 · 차비 등은 직접.\n"
+                                   "이미 있는 고객(이름 · 차종)은 건너뜁니다.")
+        _fill_btn(self.btn_import, "teal")
         self.btn_import.clicked.connect(self.import_customers)
         self.btn_import.hide()
         rb.addWidget(self.btn_import)
+        self.btn_pick = QPushButton("정산 수동 불러오기")
+        self.btn_pick.setToolTip("고객관리 목록을 띄워 체크한 고객만 넣습니다(출고월 · 검색으로 찾기).")
+        _fill_btn(self.btn_pick, "blue")
+        self.btn_pick.clicked.connect(self.pick_customers)
+        self.btn_pick.hide()
+        rb.addWidget(self.btn_pick)
         rb.addStretch(1)
         hint = _label("차량 건은 '상품'을 꼭 입력해 주세요(대수 집계 기준). 대리점수당 · 기본급 · 페이백 일괄은 상품을 "
                       "비워 두면 됩니다. 공제는 −(마이너스)로 입력.", sub=True)
@@ -664,6 +674,7 @@ class SettleEditor(QWidget):
             self.lbl_notice.hide()
         self.btn_submit.setVisible(not self.is_admin and not self.locked and self.status != "submitted")
         self.btn_import.setVisible(self.can_import())
+        self.btn_pick.setVisible(self.can_import())
         self.btn_unconfirm.setVisible(self.is_admin and self.status == "confirmed")
 
     def _notice(self, text, tone):
@@ -770,43 +781,81 @@ class SettleEditor(QWidget):
         return (self.customer_source is not None and not self.locked and me is not None
                 and self.employee_id == me)
 
-    def import_customers(self):
-        """고객관리 → 이 달 출고 고객을 정산서 줄로(기본 정보만). 이미 있는 고객은 건너뛰고 빈 줄부터 채운다."""
-        if not self.can_import() or not self.loaded:
-            return
+    def _customer_rows(self):
+        """고객관리 줄들 — 못 받았거나 비었으면 알리고 None."""
         try:
             rows = self.customer_source()
         except Exception as e:                      # 고객 목록을 못 받았다 — 정산서는 그대로
             rows, err = None, str(e)
         else:
             err = ""
-        label = st.month_label(self.month)
         if not rows:
             QMessageBox.information(self, "정산 불러오기", err or "고객관리 목록이 비어 있거나 아직 불러오지 않았습니다.\n"
                                     "일정관리기 [고객관리] 에서 목록이 보이는지 확인한 뒤 다시 눌러 주세요.")
-            return
-        new = st.customers_for_month(rows, self.month, parse_date=self.parse_date)
-        if not new:
-            QMessageBox.information(self, "정산 불러오기", f"고객관리에 출고일이 {label}인 고객이 없습니다.\n"
-                                    "(취소된 고객 · 출고일이 비어 있는 고객은 넣지 않습니다)")
-            return
-        out, added, skipped = st.merge_customers(self.items, new)
+            return None
+        return rows
+
+    def _put_customers(self, new) -> int:
+        """불러온 줄을 정산서에 넣고(이미 있는 고객은 건너뜀) 자동 저장 · 글. → 넣은 줄 수."""
+        info = st.import_summary(self.items, new)
+        out, added, _skipped = st.merge_customers(self.items, new)
         if not added:
-            QMessageBox.information(self, "정산 불러오기", f"{label} 출고 고객 {len(new)}명이 모두 이미 정산서에 있습니다.")
-            return
-        names = ", ".join(it["customer"] for it in new if not any(st._same_deal(it, x) for x in self.items
-                                                                   if not st.is_blank(x)))
-        more = f"\n(이미 있는 {skipped}명은 그대로 둡니다)" if skipped else ""
-        if QMessageBox.question(
-                self, "정산 불러오기",
-                f"{label} 출고 고객 {added}명을 정산서에 넣을까요?{more}\n\n{names}\n\n"
-                "고객명 · 차종 · 금융사 · 차량가 · 수수료만 넣습니다. 용품비 · 페이백 · 차비 등은 직접 적어 주세요."
-        ) != QMessageBox.Yes:
-            return
+            return 0
         self.items = out
         self._set_dirty(True)
         self._rebuild()
-        self._msg(f"고객관리에서 {added}명을 넣었습니다" + (f" · {skipped}명은 이미 있어 건너뜀" if skipped else ""), good=True)
+        inc = f"(대리점수당 {info['incentive_rows']}줄 포함)" if info["incentive_rows"] else ""
+        skip = f" · {len(info['skip'])}명은 이미 있어 건너뜀" if info["skip"] else ""
+        self._msg(f"고객관리에서 {len(info['add'])}명을 넣었습니다{inc}{skip}", good=True)
+        return added
+
+    def import_customers(self):
+        """[정산 자동 불러오기] 고객관리 → 이 달 출고 고객을 정산서 줄로(기본 정보 · 대리점수당 줄).
+        이미 있는 고객은 건너뛰고 빈 줄부터 채운다."""
+        if not self.can_import() or not self.loaded:
+            return
+        rows = self._customer_rows()
+        if rows is None:
+            return
+        label = st.month_label(self.month)
+        new = st.customers_for_month(rows, self.month, parse_date=self.parse_date)
+        if not new:
+            QMessageBox.information(self, "정산 불러오기", f"고객관리에 출고일이 {label}인 고객이 없습니다.\n"
+                                    "(취소된 고객 · 출고일이 비어 있는 고객은 넣지 않습니다)\n"
+                                    "다른 달 고객은 [정산 수동 불러오기] 로 골라 넣을 수 있습니다.")
+            return
+        info = st.import_summary(self.items, new)
+        if not info["add"]:
+            n = len({it["customer"] for it in new})
+            QMessageBox.information(self, "정산 불러오기", f"{label} 출고 고객 {n}명이 모두 이미 정산서에 있습니다.")
+            return
+        more = f"\n(이미 있는 {len(info['skip'])}명은 그대로 둡니다)" if info["skip"] else ""
+        inc = f"\n대리점수당이 있는 고객은 '차종 (대리점수당)' 줄이 따로 들어갑니다({info['incentive_rows']}줄)." \
+            if info["incentive_rows"] else ""
+        if QMessageBox.question(
+                self, "정산 불러오기",
+                f"{label} 출고 고객 {len(info['add'])}명을 정산서에 넣을까요?{more}\n\n{', '.join(info['add'])}\n\n"
+                f"고객명 · 차종 · 금융사 · 차량가 · 금융수수료 · 대리점수당만 넣습니다.{inc}\n"
+                "용품비 · 페이백 · 차비 등은 직접 적어 주세요."
+        ) != QMessageBox.Yes:
+            return
+        self._put_customers(new)
+
+    def pick_customers(self):
+        """[정산 수동 불러오기] 고객관리 목록에서 체크한 고객만 넣는다."""
+        if not self.can_import() or not self.loaded:
+            return
+        rows = self._customer_rows()
+        if rows is None:
+            return
+        dlg = CustomerPickDialog(st.customer_choices(rows, parse_date=self.parse_date), self.items, self.month, self)
+        if dlg.exec() != QDialog.Accepted:
+            return
+        new = dlg.chosen_items()
+        if not new:
+            return
+        if not self._put_customers(new):
+            QMessageBox.information(self, "정산 불러오기", "고른 고객이 모두 이미 정산서에 있습니다.")
 
     def _set_dirty(self, on: bool):
         self.dirty = on
@@ -942,6 +991,160 @@ def person_text(e: dict) -> str:
     """'박진호 차장 · 관리자' — 관리자는 이름 뒤에 표시(팀 맨 위에 선다)."""
     who = " ".join(x for x in dict.fromkeys([e.get("name") or "", e.get("rank") or ""]) if x)
     return who + (" · 관리자" if e.get("role") == "admin" else "")
+
+
+class CustomerPickDialog(QDialog):
+    """[정산 수동 불러오기](v1.75.0) — 고객관리 목록에서 체크해 고른다. 출고월 · 검색으로 좁히고(체크는 그대로 남는다),
+    이미 정산서에 있는 고객은 '이미 있음' 으로 보이고 고를 수 없다."""
+
+    COLS = ["", "출고일", "고객명", "차종", "금융사", "출고유형", "진행현황", "금융수수료", "대리점수당"]
+    ALL, NO_DATE = "전체", "출고일 없음"
+
+    def __init__(self, choices, items, month, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("정산 수동 불러오기 — 고객관리에서 고르기")
+        self.resize(980, 620)
+        self.choices = list(choices or [])
+        self.have = [all(st.has_deal(items, it) for it in c["items"]) for c in self.choices]
+        self.checked: set[int] = set()
+        v = QVBoxLayout(self)
+        v.addWidget(_label("넣을 고객을 체크하세요 — 고객명 · 차종 · 금융사 · 차량가 · 금융수수료 · 대리점수당(따로 한 줄)만 "
+                           "넣습니다. 용품비 · 페이백 · 차비는 직접 적어 주세요.", sub=True))
+        top = QHBoxLayout()
+        top.addWidget(QLabel("출고월"))
+        self.cb_month = QComboBox()
+        months = sorted({c["month"] for c in self.choices if c["month"]}, reverse=True)
+        self.cb_month.addItem(self.ALL, "*")
+        for m in months:
+            self.cb_month.addItem(st.month_label(m), m)
+        if any(not c["month"] for c in self.choices):
+            self.cb_month.addItem(self.NO_DATE, "")
+        i = self.cb_month.findData(month)
+        self.cb_month.setCurrentIndex(i if i >= 0 else 0)
+        top.addWidget(self.cb_month)
+        self.ed_find = QLineEdit()
+        self.ed_find.setPlaceholderText("고객명 · 차종 · 금융사 찾기")
+        self.ed_find.setClearButtonEnabled(True)
+        top.addWidget(self.ed_find, 1)
+        self.btn_all = QPushButton("보이는 고객 모두 체크")
+        self.btn_none = QPushButton("체크 모두 풀기")
+        top.addWidget(self.btn_all)
+        top.addWidget(self.btn_none)
+        v.addLayout(top)
+        self.tbl = QTableWidget(0, len(self.COLS))
+        self.tbl.setHorizontalHeaderLabels(self.COLS)
+        self.tbl.verticalHeader().setVisible(False)
+        self.tbl.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.tbl.setSelectionBehavior(QAbstractItemView.SelectRows)
+        hh = self.tbl.horizontalHeader()
+        hh.setSectionResizeMode(QHeaderView.ResizeToContents)
+        hh.setSectionResizeMode(3, QHeaderView.Stretch)
+        v.addWidget(self.tbl, 1)
+        low = QHBoxLayout()
+        self.lbl_count = QLabel()
+        low.addWidget(self.lbl_count, 1)
+        self.btn_ok = QPushButton("불러오기")
+        self.btn_ok.setDefault(True)
+        self.btn_cancel = QPushButton("취소")
+        low.addWidget(self.btn_ok)
+        low.addWidget(self.btn_cancel)
+        v.addLayout(low)
+        self.cb_month.currentIndexChanged.connect(self._fill)
+        self.ed_find.textChanged.connect(self._fill)
+        self.btn_all.clicked.connect(self.check_shown)
+        self.btn_none.clicked.connect(self.uncheck_all)
+        self.tbl.itemChanged.connect(self._on_item)
+        self.tbl.cellDoubleClicked.connect(self._toggle_row)
+        self.btn_ok.clicked.connect(self.accept)
+        self.btn_cancel.clicked.connect(self.reject)
+        self._filling = False
+        self._fill()
+
+    def shown(self) -> list:
+        """지금 출고월 · 검색에 맞는 고객 번호들."""
+        m = self.cb_month.currentData()
+        q = re.sub(r"\s+", "", self.ed_find.text()).lower()
+        out = []
+        for i, c in enumerate(self.choices):
+            if m != "*" and c["month"] != m:
+                continue
+            if q and q not in re.sub(r"\s+", "", f"{c['customer']}{c['model']}{c['finance']}").lower():
+                continue
+            out.append(i)
+        return out
+
+    def _fill(self, *_):
+        self._filling = True
+        rows = self.shown()
+        self.tbl.setRowCount(len(rows))
+        for r, i in enumerate(rows):
+            c = self.choices[i]
+            have = self.have[i]
+            chk = QTableWidgetItem("이미 있음" if have else "")
+            chk.setData(Qt.UserRole, i)
+            if have:
+                chk.setFlags(Qt.ItemIsEnabled)
+            else:
+                chk.setFlags(Qt.ItemIsEnabled | Qt.ItemIsUserCheckable | Qt.ItemIsSelectable)
+                chk.setCheckState(Qt.Checked if i in self.checked else Qt.Unchecked)
+            self.tbl.setItem(r, 0, chk)
+            d = c["date"]
+            vals = [f"{d.year}-{d.month:02d}-{d.day:02d}" if d else "", c["customer"], c["model"], c["finance"],
+                    c["kind"], c["status"], st.won(c["fee"]), st.won(c["incentive"])]
+            for k, t in enumerate(vals, start=1):
+                it = QTableWidgetItem(t)
+                it.setFlags(Qt.ItemIsEnabled if not have else Qt.NoItemFlags)
+                if k >= 7:
+                    it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                self.tbl.setItem(r, k, it)
+        self._filling = False
+        self._count()
+
+    def _on_item(self, it):
+        if self._filling or it.column() != 0:
+            return
+        i = it.data(Qt.UserRole)
+        if i is None or self.have[i]:
+            return
+        if it.checkState() == Qt.Checked:
+            self.checked.add(i)
+        else:
+            self.checked.discard(i)
+        self._count()
+
+    def _toggle_row(self, r, _c=0):
+        it = self.tbl.item(r, 0)
+        if it is not None and it.flags() & Qt.ItemIsUserCheckable:
+            it.setCheckState(Qt.Unchecked if it.checkState() == Qt.Checked else Qt.Checked)
+
+    def set_checked(self, i: int, on: bool = True):
+        """번호 i 고객을 체크(이미 있는 고객은 안 된다) — 화면에 보이는 줄도 맞춘다."""
+        if self.have[i]:
+            return
+        (self.checked.add if on else self.checked.discard)(i)
+        self._fill()
+
+    def check_shown(self):
+        self.checked.update(i for i in self.shown() if not self.have[i])
+        self._fill()
+
+    def uncheck_all(self):
+        self.checked.clear()
+        self._fill()
+
+    def _count(self):
+        n = len(self.checked)
+        inc = sum(1 for i in self.checked if self.choices[i]["incentive"])
+        self.lbl_count.setText(f"{n}명 고름" + (f" · 대리점수당 {inc}줄 함께" if inc else "")
+                               + f"   (목록 {len(self.choices)}명 · 보이는 {self.tbl.rowCount()}명)")
+        self.btn_ok.setEnabled(n > 0)
+        self.btn_ok.setText(f"불러오기 ({n}명)" if n else "불러오기")
+
+    def chosen_items(self) -> list:
+        """체크한 고객의 정산서 줄 — 목록 차례(출고일 늦은 것 먼저)가 아니라 출고일 빠른 차례로."""
+        picked = sorted(self.checked, key=lambda i: (self.choices[i]["date"] is None,
+                                                     self.choices[i]["date"].toordinal() if self.choices[i]["date"] else 0))
+        return [it for i in picked for it in self.choices[i]["items"]]
 
 
 SUM_COLS = ["이름", "상태", "용품지원\n대납/페이백", "AG 수수료\n대리점수당", "예상금액\n<공제전>", "실 지급\n급여액",

@@ -64,16 +64,19 @@ CUST = [
 print("[1] 고르기")
 new = st.customers_for_month(CUST, "2026-12", parse_date=sheets.parse_date)
 ok("그 달 출고만 · 취소 · 다음 달 · 미정 · 이름 없는 줄은 빼고 · 출고일 차례",
-   [x["customer"] for x in new] == ["이순신", "가나상사", "홍길동"], [x["customer"] for x in new])
+   [x["customer"] for x in new] == ["이순신", "가나상사", "가나상사", "홍길동"], [x["customer"] for x in new])
 g = new[1]
 ok("다섯 칸 — 고객명 · 차종 · 금융사 · 차량가 · 수수료(금융수수료)", g["customer"] == "가나상사"
    and g["car_model"] == "BMW 520i" and g["finance"] == "KB캐피탈" and g["car_price"] == 72000000 and g["fee"] == 1200000)
-ok("나머지(용품비 · 페이백 · 차비 · DB경로)는 비워 둔다 — 대리점 수당도 넣지 않는다", g["supplies"] == 0 and g["payback"] == 0
+ok("나머지(용품비 · 페이백 · 차비 · DB경로)는 비워 둔다", g["supplies"] == 0 and g["payback"] == 0
    and g["deduction"] == 0 and g["db_route"] == "")
-ok("출고유형이 렌트 · 할부면 상품에(대수 집계) · 아니면 빈칸", g["product"] == "렌트" and new[2]["product"] == "할부"
+gi = new[2]
+ok("v1.75.0 대리점 수당 — 바로 아래 따로 한 줄(상품 빈칸 · 차종 뒤 표시 · 수수료 칸에 수당)", gi["customer"] == "가나상사"
+   and gi["car_model"] == "BMW 520i (대리점수당)" and gi["product"] == "" and gi["fee"] == 300000 and gi["car_price"] == 0, gi)
+ok("출고유형이 렌트 · 할부면 상품에(대수 집계) · 아니면 빈칸", g["product"] == "렌트" and new[3]["product"] == "할부"
    and new[0]["product"] == "")
 ok("기본 날짜 읽기도 같은 결과(업무자료검색 등 sheets 없는 곳)",
-   [x["customer"] for x in st.customers_for_month(CUST, "2026-12")] == ["이순신", "가나상사", "홍길동"])
+   [x["customer"] for x in st.customers_for_month(CUST, "2026-12")] == ["이순신", "가나상사", "가나상사", "홍길동"])
 ok("다른 달 — 그 달 것만", [x["customer"] for x in st.customers_for_month(CUST, "2027-01")] == ["다음달"])
 ok("돈 읽기 — ₩ · 쉼표 · 원 · 괄호", st._money("₩1,234,000") == 1234000 and st._money("50,000원") == 50000
    and st._money("(1,000)") == -1000 and st._money("") == 0 and st._money(None) == 0)
@@ -84,13 +87,13 @@ items = st.clean_items([{"customer": "이순신", "car_model": "벤츠E300", "fe
 out, added, skipped = st.merge_customers(items, new)
 ok("이미 있는 고객(이름 · 차종, 띄어쓰기 무시)은 건너뛰고 고쳐 둔 값을 그대로", skipped == 1 and out[0]["fee"] == 900000
    and out[0]["supplies"] == 50000 and out[0]["product"] == "리스")
-ok("빈 줄부터 채운다(다섯 줄 안에서)", added == 2 and len(out) == 5 and [x["customer"] for x in out[:3]]
-   == ["이순신", "가나상사", "홍길동"])
+ok("빈 줄부터 채운다(다섯 줄 안에서)", added == 3 and len(out) == 5 and [x["customer"] for x in out[:4]]
+   == ["이순신", "가나상사", "가나상사", "홍길동"])
 full = [dict(st.blank_item(), customer=f"고객{i}", fee=1) for i in range(5)]
 out2, a2, _s2 = st.merge_customers(full, new)
-ok("빈 줄이 없으면 뒤에 붙인다", a2 == 3 and len(out2) == 8 and out2[-1]["customer"] == "홍길동")
+ok("빈 줄이 없으면 뒤에 붙인다", a2 == 4 and len(out2) == 9 and out2[-1]["customer"] == "홍길동")
 out3, a3, s3 = st.merge_customers(out2, new)
-ok("두 번 눌러도 두 번 들어가지 않는다", a3 == 0 and s3 == 3 and len(out3) == 8)
+ok("두 번 눌러도 두 번 들어가지 않는다(대리점수당 줄도)", a3 == 0 and s3 == 4 and len(out3) == 9)
 
 
 class Fake:
@@ -136,10 +139,12 @@ w = sv.SettleWindow(staff, customer_source=lambda: src["rows"], parse_date=sheet
 ed = w.editor
 ed.month = "2026-12"
 ed.load("e1", "2026-12")
-ok("일정관리기 · 내 정산서 → [정산 불러오기] 가 보인다", pump(lambda: ed.loaded) and not ed.btn_import.isHidden())
+ok("일정관리기 · 내 정산서 → [정산 자동 불러오기] · [정산 수동 불러오기] 가 보인다", pump(lambda: ed.loaded)
+   and not ed.btn_import.isHidden() and not ed.btn_pick.isHidden())
 w_kb = sv.SettleWindow(staff)
 w_kb.editor.load("e1", "2026-12")
-ok("업무자료검색(고객관리 없음) → 단추 없음", pump(lambda: w_kb.editor.loaded) and w_kb.editor.btn_import.isHidden())
+ok("업무자료검색(고객관리 없음) → 단추 없음", pump(lambda: w_kb.editor.loaded) and w_kb.editor.btn_import.isHidden()
+   and w_kb.editor.btn_pick.isHidden())
 w_kb.close()
 locked = Fake({"id": "e1", "role": "staff"}, status="confirmed")
 w_l = sv.SettleWindow(locked, customer_source=lambda: CUST)
@@ -159,17 +164,18 @@ w_a.close()
 print("[4] 누르면")
 ed.import_customers()
 ok("묻는다 — 몇 명 · 이름 · 이미 있는 사람 · 다섯 칸만이라는 안내", asked and "2명" in asked[-1]
-   and "가나상사" in asked[-1] and "홍길동" in asked[-1] and "이미 있는 1명" in asked[-1] and "용품비" in asked[-1], asked[-1:])
+   and "가나상사" in asked[-1] and "홍길동" in asked[-1] and "이미 있는 1명" in asked[-1] and "용품비" in asked[-1]
+   and "대리점수당" in asked[-1] and "(1줄)" in asked[-1], asked[-1:])
 ok("넣었다는 글(곧 자동 저장 글로 바뀐다)", "2명을 넣었습니다" in ed.lbl_msg.text() and "1명은 이미 있어" in ed.lbl_msg.text(), ed.lbl_msg.text())
-ok("넣었다 — 기존 줄 그대로 + 새 두 줄", [it["customer"] for it in ed.items[:3]] == ["이순신", "가나상사", "홍길동"]
-   and ed.items[0]["fee"] == 900000 and ed.items[1]["car_price"] == 72000000)
+ok("넣었다 — 기존 줄 그대로 + 새 고객 둘(대리점수당 줄 포함 세 줄)", [it["customer"] for it in ed.items[:4]] == ["이순신", "가나상사", "가나상사", "홍길동"]
+   and ed.items[0]["fee"] == 900000 and ed.items[1]["car_price"] == 72000000 and ed.items[2]["fee"] == 300000)
 ok("표 · 합계가 다시 계산된다(차량 3대)", ed.calc["cars"] == 3 and ed.tbl.item(1, sv.COL["customer"]).text() == "가나상사")
 ok("자동 저장된다", pump(lambda: staff.saved, ms=5000) and [x["customer"] for x in staff.saved[-1][2]["items"]]
-   == ["이순신", "가나상사", "홍길동"])
+   == ["이순신", "가나상사", "가나상사", "홍길동"])
 told.clear()
 ed.import_customers()
 ok("다시 누르면 — 모두 이미 있다고 알린다(두 번 넣지 않음)", told and "모두 이미" in told[-1]
-   and len([x for x in ed.items if x["customer"] == "가나상사"]) == 1)
+   and len([x for x in ed.items if x["customer"] == "가나상사"]) == 2)
 src["rows"] = []
 ed.import_customers()
 ok("고객 목록이 비었으면 — 고객관리를 먼저 열라고", "고객관리 목록이 비어" in told[-1])
