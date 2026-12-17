@@ -21,7 +21,7 @@ from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QHeaderView,
-    QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QStyledItemDelegate, QTableWidget, QTableWidgetItem,
+    QLabel, QLineEdit, QMenu, QMessageBox, QPlainTextEdit, QPushButton, QStyledItemDelegate, QTableWidget, QTableWidgetItem,
     QTabWidget, QVBoxLayout, QWidget,
 )
 
@@ -266,6 +266,28 @@ class _Sheet(QTableWidget):
             return
         super().keyPressEvent(ev)
 
+    def row_menu(self, r: int):
+        """오른쪽 단추 메뉴(v1.76.0 지점장: "원하는 칸에 마우스 오른쪽 버튼 → '한 줄 삭제' 로 그 줄 전체를 지우게").
+        입력 줄이 아니거나(프로모션 · 합계 줄) 고칠 수 없으면 None."""
+        if self._owner.locked or not (0 <= r < self.item_rows()):
+            return None
+        m = QMenu(self)
+        act = m.addAction(f"한 줄 삭제 ({r + 1}번 행)")
+        act.triggered.connect(lambda: self._owner.delete_row(r))
+        undo = m.addAction("↶ 삭제 되돌리기")
+        undo.setEnabled(bool(self._owner.deleted))
+        undo.triggered.connect(self._owner.undo_delete)
+        return m
+
+    def contextMenuEvent(self, ev):              # noqa: N802
+        r = self.rowAt(ev.pos().y())
+        m = self.row_menu(r)
+        if m is None:
+            return
+        c = self.columnAt(ev.pos().x())
+        self.setCurrentCell(r, c if c >= 0 else 1)  # 어느 줄인지 보이게
+        m.exec(ev.globalPos())
+
 
 class SettleEditor(QWidget):
     """한 직원 · 한 달의 정산서."""
@@ -356,7 +378,7 @@ class SettleEditor(QWidget):
         self.btn_undo.setToolTip("방금 지운 행을 제자리에 되살립니다(Ctrl+Z) — 지운 차례 거꾸로 몇 번이든")
         self.btn_add.clicked.connect(lambda: self.add_rows(1))
         self.btn_add5.clicked.connect(lambda: self.add_rows(5))
-        self.btn_del.clicked.connect(self.delete_row)
+        self.btn_del.clicked.connect(lambda: self.delete_row())
         self.btn_undo.clicked.connect(self.undo_delete)
         self.btn_undo.setEnabled(False)
         for b in (self.btn_add, self.btn_add5, self.btn_del, self.btn_undo):
@@ -744,8 +766,10 @@ class SettleEditor(QWidget):
         self._set_dirty(True)
         self._rebuild()
 
-    def delete_row(self):
-        r = self.tbl.currentRow()
+    def delete_row(self, r: int | None = None):
+        """줄 하나를 지운다 — r 이 없으면 고른 줄([고른 행 삭제] · 오른쪽 단추 메뉴는 그 줄)."""
+        if r is None or isinstance(r, bool):
+            r = self.tbl.currentRow()
         if self.locked or not (0 <= r < len(self.items)):
             return
         if not st.is_blank(self.items[r]) and QMessageBox.question(
@@ -995,10 +1019,11 @@ def person_text(e: dict) -> str:
 
 class CustomerPickDialog(QDialog):
     """[정산 수동 불러오기](v1.75.0) — 고객관리 목록에서 체크해 고른다. 출고월 · 검색으로 좁히고(체크는 그대로 남는다),
-    이미 정산서에 있는 고객은 '이미 있음' 으로 보이고 고를 수 없다."""
+    이미 정산서에 있는 고객은 '이미 있음' 으로 보이고 고를 수 없다. 출고일이 '미정'(빈칸)인 고객은 어느 달을 골라도
+    아래에 함께 보인다(v1.76.0 지점장: "출고일 미정 고객이 목록에 안 나와")."""
 
     COLS = ["", "출고일", "고객명", "차종", "금융사", "출고유형", "진행현황", "금융수수료", "대리점수당"]
-    ALL, NO_DATE = "전체", "출고일 없음"
+    ALL, NO_DATE = "전체", "출고일 미정만"
 
     def __init__(self, choices, items, month, parent=None):
         super().__init__(parent)
@@ -1066,7 +1091,7 @@ class CustomerPickDialog(QDialog):
         q = re.sub(r"\s+", "", self.ed_find.text()).lower()
         out = []
         for i, c in enumerate(self.choices):
-            if m != "*" and c["month"] != m:
+            if m != "*" and c["month"] != m and c["month"]:    # 미정(빈 달)은 늘 보인다
                 continue
             if q and q not in re.sub(r"\s+", "", f"{c['customer']}{c['model']}{c['finance']}").lower():
                 continue
@@ -1089,7 +1114,7 @@ class CustomerPickDialog(QDialog):
                 chk.setCheckState(Qt.Checked if i in self.checked else Qt.Unchecked)
             self.tbl.setItem(r, 0, chk)
             d = c["date"]
-            vals = [f"{d.year}-{d.month:02d}-{d.day:02d}" if d else "", c["customer"], c["model"], c["finance"],
+            vals = [f"{d.year}-{d.month:02d}-{d.day:02d}" if d else "미정", c["customer"], c["model"], c["finance"],
                     c["kind"], c["status"], st.won(c["fee"]), st.won(c["incentive"])]
             for k, t in enumerate(vals, start=1):
                 it = QTableWidgetItem(t)
@@ -1098,6 +1123,8 @@ class CustomerPickDialog(QDialog):
                     it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
                 self.tbl.setItem(r, k, it)
         self._filling = False
+        m = self.cb_month.currentData()
+        self.btn_all.setText(f"{self.cb_month.currentText()} 고객 모두 체크" if m not in ("*", "") else "보이는 고객 모두 체크")
         self._count()
 
     def _on_item(self, it):
@@ -1125,7 +1152,10 @@ class CustomerPickDialog(QDialog):
         self._fill()
 
     def check_shown(self):
-        self.checked.update(i for i in self.shown() if not self.have[i])
+        """보이는 고객 모두 체크 — 달을 골랐을 때 함께 보이는 '미정' 고객은 빼고(하나씩 체크)."""
+        m = self.cb_month.currentData()
+        self.checked.update(i for i in self.shown() if not self.have[i]
+                            and (m in ("*", "") or self.choices[i]["month"]))
         self._fill()
 
     def uncheck_all(self):
