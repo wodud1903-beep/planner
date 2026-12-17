@@ -261,8 +261,10 @@ def csv_lines(month: str, sm: dict) -> list:
 # 고객명, 차종, 금융사, 차량가, 수수료 정도만 — 나머지 용품비 등 상세정보는 별도 입력. 개인정산서에 '정산 불러오기'."
 # 고객관리 시트의 칸(sheets.FIELDS 의 열쇠): customer 고객명 · model 차종 · finance 금융사 · price 차량가격 ·
 # fee 금융수수료 · incentive 대리점 수당 · deliver_date 출고일 · status 진행현황 · kind 출고유형.
-# v1.75.0 지점장: "정산내역 불러올 때 대리점수당 및 금융수수료 둘 다 옮겨지도록" — 대리점수당은 정산서 규칙대로
-# '상품을 비운' 따로 한 줄(차량 대수에 들지 않는다), 차종 뒤에 ' (대리점수당)' 을 붙여 어느 줄인지 보이게 한다.
+# v1.75.0 지점장: "정산내역 불러올 때 대리점수당 및 금융수수료 둘 다 옮겨지도록".
+# v1.77.0 지점장: "같은 정산서가 2줄로 기재되고 있어 — 고객 1명으로 입력되고 수수료 부분에 금융수수료 + 대리점수당
+# 합산으로" → 한 고객 한 줄, 수수료 = 금융수수료 + 대리점수당. v1.75~1.76 이 따로 넣은 '차종 (대리점수당)' 줄은
+# 불러오기를 다시 누르면 그 고객 줄 수수료에 더해 한 줄로 합친다(fold_incentive_rows).
 CANCEL_WORD = "취소"
 INCENTIVE_TAG = "대리점수당"
 
@@ -306,29 +308,23 @@ def _product_of(c: dict) -> str:
     return ""
 
 
-def incentive_model(model: str) -> str:
-    """대리점수당 줄의 차종 칸 — 'BMW 520i' → 'BMW 520i (대리점수당)'."""
-    m = str(model or "").strip()
-    return f"{m} ({INCENTIVE_TAG})" if m else f"({INCENTIVE_TAG})"
+def customer_fee(c: dict) -> float:
+    """정산서 수수료 칸 = 금융수수료 + 대리점 수당(v1.77.0)."""
+    return _money(c.get("fee")) + _money(c.get("incentive"))
 
 
 def customer_items(c: dict) -> list:
-    """고객관리 한 줄 → 정산서 줄(기본 정보만). 금융수수료 줄 하나 + 대리점 수당이 있으면 그 줄 하나 더."""
-    name = str(c.get("customer") or "").strip()
-    model = str(c.get("model") or "").strip()
+    """고객관리 한 줄 → 정산서 한 줄(기본 정보만) — 수수료는 금융수수료 + 대리점수당 합계."""
     it = blank_item()
-    it.update(customer=name, car_model=model, finance=str(c.get("finance") or "").strip(), product=_product_of(c),
-              car_price=_money(c.get("price")), fee=_money(c.get("fee")))
-    out = [it]
-    inc = _money(c.get("incentive"))
-    if inc:
-        out.append(dict(blank_item(), customer=name, car_model=incentive_model(model), fee=inc))
-    return out
+    it.update(customer=str(c.get("customer") or "").strip(), car_model=str(c.get("model") or "").strip(),
+              finance=str(c.get("finance") or "").strip(), product=_product_of(c),
+              car_price=_money(c.get("price")), fee=customer_fee(c))
+    return [it]
 
 
 def customers_for_month(customers, month: str, parse_date=None) -> list:
     """고객관리 줄들 중 출고일이 그 달인 것(취소 · 고객명 없는 줄은 빼고) → 정산서 줄(기본 정보만), 출고일 차례.
-    대리점 수당이 있는 고객은 그 아래에 대리점수당 줄이 붙는다. parse_date: 출고일 글 → date."""
+    한 고객 한 줄 · 수수료 = 금융수수료 + 대리점수당. parse_date: 출고일 글 → date."""
     pd = parse_date or _parse_date
     picked = []
     for c in customers or []:
@@ -376,32 +372,50 @@ def has_deal(items, it: dict) -> bool:
     return any(_same_deal(it, x) for x in items or [] if not is_blank(x))
 
 
-def _main_row_of(out, it):
-    """대리점수당 줄이면 같은 고객 · 차종의 금융수수료 줄 번호(없으면 None)."""
-    tag = f" ({INCENTIVE_TAG})"
-    model = str(it.get("car_model") or "")
-    if not model.endswith(f"({INCENTIVE_TAG})"):
+def _incentive_base(it: dict):
+    """v1.75~1.76 이 따로 넣은 대리점수당 줄이면 그 고객 줄의 차종('BMW 520i (대리점수당)' → 'BMW 520i'). 아니면 None."""
+    model = str(it.get("car_model") or "").strip()
+    tag = f"({INCENTIVE_TAG})"
+    if not model.endswith(tag) or str(it.get("product") or "").strip() or is_blank(it):
         return None
-    base = dict(it, car_model=model[:-len(tag)] if model.endswith(tag) else "")
-    return next((i for i, x in enumerate(out) if not is_blank(x) and _same_deal(base, x)), None)
+    return model[:-len(tag)].strip()
+
+
+def fold_incentive_rows(items) -> tuple:
+    """따로 있는 '차종 (대리점수당)' 줄을 같은 고객 · 차종 줄의 수수료에 더하고 지운다(그 줄에 적은 용품비 · 페이백 ·
+    차비도 함께 더한다 — 버리지 않게). 짝이 되는 고객 줄이 없으면 그대로 둔다. → (새 줄 목록, 합친 수)."""
+    out = [dict(it) for it in items or []]
+    n = 0
+    i = 0
+    while i < len(out):
+        base = _incentive_base(out[i])
+        main = None
+        if base is not None:
+            probe = dict(out[i], car_model=base)
+            main = next((j for j, x in enumerate(out) if j != i and _incentive_base(x) is None
+                         and not is_blank(x) and _same_deal(probe, x)), None)
+        if main is None:
+            i += 1
+            continue
+        row = out.pop(i)
+        if main > i:
+            main -= 1
+        for k in ("fee", "supplies", "payback", "deduction"):
+            out[main][k] = num(out[main].get(k)) + num(row.get(k))
+        n += 1
+    while len(out) < MIN_ROWS:
+        out.append(blank_item())
+    return out, n
 
 
 def merge_customers(items, new) -> tuple:
     """정산서 줄에 불러온 줄을 넣는다 — 이미 있는 고객(이름 · 차종이 같은 줄)은 건너뛰고(고쳐 둔 것을 지키려고),
-    빈 줄부터 채운 뒤 뒤에 붙인다. 대리점수당 줄은 그 고객 줄 바로 아래. → (새 줄 목록, 넣은 수, 건너뛴 수)."""
+    빈 줄부터 채운 뒤 뒤에 붙인다. → (새 줄 목록, 넣은 수, 건너뛴 수)."""
     out = [dict(it) for it in items or []]
     added = skipped = 0
     for it in new or []:
         if has_deal(out, it):
             skipped += 1
-            continue
-        main = _main_row_of(out, it)
-        if main is not None:                        # 대리점수당 줄은 그 고객 줄 바로 아래로(빈 줄 하나는 뺀다)
-            out.insert(main + 1, dict(it))
-            last_blank = next((i for i in range(len(out) - 1, main + 1, -1) if is_blank(out[i])), None)
-            if last_blank is not None:
-                out.pop(last_blank)
-            added += 1
             continue
         slot = next((i for i, x in enumerate(out) if is_blank(x)), None)
         if slot is None:
@@ -415,23 +429,16 @@ def merge_customers(items, new) -> tuple:
 
 
 def import_summary(items, new) -> dict:
-    """넣기 전 알림 글에 쓸 셈 — 새로 들어갈 고객 이름(차례대로 · 한 번씩) · 이미 있는 고객 이름 · 대리점수당 줄 수."""
-    add_names, skip_names, inc = [], [], 0
-    seen = []
+    """넣기 전 알림 글에 쓸 셈 — 새로 들어갈 고객 이름(차례대로) · 이미 있는 고객 이름."""
+    add_names, skip_names, seen = [], [], []
     for it in new or []:
         nm = it.get("customer", "")
         if has_deal(items, it) or has_deal(seen, it):
-            if nm not in skip_names and nm not in add_names:
-                skip_names.append(nm)
+            skip_names.append(nm)
             continue
         seen.append(it)
-        if nm not in add_names:
-            add_names.append(nm)
-        if nm in skip_names:
-            skip_names.remove(nm)
-        if str(it.get("car_model") or "").endswith(f"({INCENTIVE_TAG})"):
-            inc += 1
-    return {"add": add_names, "skip": skip_names, "incentive_rows": inc, "rows": len(seen)}
+        add_names.append(nm)
+    return {"add": add_names, "skip": skip_names, "rows": len(seen)}
 
 
 def payload(items, promo_level, promo_amount, card_payment, memo, status=None, rate=None, desk_fee=None) -> dict:
