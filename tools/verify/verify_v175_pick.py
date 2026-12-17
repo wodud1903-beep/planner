@@ -5,6 +5,8 @@
   [2] 창 — 출고월(기본 = 정산서 달) · 검색 · 체크는 좁혀도 남는다 · 이미 있는 고객은 못 고른다 · 셈 글
   [3] 넣기 — 체크한 고객만(출고일 빠른 차례) · 대리점수당 줄 함께 · 자동 저장 · 취소하면 그대로
   [4] 예전에 불러온 고객 — 다시 [자동 불러오기] 하면 대리점수당 줄만 더해진다
+  [5] v1.76.0 출고일 '미정' 고객 — 어느 달을 골라도 함께 보이고 체크해 넣을 수 있다
+  [6] v1.76.0 표에서 오른쪽 단추 → '한 줄 삭제'(누른 줄 전체) · 되돌리기
 검사 자료는 모두 지어낸 것이다.
 """
 import pathlib as _pl
@@ -75,10 +77,11 @@ print("[2] 창")
 items = st.clean_items([{"customer": "이순신", "car_model": "벤츠 E300", "fee": 900000, "product": "리스"}])
 d = sv.CustomerPickDialog(ch, items, "2026-12")
 shown = lambda: [d.tbl.item(r, 2).text() for r in range(d.tbl.rowCount())]  # noqa: E731
-ok("출고월 기본 = 정산서 달(2026년 12월)", d.cb_month.currentData() == "2026-12"
-   and shown() == ["취소고객", "가나상사", "이순신"], shown())
+ok("출고월 기본 = 정산서 달(2026년 12월) · 출고일 미정 고객도 아래에 함께(v1.76.0)", d.cb_month.currentData() == "2026-12"
+   and shown() == ["취소고객", "가나상사", "이순신", "미정고객"], shown())
+ok("미정 고객의 출고일 칸 = '미정'", d.tbl.item(3, 1).text() == "미정" and bool(d.tbl.item(3, 0).flags() & Qt.ItemIsUserCheckable))
 ok("출고월 고르기 — 전체 · 달마다 · 출고일 없음", [d.cb_month.itemText(i) for i in range(d.cb_month.count())]
-   == ["전체", "2026년 12월", "2026년 11월", "출고일 없음"])
+   == ["전체", "2026년 12월", "2026년 11월", "출고일 미정만"])
 r_have = shown().index("이순신")
 it = d.tbl.item(r_have, 0)
 ok("이미 정산서에 있는 고객 — '이미 있음' · 체크 못 함", it.text() == "이미 있음"
@@ -88,7 +91,7 @@ d.tbl.item(shown().index("가나상사"), 0).setCheckState(Qt.Checked)
 ok("체크하면 셈 글 · 단추 글", d.checked == {1} and "1명 고름" in d.lbl_count.text() and "대리점수당 1줄" in d.lbl_count.text()
    and d.btn_ok.isEnabled() and d.btn_ok.text() == "불러오기 (1명)", d.lbl_count.text())
 d.cb_month.setCurrentIndex(d.cb_month.findData("2026-11"))
-ok("다른 달로 바꾸면 그 달만", shown() == ["지난달"])
+ok("다른 달로 바꾸면 그 달 + 미정", shown() == ["지난달", "미정고객"])
 d.tbl.item(0, 0).setCheckState(Qt.Checked)
 d.cb_month.setCurrentIndex(0)
 ok("전체 — 체크는 그대로 남는다", d.checked == {1, 3} and d.tbl.item(shown().index("가나상사"), 0).checkState() == Qt.Checked)
@@ -99,11 +102,18 @@ d.uncheck_all()
 ok("체크 모두 풀기", not d.checked and not d.btn_ok.isEnabled())
 d.cb_month.setCurrentIndex(d.cb_month.findData("2026-12"))
 d.check_shown()
-ok("보이는 고객 모두 체크 — 이미 있는 고객은 빼고", d.checked == {0, 1})
+ok("그 달 고객 모두 체크 — 이미 있는 고객 · 미정 고객은 빼고", d.checked == {0, 1}
+   and d.btn_all.text() == "2026년 12월 고객 모두 체크", d.btn_all.text())
 d._toggle_row(shown().index("취소고객"))
 ok("두 번 누르면 체크 바뀜", d.checked == {1})
 d.set_checked(2)
 ok("이미 있는 고객은 억지로도 안 됨", d.checked == {1})
+d.cb_month.setCurrentIndex(d.cb_month.findData(""))
+ok("출고일 미정만", shown() == ["미정고객"] and d.btn_all.text() == "보이는 고객 모두 체크")
+d.check_shown()
+ok("미정만 볼 때는 모두 체크에 든다", d.checked == {1, 4})
+d.set_checked(4, False)
+d.cb_month.setCurrentIndex(d.cb_month.findData("2026-12"))
 d.set_checked(3)
 ok("넣을 줄 — 출고일 빠른 차례(11월 → 12월) · 대리점수당 줄 함께",
    [(i["customer"], i["car_model"]) for i in d.chosen_items()]
@@ -206,6 +216,42 @@ out, a, _s = st.merge_customers(full[:2] + [full[5]] + full[2:5], st.customer_it
 ok("빈 줄이 없어도 바로 아래에 끼운다(띄어쓰기 달라도 같은 차)", a == 1 and out[3]["car_model"] == "BMW 520i (대리점수당)"
    and len(out) == 7, [x["customer"] for x in out])
 w2.close()
+
+print("[5] 미정 고객 넣기(v1.76.0)")
+staff3 = Fake({"id": "e1", "role": "staff"}, [])
+w3 = sv.SettleWindow(staff3, customer_source=lambda: CUST, parse_date=sheets.parse_date)
+e3 = w3.editor
+e3.month = "2026-12"
+e3.load("e1", "2026-12")
+pump(lambda: e3.loaded)
+plan["pick"] = ["미정고객"]
+e3.pick_customers()
+ok("출고일 미정 고객도 체크해 넣는다", [(x["customer"], x["fee"]) for x in e3.items if not st.is_blank(x)]
+   == [("미정고객", 200000)])
+
+print("[6] 오른쪽 단추 — 한 줄 삭제(v1.76.0)")
+e3.items = st.clean_items([{"customer": f"고객{i}", "fee": i + 1} for i in range(6)])
+e3._rebuild()
+m = e3.tbl.row_menu(2)
+acts = [a.text() for a in m.actions()] if m else []
+ok("입력 줄에서 메뉴 — '한 줄 삭제 (3번 행)' · 되돌리기(아직 꺼짐)", acts == ["한 줄 삭제 (3번 행)", "↶ 삭제 되돌리기"]
+   and not m.actions()[1].isEnabled(), acts)
+m.actions()[0].trigger()
+ok("누른 줄 전체가 지워진다(고른 줄이 아니라 누른 줄)", [x["customer"] for x in e3.items] ==
+   ["고객0", "고객1", "고객3", "고객4", "고객5"], [x["customer"] for x in e3.items])
+m2 = e3.tbl.row_menu(0)
+ok("지운 뒤엔 되돌리기가 켜진다", m2.actions()[1].isEnabled())
+m2.actions()[1].trigger()
+ok("되돌리면 제자리", [x["customer"] for x in e3.items][2] == "고객2")
+ok("프로모션 · 합계 줄 · 빈 곳에서는 메뉴 없음", e3.tbl.row_menu(len(e3.items)) is None and e3.tbl.row_menu(-1) is None)
+e3.tbl.setCurrentCell(4, 1)
+e3.delete_row()
+ok("[고른 행 삭제] 단추는 예전처럼 고른 줄", "고객4" not in [x["customer"] for x in e3.items])
+e3.btn_del.click()
+ok("단추 눌림 값(False)을 줄 번호로 잘못 읽지 않는다", "고객0" in [x["customer"] for x in e3.items])
+e3.locked = True
+ok("확정(잠김)이면 메뉴 없음", e3.tbl.row_menu(0) is None)
+w3.close()
 
 print()
 if FAIL:
