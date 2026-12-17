@@ -3,8 +3,8 @@
 
   [1] 목록 — 고객명 있는 줄 모두(취소 · 다른 달 · 출고일 없음도) · 출고일 늦은 차례 · 금융수수료 · 대리점수당
   [2] 창 — 출고월(기본 = 정산서 달) · 검색 · 체크는 좁혀도 남는다 · 이미 있는 고객은 못 고른다 · 셈 글
-  [3] 넣기 — 체크한 고객만(출고일 빠른 차례) · 대리점수당 줄 함께 · 자동 저장 · 취소하면 그대로
-  [4] 예전에 불러온 고객 — 다시 [자동 불러오기] 하면 대리점수당 줄만 더해진다
+  [3] 넣기 — 체크한 고객만(출고일 빠른 차례) · 한 고객 한 줄(v1.77.0 수수료 = 금융수수료 + 대리점수당) · 자동 저장
+  [4] v1.77.0 예전(v1.75~1.76)에 따로 들어간 '차종 (대리점수당)' 줄 — 불러오기를 누르면 고객 줄 수수료에 합친다
   [5] v1.76.0 출고일 '미정' 고객 — 어느 달을 골라도 함께 보이고 체크해 넣을 수 있다
   [6] v1.76.0 표에서 오른쪽 단추 → '한 줄 삭제'(누른 줄 전체) · 되돌리기
 검사 자료는 모두 지어낸 것이다.
@@ -68,9 +68,9 @@ ok("고객명 있는 줄 모두 · 출고일 늦은 차례 · 출고일 없는 �
 g = ch[1]
 ok("금융수수료 · 대리점수당 · 출고월", g["fee"] == 1200000 and g["incentive"] == 300000 and g["month"] == "2026-12"
    and ch[-1]["month"] == "" and ch[-1]["date"] is None)
-ok("넣을 줄 — 금융수수료 줄 + 대리점수당 줄", [(i["car_model"], i["fee"], i["product"]) for i in g["items"]]
-   == [("BMW 520i", 1200000, "렌트"), ("BMW 520i (대리점수당)", 300000, "")])
-ok("대리점수당이 없으면 한 줄", len(ch[2]["items"]) == 1)
+ok("넣을 줄 — 한 고객 한 줄 · 수수료 = 금융수수료 + 대리점수당(v1.77.0)",
+   [(i["car_model"], i["fee"], i["product"]) for i in g["items"]] == [("BMW 520i", 1500000, "렌트")])
+ok("대리점수당이 없으면 금융수수료만", [i["fee"] for i in ch[2]["items"]] == [850000])
 ok("이상한 날짜도 멈추지 않는다", st.customer_choices([{"customer": "x", "deliver_date": "모름"}])[0]["date"] is None)
 
 print("[2] 창")
@@ -88,7 +88,8 @@ ok("이미 정산서에 있는 고객 — '이미 있음' · 체크 못 함", it
    and not (it.flags() & Qt.ItemIsUserCheckable))
 ok("처음엔 아무도 안 고름 · [불러오기] 꺼짐", not d.checked and not d.btn_ok.isEnabled())
 d.tbl.item(shown().index("가나상사"), 0).setCheckState(Qt.Checked)
-ok("체크하면 셈 글 · 단추 글", d.checked == {1} and "1명 고름" in d.lbl_count.text() and "대리점수당 1줄" in d.lbl_count.text()
+ok("체크하면 셈 글 · 단추 글", d.checked == {1} and "1명 고름" in d.lbl_count.text() and "대리점수당 합산 1명" in d.lbl_count.text()
+   and d.tbl.item(shown().index("가나상사"), 9).text() == "1,500,000"
    and d.btn_ok.isEnabled() and d.btn_ok.text() == "불러오기 (1명)", d.lbl_count.text())
 d.cb_month.setCurrentIndex(d.cb_month.findData("2026-11"))
 ok("다른 달로 바꾸면 그 달 + 미정", shown() == ["지난달", "미정고객"])
@@ -115,9 +116,9 @@ ok("미정만 볼 때는 모두 체크에 든다", d.checked == {1, 4})
 d.set_checked(4, False)
 d.cb_month.setCurrentIndex(d.cb_month.findData("2026-12"))
 d.set_checked(3)
-ok("넣을 줄 — 출고일 빠른 차례(11월 → 12월) · 대리점수당 줄 함께",
-   [(i["customer"], i["car_model"]) for i in d.chosen_items()]
-   == [("지난달", "아반떼"), ("지난달", "아반떼 (대리점수당)"), ("가나상사", "BMW 520i"), ("가나상사", "BMW 520i (대리점수당)")])
+ok("넣을 줄 — 출고일 빠른 차례(11월 → 12월) · 한 고객 한 줄",
+   [(i["customer"], i["car_model"], i["fee"]) for i in d.chosen_items()]
+   == [("지난달", "아반떼", 500000), ("가나상사", "BMW 520i", 1500000)])
 d.close()
 
 
@@ -183,11 +184,11 @@ ok("[취소] 면 그대로", ed.items == before and plan["seen"] is not None)
 plan["result"] = QDialog.Accepted
 ed.pick_customers()
 names = [(x["customer"], x["car_model"], x["fee"]) for x in ed.items if not st.is_blank(x)]
-ok("체크한 고객만(다른 달도) · 대리점수당 줄 함께", names == [("이순신", "벤츠 E300", 900000), ("지난달", "아반떼", 400000),
-                                                ("지난달", "아반떼 (대리점수당)", 100000)], names)
-ok("넣었다는 글", "1명을 넣었습니다(대리점수당 1줄 포함)" in ed.lbl_msg.text(), ed.lbl_msg.text())
-ok("대수 — 대리점수당 줄은 차량 대수에 안 든다(2대)", ed.calc["cars"] == 2)
-ok("자동 저장", pump(lambda: staff.saved, ms=5000) and len(staff.saved[-1][2]["items"]) == 3)
+ok("체크한 고객만(다른 달도) · 한 줄 · 수수료 합산", names == [("이순신", "벤츠 E300", 900000), ("지난달", "아반떼", 500000)],
+   names)
+ok("넣었다는 글", "1명을 넣었습니다" in ed.lbl_msg.text(), ed.lbl_msg.text())
+ok("대수 2대 · 수수료 합계에 대리점수당도", ed.calc["cars"] == 2 and ed.calc["ag"] == 1400000, ed.calc["ag"])
+ok("자동 저장", pump(lambda: staff.saved, ms=5000) and len(staff.saved[-1][2]["items"]) == 2)
 ed.pick_customers()
 ok("다시 열면 넣은 고객은 '이미 있음'", plan["seen"].have[[c["customer"] for c in plan["seen"].choices].index("지난달")])
 plan["pick"] = []
@@ -197,25 +198,51 @@ ed.pick_customers()
 ok("아무도 안 고르면 그대로", len(ed.items) == n0)
 w.close()
 
-print("[4] 예전에 불러온 고객")
-old = Fake({"id": "e1", "role": "staff"}, [{"customer": "가나상사", "car_model": "BMW 520i", "fee": 1200000,
-                                            "supplies": 50000, "product": "렌트"}])
+print("[4] 예전에 따로 들어간 대리점수당 줄 합치기(v1.77.0)")
+TWO = [{"customer": "가나상사", "car_model": "BMW 520i", "fee": 1200000, "supplies": 50000, "product": "렌트"},
+       {"customer": "가나상사", "car_model": "BMW 520i (대리점수당)", "fee": 300000},
+       {"customer": "기타", "car_model": "", "fee": 70000},
+       {"customer": "짝없음", "car_model": "K3 (대리점수당)", "fee": 10000}]
+out, n = st.fold_incentive_rows(st.clean_items(TWO))
+rows = [(x["customer"], x["car_model"], x["fee"], x["supplies"]) for x in out if not st.is_blank(x)]
+ok("고객 줄 수수료에 더하고 대리점수당 줄은 지운다 · 고쳐 둔 용품비 그대로 · 짝 없는 줄 · 다른 줄은 그대로",
+   n == 1 and rows == [("가나상사", "BMW 520i", 1500000, 50000), ("기타", "", 70000, 0), ("짝없음", "K3 (대리점수당)", 10000, 0)],
+   rows)
+ok("다섯 줄 유지", len(out) == 5)
+ok("두 번 해도 그대로", st.fold_incentive_rows(out) == (out, 0))
+up = st.clean_items([{"customer": "가나상사", "car_model": "BMW 520i (대리점수당)", "fee": 300000, "payback": 20000},
+                     {"customer": "가나상사", "car_model": "BMW520i", "fee": 1200000, "product": "렌트"}])
+o2, n2 = st.fold_incentive_rows(up)
+ok("대리점수당 줄이 위에 있어도 · 띄어쓰기 달라도 · 그 줄에 적은 페이백도 더한다", n2 == 1
+   and [(x["car_model"], x["fee"], x["payback"]) for x in o2 if not st.is_blank(x)] == [("BMW520i", 1500000, 20000)])
+ok("상품이 적힌 줄은 대리점수당 줄로 보지 않는다", st.fold_incentive_rows(st.clean_items(
+    [TWO[0], dict(TWO[1], product="렌트")]))[1] == 0)
+
+old = Fake({"id": "e1", "role": "staff"}, TWO[:2])
 w2 = sv.SettleWindow(old, customer_source=lambda: CUST, parse_date=sheets.parse_date)
 e2 = w2.editor
 e2.month = "2026-12"
 e2.load("e1", "2026-12")
 pump(lambda: e2.loaded)
+ok("열기만 해서는 바꾸지 않는다", len([x for x in e2.items if not st.is_blank(x)]) == 2)
 e2.import_customers()
-rows = [(x["customer"], x["car_model"], x["supplies"]) for x in e2.items if not st.is_blank(x)]
-ok("자동 불러오기 — 고쳐 둔 줄은 그대로 · 대리점수당 줄은 그 고객 줄 바로 아래 · 이순신은 빈 줄에",
-   rows == [("가나상사", "BMW 520i", 50000), ("가나상사", "BMW 520i (대리점수당)", 0), ("이순신", "벤츠 E300", 0)], rows)
-ok("줄 수 — 빈 줄을 하나 쓰고 다섯 줄 유지", len(e2.items) == 5, len(e2.items))
-full = [dict(st.blank_item(), customer=f"고객{i}", fee=1) for i in range(5)] + [
-    dict(st.blank_item(), customer="가나상사", car_model="BMW520i", fee=5)]
-out, a, _s = st.merge_customers(full[:2] + [full[5]] + full[2:5], st.customer_items(CUST[0]))
-ok("빈 줄이 없어도 바로 아래에 끼운다(띄어쓰기 달라도 같은 차)", a == 1 and out[3]["car_model"] == "BMW 520i (대리점수당)"
-   and len(out) == 7, [x["customer"] for x in out])
+rows = [(x["customer"], x["car_model"], x["fee"], x["supplies"]) for x in e2.items if not st.is_blank(x)]
+ok("[자동 불러오기] — 두 줄이 한 줄로(수수료 합산 · 용품비 그대로) · 새 고객(이순신)은 빈 줄에",
+   rows == [("가나상사", "BMW 520i", 1500000, 50000), ("이순신", "벤츠 E300", 850000, 0)], rows)
+ok("글에 합친 것도", "대리점수당 1줄은 고객 줄에 합침" in e2.lbl_msg.text(), e2.lbl_msg.text())
+ok("자동 저장", pump(lambda: old.saved, ms=5000) and len(old.saved[-1][2]["items"]) == 2)
 w2.close()
+old2 = Fake({"id": "e1", "role": "staff"}, TWO[:2])
+w4 = sv.SettleWindow(old2, customer_source=lambda: CUST, parse_date=sheets.parse_date)
+e4 = w4.editor
+e4.month = "2026-12"
+e4.load("e1", "2026-12")
+pump(lambda: e4.loaded)
+plan["pick"], plan["result"] = [], QDialog.Rejected
+e4.pick_customers()
+ok("[수동 불러오기] 를 눌러도 합친다(창을 닫아도)", [(x["fee"]) for x in e4.items if not st.is_blank(x)] == [1500000])
+plan["result"] = QDialog.Accepted
+w4.close()
 
 print("[5] 미정 고객 넣기(v1.76.0)")
 staff3 = Fake({"id": "e1", "role": "staff"}, [])
