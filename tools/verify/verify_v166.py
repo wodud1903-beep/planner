@@ -22,6 +22,7 @@ _os.chdir(_ROOT / "python")
 import json
 import os
 import tempfile
+import time
 from datetime import date, time as dtime
 
 PC_A, PC_B = tempfile.mkdtemp(), tempfile.mkdtemp()
@@ -301,10 +302,13 @@ ok("올린 뒤 다시 읽어 남의 것과 합쳐 다시 올린다", {"A 동시"
 
 # ---------------------------------------------------------------- [8]
 print("[8] PC 시계가 틀려도")
-itemsync.note_server_date("Mon, 14 Dec 2026 00:00:00 GMT")
-ok("서버와 차이가 크면 맞춘다", abs(itemsync.SKEW) > 120)
-itemsync.SKEW = 0.0
 from email.utils import formatdate  # noqa: E402
+# 날짜를 박아 두면 7일 뒤부터 '말이 안 되는 값'이 된다 — 늘 지금에서 잰다
+itemsync.note_server_date(formatdate(time.time() + 3600, usegmt=True))
+ok("서버와 차이가 크면 맞춘다", abs(itemsync.SKEW - 3600) < 30, itemsync.SKEW)
+itemsync.SKEW = 0.0
+itemsync.note_server_date(formatdate(time.time() + 8 * 86400, usegmt=True))
+ok("7일 넘게 벌어지면 고장난 값으로 보고 쓰지 않는다", itemsync.SKEW == 0.0)
 itemsync.note_server_date(formatdate(usegmt=True))
 ok("차이가 작으면 그대로", itemsync.SKEW == 0.0)
 itemsync.note_server_date("고장난 머리글")

@@ -978,7 +978,7 @@ def _aim(frm, to, power):
 _fr, _fin, _hits = cm.simulate(b0, 0, *_aim((180, 330), (300, 250), 0.6))
 ok("흰 공으로 빨간 공을 맞히면 맞힌 공에 그 빨간 공", _hits[:1] == [2] and len(_fr) > 10)
 ok("같은 수는 같은 결과", cm.simulate(b0, 0, *_aim((180, 330), (300, 250), 0.6), frames=False)[1:] == (_fin, _hits))
-_, _fw, _hw = cm.simulate(b0, 0, 0.0, -cm.MAXV * 0.5)
+_, _fw, _hw = cm.simulate(b0, 0, 0.0, -825.0)          # 끝 자리를 보므로 최대 세기와 상관없는 빠르기
 _wb = next(t for t in _fw if t["id"] == 0)
 ok("쿠션에 맞으면 튕겨 테이블 안에 남는다", _hw == [] and cm.R <= _wb["y"] <= cm.H - cm.R and _wb["y"] > 100, _wb)
 ok("모든 공은 늘 테이블 안", all(cm.R - 0.5 <= t["x"] <= cm.W - cm.R + 0.5 and cm.R - 0.5 <= t["y"] <= cm.H - cm.R + 0.5
@@ -1024,13 +1024,17 @@ _pf = cm.predict(_fd, 0, cm.MAXV * 0.5, 0.0, spin=(0, -1))
 ok("예상 — 끌어치기면 맞은 뒤 수구가 뒤로 오는 길", _pf["me_after"][-1][0] < _pf["contact"][0] - 150, _pf["me_after"][-1])
 _tb = [{"id": 0, "c": "white", "x": 500.0, "y": 400.0, "a": True}, {"id": 1, "c": "yellow", "x": 950.0, "y": 450.0, "a": True},
        {"id": 2, "c": "red", "x": 60.0, "y": 60.0, "a": True}, {"id": 3, "c": "red", "x": 60.0, "y": 440.0, "a": True}]
-_r0 = cm.simulate(_tb, 0, 0.0, -cm.MAXV * 0.4, frames=False, spin=(0, 0))[1][0]
-_rr = cm.simulate(_tb, 0, 0.0, -cm.MAXV * 0.4, frames=False, spin=(1, 0))[1][0]
-_rl = cm.simulate(_tb, 0, 0.0, -cm.MAXV * 0.4, frames=False, spin=(-1, 0))[1][0]
+_r0 = cm.simulate(_tb, 0, 0.0, -660.0, frames=False, spin=(0, 0))[1][0]
+_rr = cm.simulate(_tb, 0, 0.0, -660.0, frames=False, spin=(1, 0))[1][0]
+_rl = cm.simulate(_tb, 0, 0.0, -660.0, frames=False, spin=(-1, 0))[1][0]
 ok("쿠션 — 오른쪽 회전은 오른쪽으로 · 왼쪽 회전은 왼쪽으로 더 꺾인다(가운데는 곧게)", abs(_r0["x"] - 500) < 1
    and _rr["x"] > 600 and _rl["x"] < 400 and abs((_rr["x"] - 500) + (_rl["x"] - 500)) < 1, (_r0, _rr, _rl))
-_pp = cm.predict(_tb, 0, 0.0, -cm.MAXV * 0.4, spin=(1, 0))["path"]
+_pp = cm.predict(_tb, 0, 0.0, -660.0, spin=(1, 0))["path"]
 ok("예상 길도 회전만큼 꺾인다(움직임과 거의 같은 자리)", len(_pp) >= 3 and abs(_pp[2][0] - _rr["x"]) < 15, _pp[:3])
+_fm = cm.simulate(_tb, 0, 0.0, -cm.MAXV, spin=(1, 0))[0]
+_pm = cm.predict(_tb, 0, 0.0, -cm.MAXV, spin=(1, 0))["path"]
+ok("최대 세기에서도 예상 길의 꺾이는 점을 실제로 지난다", len(_pm) >= 4 and all(
+    min(_m.hypot(f[0][0] - x_, f[0][1] - y_) for f in _fm) < cm.R for x_, y_ in _pm), _pm)
 ok("회전은 같은 수면 같은 결과", cm.simulate(_tb, 0, 30.0, -cm.MAXV * 0.9, frames=False, spin=(0.4, -0.7))
    == cm.simulate(_tb, 0, 30.0, -cm.MAXV * 0.9, frames=False, spin=(0.4, -0.7)))
 _lk = [cm.simulate(_tb, 0, vx_, -cm.MAXV, frames=False, spin=sp_)[1] for vx_ in (0.0, 700.0, -900.0)
@@ -1112,7 +1116,7 @@ flc.message.emit("omok-room-c1", "room", dict(gc_, status="done", winner=A, turn
 app.processEvents()
 ok(f"{cm.TARGET}점이면 끝 — 승리 화면 · 마지막 공 '득점'", winC.fx.isVisible() and "득점" in winC.lbl_players.text()
    and f"{cm.TARGET}점" in winC.lbl_players.text(), winC.lbl_players.text())
-ok("v1.62 — 세기 최대 1650(+50%) · 5점 먼저", cm.MAXV == 1650.0 and cm.TARGET == 5)
+ok("v1.78 — 세기 최대 1980(v1.62 의 1650 에서 +20%) · 5점 먼저", cm.MAXV == 1980.0 and cm.TARGET == 5)
 winC.fx.dismiss()
 opp_from = callC[2]["result"]
 flc.message.emit("omok-room-c1", "room", dict(gc_, status="playing", winner=None, turn="b",

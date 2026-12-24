@@ -131,7 +131,7 @@ export const alive = (st: Stone[], c: string) => st.filter((t) => t.a && t.c ===
 export const BIL_W = 1000;
 export const BIL_H = 500;
 export const BIL_R = 14;
-export const BIL_MAXV = 2000;            // 받아 주는 가장 센 빠르기(PC 는 v1.62~ 1650 · 옛 판 1100 — 여유를 둔다)
+export const BIL_MAXV = 2000;            // 받아 주는 가장 센 빠르기(PC 는 v1.78~ 1980 · v1.62~ 1650 · 옛 판 1100)
 export const BIL_TARGET = 5;             // v1.62 — 10 → 5
 export const BIL_CUE: Record<string, number> = { b: 0, w: 1 };
 export type Ball = { id: number; c: string; x: number; y: number; a: boolean };
