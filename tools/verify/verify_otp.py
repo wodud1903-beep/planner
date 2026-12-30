@@ -55,6 +55,24 @@ cases = {
 got = {k: otp.extract_code(k) for k in cases}
 ok("인증·승인·코드 뒤 숫자 · 괄호 안 숫자 · 전화번호는 아님", got == cases,
    {k[:20]: v for k, v in got.items() if v != cases[k]})
+more = {
+    "G-482913 is your Google verification code.": ("482913", ""),
+    "WhatsApp 코드: 482-913": ("482913", ""),
+    "[Web발신] 인증번호 [482913]": ("482913", ""),
+    "가입 확인 문의 1588-1234": ("", ""),
+    "승인 50000원 가상마트": ("", ""),
+    "확인 2026-12-30 까지": ("", ""),
+    "[가상은행] 인증번호 4821": ("4821", "가상은행"),
+}
+got = {k: (otp.extract_code(k), otp.sender_of(k)) for k in more}
+ok("v1.84 — G-482913 · 482-913 도 읽고, 대표번호 · 금액 · 날짜는 인증번호가 아니다", got == more,
+   {k: v for k, v in got.items() if v != more[k]})
+from datetime import datetime as _dt  # noqa: E402
+_t = lambda h, m: _dt(2026, 11, 10, h, m).timestamp()  # noqa: E731
+_r = otp.rows_of([[D, "수신문자", "인증번호 482913"]])
+ok("자정 직전에 온 문자를 0시 몇 분에 읽어도 띄운다", [x["code"] for x in otp.items_of(_r, date(2026, 11, 10), otp.near_day(_t(0, 1)))] == ["482913"]
+   and otp.near_day(_t(23, 55)) == date(2026, 11, 11) and otp.near_day(_t(0, 10)) is None
+   and otp.items_of(_r, date(2026, 11, 10), otp.near_day(_t(9, 0))) == [])
 ok("보낸 곳 — [Web발신] 말고 첫 대괄호", otp.sender_of(KB) == "KB캐피탈" and otp.sender_of(LOGIN) == "")
 
 print("[2] 시트 줄 → 문자 · 새로 온 줄 가리기")

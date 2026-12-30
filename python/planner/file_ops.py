@@ -57,6 +57,12 @@ def unique_path(folder: str, name: str) -> str:
     return p
 
 
+def _under(a: str, b: str, sep: str) -> bool:
+    """b 가 a 와 같거나 그 안인가. ⚠️ 드라이브 맨 위(Z:\\)는 이미 '\\' 로 끝난다 — 하나 더 붙여 견주면
+    그 안의 모든 것이 '밖' 이 되어, 지우기 · 이름 바꾸기가 거절되고 옮기기가 복사로 처리됐다(v1.84)."""
+    return b == a or b.startswith(a.rstrip(sep) + sep)
+
+
 def inside(folder: str, path: str) -> bool:
     """path 가 folder 안에 있는가 (창고 밖을 건드리지 않게).
 
@@ -66,7 +72,7 @@ def inside(folder: str, path: str) -> bool:
     try:
         a = os.path.normcase(os.path.abspath(folder))
         b = os.path.normcase(os.path.abspath(path))
-        return b == a or b.startswith(a + os.sep)
+        return _under(a, b, os.sep)
     except Exception:
         return False
 
@@ -212,7 +218,52 @@ def make_folder(parent: str, name: str) -> str:
     return target
 
 
-def copy_in(sources: list, folder: str) -> tuple:
+class Cancelled(Exception):
+    """복사하다 사용자가 [취소] 를 눌렀다."""
+
+
+def total_size(paths: list) -> int:
+    """넣을 것 전부의 크기(바이트) — 진행 창을 띄울지 · 몇 % 인지 보려고."""
+    n = 0
+    for p in paths:
+        try:
+            if os.path.isdir(p):
+                for base, _d, files in os.walk(p):
+                    for f in files:
+                        try:
+                            n += os.path.getsize(os.path.join(base, f))
+                        except OSError:
+                            pass
+            else:
+                n += os.path.getsize(p)
+        except OSError:
+            pass
+    return n
+
+
+def _copy_file(src, dst, tick=None):
+    """한 파일 복사. tick(바이트) 을 주면 조금씩 나눠 옮기며 부른다(취소하면 tick 이 Cancelled 를 낸다)."""
+    if tick is None:
+        return shutil.copy2(src, dst)
+    try:
+        with open(src, "rb") as a, open(dst, "wb") as b:
+            while True:
+                buf = a.read(4 * 1024 * 1024)
+                if not buf:
+                    break
+                b.write(buf)
+                tick(len(buf))
+        shutil.copystat(src, dst)
+    except BaseException:
+        try:
+            os.remove(dst)                  # 반쯤 옮긴 서류를 남기지 않는다
+        except OSError:
+            pass
+        raise
+    return dst
+
+
+def copy_in(sources: list, folder: str, tick=None) -> tuple:
     """바깥에서 끌어다 놓은 파일·폴더를 이 폴더로 복사한다.
 
     (넣은 경로 목록, 안 된 것 설명 목록) 을 돌려준다. 하나가 실패해도 나머지는
@@ -236,10 +287,17 @@ def copy_in(sources: list, folder: str) -> tuple:
             name = os.path.basename(src.rstrip("\\/"))
             target = unique_path(folder, name)
             if os.path.isdir(src):
-                shutil.copytree(src, target)
+                try:
+                    shutil.copytree(src, target, copy_function=lambda a, b, **_k: _copy_file(a, b, tick))
+                except Cancelled:
+                    shutil.rmtree(target, ignore_errors=True)
+                    raise
             else:
-                shutil.copy2(src, target)
+                _copy_file(src, target, tick)
             done.append(target)
+        except Cancelled:
+            failed.append("[취소] 를 눌러 나머지는 넣지 않았습니다")
+            break
         except Exception as e:
             failed.append(f"{os.path.basename(src)} — {e}")
     return done, failed
@@ -299,14 +357,37 @@ def save_bytes(data: bytes, folder: str, name: str) -> str:
     return target
 
 
+IMG_EXT = (".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp", ".tif", ".tiff", ".heic")
+
+
 def with_ext(name: str, ext: str) -> str:
-    """확장자가 없으면 붙여 준다('신분증' → '신분증.png')."""
+    """그림 확장자가 없으면 붙여 준다('신분증' → '신분증.png').
+
+    ⚠️ 마침표 뒤를 무조건 확장자로 보지 않는다 — '2026.12.30 신분증' 이 '2026.12.png' 로 잘렸다(v1.84)."""
     name = (name or "").strip()
     if not name:
         return name
-    if os.path.splitext(name)[1]:
+    if os.path.splitext(name)[1].lower() in IMG_EXT:
         return name
-    return name + ext
+    return name.rstrip(".") + ext
+
+
+# 이름을 바꿀 때 '확장자를 일부러 바꾼 것' 으로 볼 것들
+_KNOWN_EXT = IMG_EXT + (".pdf", ".hwp", ".hwpx", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".txt", ".csv", ".zip")
+
+
+def keep_ext(old: str, new: str) -> tuple:
+    """이름 바꾸기 — (쓸 이름, 확장자를 일부러 바꿨나). 확장자를 빠뜨리면 원래 것을 붙인다."""
+    new = (new or "").strip().rstrip(".")
+    ext = os.path.splitext(old or "")[1]
+    if not ext or not new:
+        return new, False
+    got = os.path.splitext(new)[1].lower()
+    if got == ext.lower():
+        return new, False
+    if got in _KNOWN_EXT:
+        return new, True
+    return new + ext, False
 
 
 # ---------------------------------------------------------------------------

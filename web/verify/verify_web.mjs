@@ -3484,19 +3484,19 @@ if (mine("34")) {
   await pS.evaluate(() => dispatchEvent(new Event("pagehide")));
   for (let i = 0; i < 20 && logS.filter((x) => x[0] === "st_save_settlement").length === nClose; i++) await pS.waitForTimeout(100);
   ok("화면을 닫으면 바로 저장", logS.filter((x) => x[0] === "st_save_settlement").at(-1)[4].memo === "닫기 전 메모");
-  // [저장] — 묻지 않고 바로 저장 + 제출완료(v1.79.0)
+  // [저장] — 묻지 않고 바로 저장 + 저장완료(v1.79.0)
   const asked = [];
   pS.on("dialog", (d) => { asked.push(d.message()); d.accept(); });
   await pS.waitForTimeout(300);
   await pS.locator(".stl button[data-k=save]").click();
   for (let i = 0; i < 20 && !logS.some((x) => x[0] === "st_save_settlement" && x[4].status === "submitted"); i++) await pS.waitForTimeout(100);
   const sub = logS.filter((x) => x[0] === "st_save_settlement" && x[4].status === "submitted");
-  ok("[저장] → 묻지 않고 바로 submitted(제출완료) · 상태만 보낸다", sub.length === 1 && !asked.length
+  ok("[저장] → 묻지 않고 바로 submitted(저장완료) · 상태만 보낸다", sub.length === 1 && !asked.length
      && JSON.stringify(sub[0][4]) === '{"status":"submitted"}', JSON.stringify([asked, sub.map((x) => x[4])]));
   await pS.waitForTimeout(300);
-  ok("저장했다는 글 · 제출완료 표시 · 안내", (await pS.locator('[data-c="state"]').innerText()).includes("관리자 화면에 바로")
-     && (await pS.locator('.stl [data-c="badge"]').innerText()).trim() === "제출완료"
-     && (await pS.locator(".stl .stl-notice").innerText()).includes("저장(제출)한 정산서"),
+  ok("저장했다는 글 · 저장완료 표시 · 안내", (await pS.locator('[data-c="state"]').innerText()).includes("관리자 화면에 바로")
+     && (await pS.locator('.stl [data-c="badge"]').innerText()).trim() === "저장완료"
+     && (await pS.locator(".stl .stl-notice").innerText()).includes("저장한 정산서"),
      await pS.locator('[data-c="state"]').innerText());
   ok("[저장] 은 제출한 뒤에도 그대로 · 화면의 값도 그대로", await pS.locator(".stl button[data-k=save]").count() === 1
      && (await pS.locator(".stl textarea[data-f=memo]").inputValue()) === "닫기 전 메모");
@@ -3610,20 +3610,20 @@ if (mine("35")) {
      && /자동 새로고침 · \d\d:\d\d:\d\d/.test(await p.locator('#va [data-c="live"]').innerText()),
      await p.locator('#va [data-c="live"]').innerText());
 
-  // [저장] — 묻지 않고 바로 · 제출완료 · 관리자에게 바로
+  // [저장] — 묻지 않고 바로 · 저장완료 · 관리자에게 바로
   await p.locator("#vs button[data-k=save]").click();
   await wait(() => window.T.db.saved.some((x) => x[2].status === "submitted"));
   sv = await saved();
-  ok("[저장] — 묻지 않고 바로 · 상태(제출완료)만 보낸다", JSON.stringify(sv.at(-1)[2]) === '{"status":"submitted"}'
+  ok("[저장] — 묻지 않고 바로 · 상태(저장완료)만 보낸다", JSON.stringify(sv.at(-1)[2]) === '{"status":"submitted"}'
      && (await p.evaluate(() => window.confirmed.length)) === 0, JSON.stringify(sv.at(-1)[2]));
-  ok("저장했다는 글 · 제출완료 · 안내 · [저장] 은 그대로",
+  ok("저장했다는 글 · 저장완료 · 안내 · [저장] 은 그대로",
      await wait(() => document.querySelector('#vs [data-c="state"]').innerText.includes("관리자 화면에 바로"))
-     && (await p.locator('#vs [data-c="badge"]').innerText()).trim() === "제출완료"
-     && (await p.locator("#vs .stl-notice").innerText()).includes("저장(제출)한 정산서")
+     && (await p.locator('#vs [data-c="badge"]').innerText()).trim() === "저장완료"
+     && (await p.locator("#vs .stl-notice").innerText()).includes("저장한 정산서")
      && await p.locator("#vs button[data-k=save]").count() === 1, await p.locator('#vs [data-c="state"]').innerText());
   ok("저장한 뒤에도 쓴 값은 그대로", (await p.locator('#vs input[data-r="0"][data-f="customer"]').inputValue()) === "가나상사"
      && (await p.locator('#vs input[data-r="0"][data-f="fee"]').inputValue()) === "1,000,000");
-  ok("관리자 현황 — 바로 '제출완료' 로", await wait(() => document.querySelector("#va tr[data-eid=e1]").innerText.includes("제출완료")),
+  ok("관리자 현황 — 바로 '저장완료' 로", await wait(() => document.querySelector("#va tr[data-eid=e1]").innerText.includes("저장완료")),
      await sumRow("e1"));
   const t1 = (await sheet("e1")).s.updated_at;
   await p.locator("#vs button[data-k=save]").click();
@@ -3695,7 +3695,7 @@ if (mine("35")) {
   ok("받아 와도 늘려 둔 줄 수는 그대로", await wait(() => document.querySelector("#vs input[data-f=promo_amount]").value === "70,000")
      && await p.locator("#vs tr[data-r]").count() === 10);
 
-  // 관리자 — 다른 직원 것은 상태를 건드리지 않는다 · 내 정산서는 [저장] → 제출완료
+  // 관리자 — 다른 직원 것은 상태를 건드리지 않는다 · 내 정산서는 [저장] → 저장완료
   n0 = (await saved()).length;
   await p.locator("#va button[data-k=save]").click();
   await p.waitForTimeout(300);
@@ -3711,7 +3711,7 @@ if (mine("35")) {
   await p.waitForFunction(() => /박팀장/.test(document.querySelector("#va").innerText) && document.querySelector('#va input[data-r="0"]'));
   await p.locator('#va input[data-r="0"][data-f="customer"]').fill("팀장 고객");
   await p.locator("#va button[data-k=save]").click();
-  ok("관리자(팀장) 본인 정산서 — [저장] 하면 제출완료(예전엔 단추가 없어 늘 작성중)",
+  ok("관리자(팀장) 본인 정산서 — [저장] 하면 저장완료(예전엔 단추가 없어 늘 작성중)",
      await wait(([k]) => window.T.db.sheets[k] && window.T.db.sheets[k].s.status === "submitted", ["a1" + month])
      && (await sheet("a1")).items[0].customer === "팀장 고객");
 
@@ -3744,6 +3744,141 @@ if (mine("35")) {
   const q1 = await p.evaluate(() => [window.T.db.gets, window.T.db.months]);
   await p.waitForTimeout(600);
   ok("떼면(detach) 멈춘다", JSON.stringify(await p.evaluate(() => [window.T.db.gets, window.T.db.months])) === JSON.stringify(q1));
+  await c.close();
+}
+
+if (mine("37")) {
+  console.log("\n[37] v1.84 — 직원 정산: 같은 곳을 두 곳에서 고쳤을 때 · 넘어갈 때 저장 실패 · 지운 줄 글");
+  const c = await browser.newContext({ viewport: { width: 1500, height: 1000 }, timezoneId: "Asia/Seoul" });
+  await c.route("**/accounts.google.com/**", (r) => r.abort());
+  const p = await page(c);
+  await p.goto(s2.url + "#/agenda");
+  const month = await p.evaluate(async () => {
+    const m = await import("./js/settle.js");
+    const emp = (id, name, rank, role = "staff") => ({ id, name, rank, role, rate: 0.5, desk_fee: 400000, active: true, team: 1 });
+    const db = { n: 0, down: false, lost: false, saved: [], sheets: {},
+                 emps: { a1: emp("a1", "박팀장", "차장", "admin"), e1: emp("e1", "홍길동", "주임"), e2: emp("e2", "김민수", "과장") } };
+    const copy = (x) => JSON.parse(JSON.stringify(x));
+    const raw = (eid, mo) => { const sh = db.sheets[eid + mo];
+      return copy({ employee: db.emps[eid], settlement: sh ? sh.s : null, items: sh ? sh.items : [] }); };
+    const marks = (eid, mo) => { const d = m.shape(raw(eid, mo)); return Object.fromEntries(m.PARTS.map((k) => [k, JSON.stringify(d[k])])); };
+    const bundle = (eid, mo) => ({ ...raw(eid, mo), marks: marks(eid, mo) });
+    const write = (admin, eid, mo, d) => {                 // st_conflict.sql 처럼
+      const was = marks(eid, mo), old = db.sheets[eid + mo] ? copy(db.sheets[eid + mo]) : null, e = db.emps[eid];
+      const sh = db.sheets[eid + mo] || (db.sheets[eid + mo] = { items: [], s: { status: "draft", rate: e.rate,
+        desk_fee: e.desk_fee, promo_level: "미달성", promo_amount: 0, card_payment: "미결제", memo: "" } });
+      for (const k of ["promo_level", "promo_amount", "card_payment", "memo", ...(admin ? ["rate", "desk_fee"] : [])]) if (k in d) sh.s[k] = d[k];
+      if (d.status) sh.s.status = d.status;
+      if ("items" in d) sh.items = copy(d.items);
+      const fin = marks(eid, mo);
+      const bad = Object.keys(d.base || {}).filter((k) => d.base[k] !== was[k] && fin[k] !== was[k]);
+      if (bad.length) {
+        if (old) db.sheets[eid + mo] = old; else delete db.sheets[eid + mo];
+        const err = new m.SettleError("conflict"); err.parts = m.PARTS.filter((k) => bad.includes(k)); throw err;
+      }
+      sh.s.updated_at = new Date(Date.UTC(2026, 11, 30, 5, 0, ++db.n)).toISOString();
+      if (db.lost) { db.lost = false; throw new m.SettleError("net"); }
+      return bundle(eid, mo);
+    };
+    const api = (id) => ({
+      me: db.emps[id], isAdmin: db.emps[id].role === "admin",
+      login: async () => db.emps[id], reset() {}, check: async () => true,
+      get: async (eid, mo) => { if (db.down) throw new m.SettleError("net"); return bundle(eid || id, mo); },
+      adminMonth: async (mo) => { if (db.down) throw new m.SettleError("net"); return ["a1", "e1", "e2"].map((x) => bundle(x, mo)); },
+      save: async (eid, mo, d) => { db.saved.push([id, eid, copy(d)]); if (db.down) throw new m.SettleError("net");
+        await new Promise((r) => setTimeout(r, db.slow || 0));
+        return write(db.emps[id].role === "admin", eid || id, mo, d); },
+    });
+    const box = document.createElement("div");
+    box.style.cssText = "position:absolute;left:0;top:0;z-index:99999;width:1450px;min-height:100vh;background:#fff;color:#111";
+    box.innerHTML = '<button id="away">밖</button><div id="va" style="width:1400px"></div>';
+    document.body.appendChild(box);
+    window.T = { m, db, write, boss: m.mount(document.getElementById("va"), { api: api("a1"), autosaveMs: 80, pollMs: 0 }) };
+    window.confirmed = []; window.answer = false;
+    window.confirm = (t) => { window.confirmed.push(t); return window.answer; };
+    return m.thisMonth();
+  });
+  const wait = async (fn, arg, ms = 4000) => p.waitForFunction(fn, arg, { timeout: ms }).then(() => true, () => false);
+  const sheet = (eid) => p.evaluate(([e, mo]) => window.T.db.sheets[e + mo], [eid, month]);
+  const cus = (r) => p.locator(`#va input[data-r="${r}"][data-f="customer"]`);
+  const row = (x) => ({ db_route: "", finance: "", product: "", customer: x, car_model: "", car_price: 0, fee: 0, supplies: 0, payback: 0, deduction: 0 });
+  const other = (d) => p.evaluate(([mo, x]) => { window.T.write(true, "e1", mo, x); }, [month, d]);
+  await p.waitForSelector("#va tr[data-eid=e1]");
+  await p.locator("#va tr[data-eid=e1]").click();
+  await p.waitForSelector('#va input[data-r="0"][data-f="customer"]');
+  await cus(0).fill("가나상사");
+  await wait(([k]) => window.T.db.sheets[k], ["e1" + month]);
+  ok("처음 저장 — 본 표(base)를 고친 부분만 같이 보낸다", JSON.stringify(Object.keys((await p.evaluate(() => window.T.db.saved))[0][2].base)) === '["items"]');
+  await cus(1).fill("다라");
+  ok("내가 잇달아 저장하는 것은 다투지 않는다", await wait(([k]) => window.T.db.sheets[k].items.length === 2, ["e1" + month])
+     && await p.locator('#va [data-c="clash"]').isHidden());
+
+  await other({ items: [row("직원이 고침")] });
+  await other({ promo_amount: 5000 });
+  await p.locator("#va textarea[data-f=memo]").fill("내 메모");
+  await cus(2).fill("마바");
+  ok("다른 곳에서 같은 줄을 고쳤으면 저장하지 않고 묻는다", await wait(() => !document.querySelector('#va [data-c="clash"]').hidden)
+     && (await p.locator('#va [data-c="clash"] p').innerText()).includes("1번 줄(직원이 고침)")
+     && (await sheet("e1")).items[0].customer === "직원이 고침" && await cus(0).inputValue() === "가나상사",
+     await p.locator('#va [data-c="clash"] p').innerText());
+  let n = await p.evaluate(() => window.T.db.saved.length);
+  await cus(3).fill("사아");
+  await p.waitForTimeout(300);
+  await p.locator("#va button[data-k=sum]").click();
+  await p.waitForTimeout(200);
+  ok("고를 때까지 저장도 · 넘어가기도 멈춘다", await p.evaluate(() => window.T.db.saved.length) === n && await cus(3).inputValue() === "사아");
+  await p.locator('#va button[data-k="mine"]').click();
+  ok("[내 내용으로 저장] — 내 줄 · 메모 · 다른 곳의 프로모션은 그대로",
+     await wait(([k]) => window.T.db.sheets[k].items.length === 4, ["e1" + month]) && (await sheet("e1")).items[0].customer === "가나상사"
+     && (await sheet("e1")).s.memo === "내 메모" && (await sheet("e1")).s.promo_amount === 5000
+     && await p.locator('#va [data-c="clash"]').isHidden());
+  await other({ items: [row("또 고침")] });
+  await p.locator("#va textarea[data-f=memo]").fill("새 메모");
+  await cus(0).fill("내 것");
+  await wait(() => !document.querySelector('#va [data-c="clash"]').hidden);
+  await p.locator('#va button[data-k="theirs"]').click();
+  ok("[다른 곳 내용 불러오기] — 줄은 서버 것 · 겹치지 않은 내 메모는 저장된다",
+     await wait(([k]) => window.T.db.sheets[k].s.memo === "새 메모", ["e1" + month]) && await cus(0).inputValue() === "또 고침"
+     && (await sheet("e1")).items.length === 1 && await p.locator('#va [data-c="clash"]').isHidden());
+
+  // 답을 못 받은 내 저장
+  await p.evaluate(() => { window.T.db.lost = true; });
+  await p.locator("#va textarea[data-f=memo]").fill("답 없음");
+  await wait(() => document.querySelector('#va [data-c="state"]').innerText.includes("저장하지 못했습니다"));
+  await p.locator("#va textarea[data-f=memo]").fill("답 없음 더 씀");
+  ok("답을 못 받은 내 저장과는 다투지 않는다", await wait(([k]) => window.T.db.sheets[k].s.memo === "답 없음 더 씀", ["e1" + month])
+     && await p.locator('#va [data-c="clash"]').isHidden());
+
+  // 지운 줄 글 — 저장 중에도 · 저장된 뒤에도 보인다
+  await p.evaluate(() => { window.T.db.slow = 400; });
+  await cus(0).click();
+  await p.locator("#va button[data-k=del]").click();
+  const st1 = await p.locator('#va [data-c="state"]').innerText();
+  ok("줄을 지우면 '저장 중' 옆에도 되돌리는 법이 보인다", st1.includes("저장 중") && st1.includes("1번 행을 지웠습니다"), st1);
+  await wait(() => document.querySelector('#va [data-c="state"]').innerText.includes("자동 저장됨"));
+  ok("저장된 뒤에도 남아 있다", (await p.locator('#va [data-c="state"]').innerText()).includes("삭제 되돌리기"));
+  await p.locator("#va button[data-k=undo]").click();
+  await wait(([k]) => window.T.db.sheets[k].items.length === 1, ["e1" + month]);
+  ok("되돌리면 글도 사라진다", !(await p.locator('#va [data-c="state"]').innerText()).includes("지웠습니다"));
+  await p.evaluate(() => { window.T.db.slow = 0; });
+  await p.waitForTimeout(500);
+
+  // 넘어갈 때 저장 실패
+  await p.evaluate(() => { window.T.db.down = true; });
+  await cus(1).fill("마지막 줄");
+  await p.locator("#va button[data-k=next]").click();
+  ok("저장하지 못하면 넘어가지 않고 묻는다 · 고친 것은 그대로", await wait(() => window.confirmed.length === 1)
+     && (await p.evaluate(() => window.confirmed[0])).includes("넘어갈까요") && await cus(1).inputValue() === "마지막 줄"
+     && await p.evaluate((mo) => window.T.boss.state.month === mo, month));
+  await p.evaluate(() => { window.T.db.down = false; });
+  await p.locator("#va select[data-k=emp]").selectOption("e2");
+  ok("서버가 돌아오면 저장하고 넘어간다", await wait(() => window.T.boss.editor && window.T.boss.editor.eid === "e2")
+     && (await sheet("e1")).items.some((x) => x.customer === "마지막 줄") && await p.evaluate(() => window.confirmed.length) === 1);
+  await p.evaluate(() => { window.T.db.down = true; window.answer = true; });
+  await cus(0).fill("버릴 줄");
+  await p.locator("#va button[data-k=next]").click();
+  ok("버리고 넘어가겠다고 하면 넘어간다", await wait((mo) => window.T.boss.state.month !== mo, month));
+  await p.evaluate(() => { window.T.boss.detach(); });
   await c.close();
 }
 

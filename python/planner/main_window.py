@@ -1523,6 +1523,7 @@ class MainWindow(QMainWindow):
         # [정산 불러오기](v1.73.0) — 내 정산서에 고객관리의 그 달 출고 고객(고객명 · 차종 · 금융사 · 차량가 · 수수료)을
         self.settle_menu = SettleMenu(self.gauth, self.sidebar.btn_settle, self,
                                       customer_source=self._settle_customers, parse_date=sheets.parse_date)
+        self.settle_menu.remind.connect(self._toast)      # 월말 — 아직 저장하지 않은 직원(지점장에게만 · v1.84.0)
         self.btn_calendar = self.sidebar.btn_calendar
         # ⚠️ 람다로 감싼다 — 단추는 눌림 여부(False)를 넘겨, open_calendar 가 그걸 '갈 날짜' 로
         #    받아 오류가 났다(v1.22.1 기록: 'bool' object has no attribute 'year').

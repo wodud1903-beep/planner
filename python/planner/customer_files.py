@@ -284,6 +284,7 @@ class LocalSource:
         """
         out: list = []
         shown = self._rel(node.key)
+        # ⚠️ 못 읽은 것을 '빈 폴더' 로 보이지 않는다(v1.84) — 드라이브가 빠졌는데 서류가 다 없어진 것처럼 보였다.
         try:
             with os.scandir(node.key) as it:
                 for e in it:
@@ -299,8 +300,13 @@ class LocalSource:
                         size=0 if is_dir else st.st_size,
                         mtime=datetime.fromtimestamp(st.st_mtime),
                         key=e.path, source=self.kind))
-        except OSError:
-            return out
+        except OSError as e:
+            if not Path(self.root).is_dir():
+                raise OSError("서류 폴더에 닿지 않습니다 — 구글 드라이브가 꺼졌거나 드라이브가 빠졌는지 "
+                              f"확인해 주세요.\n{self.root}") from e
+            if not os.path.isdir(node.key):
+                raise OSError("이 폴더가 없어졌습니다(지웠거나 이름을 바꿨습니다).") from e
+            raise OSError(f"폴더를 읽을 수 없습니다: {e.strerror or e}") from e
         return out
 
     def parent_of(self, node: Node):

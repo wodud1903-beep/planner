@@ -16,6 +16,7 @@ import * as SH from "../js/sheets.js";
 import * as PR from "../js/promo.js";
 import * as MT from "../js/ment.js";
 import * as ST from "../js/settle.js";
+import * as OT from "../js/otp.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const V = JSON.parse(readFileSync(join(here, "vectors.json"), "utf-8"));
@@ -105,6 +106,17 @@ console.log(`  ${V.commission_calc.length}개 대조`);
 for (const [s, want] of V.percent_of) eq(`percentOf(${JSON.stringify(s)})`, CM.percentOf(s), want);
 eq("정수로 떨어지는 금액이 소수 오차로 1원 적지 않다", CM.calc(89100000, 4.1, true, 100, false), 3211407);
 
+console.log("\n[8-2] v1.84 — 문자에서 인증번호 · 보낸 곳 (otp.extract_code · sender_of)");
+for (const [s, code, who] of V.otp) {
+  eq(`extractCode(${JSON.stringify(s)})`, OT.extractCode(s), code);
+  eq(`senderOf(${JSON.stringify(s)})`, OT.senderOf(s), who);
+}
+{
+  const rows = OT.rowsOf([["2026. 12. 30", "", "인증번호 111111"], ["2026. 12. 30", "", "인증번호 222222"],
+                          ["2026. 12. 30", "", "인증번호 333333"], ["2026. 12. 30", "", "인증번호 444444"]]);
+  eq("자정 직후 — 맨 위 셋까지는 어제 문자도", OT.itemsOf(rows, "2026-12-31", "2026-12-30").map((x) => x.code), ["111111", "222222", "333333"]);
+  eq("그 밖엔 어제 것은 옛 문자", OT.itemsOf(rows, "2026-12-31").length, 0);
+}
 console.log("\n[8-1] v1.83 — 오후에도 PC 와 같은 날수 · 오늘 만기 고객이 빠지지 않는다");
 {
   const mk = (row, o) => ({ row, uid: "", total: "", values: { status: "출고", customer: "가상" + row, model: "차", ...o } });

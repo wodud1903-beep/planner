@@ -121,6 +121,10 @@ class _FileTable(QTableWidget):
                         self._idrag = True
                         self._idrag_paths = list(paths)
                         self.setCursor(Qt.DragMoveCursor)
+                    else:
+                        # 끌 것이 없다 — 이번에 누른 동안은 다시 묻지 않는다. 안 그러면 마우스가 움직일 때마다
+                        # '인터넷으로 읽는 중에는 끌 수 없습니다' 알림이 줄줄이 떴다(v1.84).
+                        self._press = None
         if not self._idrag:
             super().mouseMoveEvent(e)
             return
@@ -342,6 +346,7 @@ class CustomerFilesTab(QWidget):
         self._last_hits: list = []
         self._last_pool_n = -1
         self._index_failed = 0        # 훑다가 못 읽은 폴더 수
+        self._read_bad = False        # 지금 폴더를 못 읽어 위 줄에 까닭을 적어 둔 상태인가
         # 고객관리 '고객 서류'(v1.33, 드라이브)와 잇기(v1.35) — main_window 가 넣어 준다.
         #   customer_docs(폴더 이름) → (고객 이름, [서류]) 또는 None
         #   open_customer_docs(서류, [서류]) → 크게 보기
@@ -584,13 +589,14 @@ class CustomerFilesTab(QWidget):
             self.lbl_count.setText("읽는 중…")
             self._update_where()
         src = self.source
+        shy = "q" if quiet or hit is not None else ""     # 뒤에서 조용히 읽는 중 — 실패해도 창을 띄우지 않는다
 
         def worker():
             # 무슨 일이 있어도 답을 한 번은 보낸다 — 안 보내면 단추가 잠긴 채 남는다
             try:
                 got = src.children(node)
             except Exception as e:
-                self.sig_listed.emit(None, f"{gen}\x00{e}")
+                self.sig_listed.emit(None, f"{gen}\x00{shy}\x00{e}")
             else:
                 self.sig_listed.emit(got, f"{gen}\x00")
 
@@ -603,10 +609,30 @@ class CustomerFilesTab(QWidget):
         self._listing = False
         self.btn_reload.setEnabled(True)
         if nodes is None:
+            shy, _, why = msg.partition("\x00") if "\x00" in msg else ("", "", msg)
             self.lbl_count.setText("읽기 실패")
-            QMessageBox.warning(self, config.APP_NAME,
-                                "폴더를 읽지 못했습니다:\n" + msg)
+            if self.path and self._sig_key != self.path[-1].key:
+                self.rows = []              # 새로 들어온 폴더다 — 앞 폴더의 목록을 그 폴더 것처럼 두지 않는다
+                self._sig, self._sig_key = None, self.path[-1].key
+                if not self._searching():
+                    self._show_browse()
+                    self.lbl_count.setText("읽기 실패")
+            # 화면의 목록은 그대로 두고(지워진 것처럼 보이지 않게) 까닭은 위 줄에 적는다.
+            self.lbl_where.setText("⚠ 폴더를 읽을 수 없습니다 — " + _one_line(why))
+            self.lbl_where.setToolTip(why)
+            self.lbl_where.setStyleSheet(f"color:{theme.c('status_bad')};")
+            self._read_bad = True
+            self._start_poll()              # 다시 붙으면 저절로 돌아온다
+            # ⚠️ 뒤에서 되풀이해 읽는 것(45초마다)이 실패할 때는 창을 띄우지 않는다 — 인터넷이 끊기면
+            #    경고 창이 45초마다 떴다(v1.84).
+            if not shy:
+                QMessageBox.warning(self, config.APP_NAME,
+                                    "폴더를 읽지 못했습니다:\n" + why)
             return
+        if self._read_bad:                  # 다시 읽힌다 — 경고 글을 걷는다
+            self._read_bad = False
+            self.lbl_where.setStyleSheet("")
+            self._sig = None
         sig = customer_files.signature(nodes)
         key = self.path[-1].key if self.path else None
         self._cache_put(key, nodes)
@@ -838,6 +864,7 @@ class CustomerFilesTab(QWidget):
         self._indexing = False
         if nodes is None:
             self.lbl_count.setText("검색 준비 실패")
+            self.lbl_count.setToolTip(_one_line(msg))
             return
         self.index = customer_files.sort_nodes(nodes)
         # 못 읽은 폴더가 있었는지 기억해 둔다 — 그 폴더의 서류는 검색에 안 나오는데,
@@ -1293,11 +1320,26 @@ class CustomerFilesTab(QWidget):
         return super().eventFilter(obj, ev)
 
     # ------------------------------------------- 끌어다 놓기(받기 · 옮기기)
+    def _searching(self) -> bool:
+        """검색 결과를 보는 중인가 — 그때 '지금 폴더' 는 **검색 전에 보던 폴더** 라, 거기에 넣으면
+        다른 고객 폴더로 들어간다(v1.84)."""
+        return bool(self.ed_search.live_text().strip())
+
+    def _search_block(self, what: str) -> None:
+        QMessageBox.information(
+            self, config.APP_NAME,
+            f"검색 결과 화면에서는 {what} 폴더를 알 수 없습니다.\n\n"
+            "넣을 폴더를 두 번 눌러 들어간 뒤 하거나, 파일은 넣을 폴더 줄 위에 끌어다 놓아 주세요.")
+
+    @staticmethod
+    def _folder_name(folder: str) -> str:
+        return os.path.basename((folder or "").rstrip("\\/")) or folder
+
     def _drop_folder(self, row) -> str:
         """그 줄에 놓았을 때 들어갈 폴더의 실제 경로.
 
         폴더 줄이면 그 폴더 안으로, '상위 폴더로' 줄이면 한 겹 위로
-        (탐색기와 같다). 파일 줄이나 빈 자리면 지금 보고 있는 폴더.
+        (탐색기와 같다). 파일 줄이나 빈 자리면 지금 보고 있는 폴더 — 검색 중이면 빈 값.
         """
         if row is not None and 0 <= row < len(self._view):
             n = self._view[row]
@@ -1307,7 +1349,7 @@ class CustomerFilesTab(QWidget):
                 return ""
             if n.is_dir and n.key:
                 return n.key
-        return self._cur_dir()
+        return "" if self._searching() else self._cur_dir()
 
     def _hint_drop(self, row):
         """떨어질 폴더 줄을 칠한다(칠한 것은 반드시 되돌린다)."""
@@ -1349,7 +1391,11 @@ class CustomerFilesTab(QWidget):
             return
         folder = self._drop_folder(row)
         paths = [p for p in paths if p]
-        if not folder or not paths:
+        if not paths:
+            return
+        if not folder:
+            if self._searching():
+                self._search_block("넣을")
             return
         root = self.source.root
         # ⚠️ 우리 목록에서 끌어낸 것이면 **옮기고**, 바깥(탐색기·카카오톡)에서
@@ -1359,10 +1405,68 @@ class CustomerFilesTab(QWidget):
         inside = [p for p in paths if file_ops.inside(root, p)]
         outside = [p for p in paths if p not in inside]
         if outside:
-            done, failed = file_ops.copy_in(outside, folder)
-            self._after_change(f"{len(done)}건을 넣었습니다.", failed)
+            self._put_in(outside, folder)
         if inside:
             self._move_into(inside, folder)
+
+    BIG_COPY = 30 * 1024 * 1024        # 이보다 크면 뒤에서 옮기며 진행 창을 보여 준다
+
+    def _put_in(self, paths: list, folder: str) -> None:
+        """바깥 파일을 그 폴더로 복사한다 — 어느 폴더에 넣었는지 알림에 적는다."""
+        done, failed = self._copy_in(paths, folder)
+        self._after_change(f"'{self._folder_name(folder)}' 폴더에 {len(done)}건을 넣었습니다." if done else "", failed)
+
+    def _copy_in(self, paths: list, folder: str) -> tuple:
+        total = file_ops.total_size(paths)
+        if total < self.BIG_COPY:
+            return file_ops.copy_in(paths, folder)
+        # 큰 파일(동영상 · 압축) — 화면 스레드에서 옮기면 앱이 '응답 없음' 이 된다(v1.84).
+        from PySide6.QtCore import QEventLoop
+        from PySide6.QtWidgets import QProgressDialog
+        dlg = QProgressDialog(f"'{self._folder_name(folder)}' 폴더에 넣는 중…  (0 / {total / 1048576:,.0f} MB)",
+                              "취소", 0, 1000, self)
+        dlg.setWindowTitle(config.APP_NAME)
+        dlg.setWindowModality(Qt.WindowModal)
+        dlg.setMinimumDuration(0)
+        dlg.setAutoClose(False)
+        dlg.setAutoReset(False)
+        st = {"n": 0, "stop": False, "got": None}
+
+        def tick(n):
+            if st["stop"]:
+                raise file_ops.Cancelled()
+            st["n"] += n
+
+        def work():
+            try:
+                st["got"] = file_ops.copy_in(paths, folder, tick)
+            except Exception as e:                       # noqa: BLE001 — 답은 꼭 남긴다
+                st["got"] = ([], [str(e)])
+
+        th = threading.Thread(target=work, daemon=True)
+        th.start()
+        loop = QEventLoop(self)
+        timer = QTimer(self)
+
+        def look():
+            if dlg.wasCanceled():
+                st["stop"] = True
+                dlg.setLabelText("멈추는 중…")
+            elif not st["stop"]:
+                dlg.setValue(min(1000, int(st["n"] * 1000 / total)))
+                dlg.setLabelText(f"'{self._folder_name(folder)}' 폴더에 넣는 중…  "
+                                 f"({st['n'] / 1048576:,.0f} / {total / 1048576:,.0f} MB)")
+            if not th.is_alive():
+                loop.quit()
+        timer.timeout.connect(look)
+        timer.start(100)
+        dlg.show()
+        loop.exec()
+        timer.stop()
+        timer.deleteLater()
+        dlg.close()
+        dlg.deleteLater()
+        return st["got"] or ([], ["넣지 못했습니다"])
 
     def _move_into(self, paths: list, folder: str):
         """서류 폴더 안에서 다른 폴더로 옮긴다 — 묻고 나서."""
@@ -1376,12 +1480,13 @@ class CustomerFilesTab(QWidget):
                 else f"{len(moving)}개를")
         # ⚠️ 반드시 묻는다. 목록을 누르다 손이 밀리면 서류가 통째로 다른 고객
         #    폴더로 들어가는데, 옮긴 뒤에는 어디로 갔는지 찾기 어렵다.
+        #    기본 단추는 '아니오'(v1.84) — 손이 밀린 채 Enter 를 눌러도 옮겨지지 않게.
         if QMessageBox.question(
                 self, config.APP_NAME,
                 f"{what} '{where}' 폴더로 옮길까요?\n\n"
                 "구글 드라이브에서도 같이 옮겨집니다.",
                 QMessageBox.Yes | QMessageBox.No,
-                QMessageBox.Yes) != QMessageBox.Yes:
+                QMessageBox.No) != QMessageBox.Yes:
             return
         done, failed = file_ops.move_in(moving, folder, self.source.root)
         self._after_change(f"{len(done)}개를 '{where}' 로 옮겼습니다."
@@ -1393,6 +1498,18 @@ class CustomerFilesTab(QWidget):
             self._no_edit_msg()
             return
         folder = self._cur_dir()
+        if self._searching():
+            # 검색 결과에서는 고른 폴더 하나가 있을 때만, 어디에 넣는지 묻고 넣는다
+            picked = self._selected()
+            if len(picked) != 1 or not picked[0].is_dir:
+                self._search_block("붙여 넣을")
+                return
+            folder = picked[0].key
+            if QMessageBox.question(
+                    self, config.APP_NAME,
+                    f"고른 '{picked[0].name}' 폴더에 붙여 넣을까요?",
+                    QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes) != QMessageBox.Yes:
+                return
         if not folder:
             return
         md = QGuiApplication.clipboard().mimeData()
@@ -1401,8 +1518,7 @@ class CustomerFilesTab(QWidget):
             paths = [u.toLocalFile() for u in md.urls() if u.isLocalFile()]
             paths = [p for p in paths if p]
             if paths:
-                done, failed = file_ops.copy_in(paths, folder)
-                self._after_change(f"{len(done)}건을 넣었습니다.", failed)
+                self._put_in(paths, folder)
                 return
         # 2) 카카오톡 등에서 복사한 그림 — 이름을 물어보고 저장한다
         if md.hasImage():
@@ -1412,7 +1528,7 @@ class CustomerFilesTab(QWidget):
             name, okp = QInputDialog.getText(
                 self, "그림 붙여넣기",
                 "저장할 파일 이름을 적어 주세요.\n(확장자를 안 적으면 .png 로 저장합니다)",
-                text=self._suggest_name())
+                text=self._suggest_name(self._folder_name(folder) if self._searching() else ""))
             if not okp:
                 return
             try:
@@ -1430,17 +1546,17 @@ class CustomerFilesTab(QWidget):
             except file_ops.OpError as e:
                 QMessageBox.warning(self, config.APP_NAME, str(e))
                 return
-            self._after_change(f"{os.path.basename(path)} 을(를) 저장했습니다.", [])
+            self._after_change(f"'{self._folder_name(folder)}' 폴더에 {os.path.basename(path)} 을(를) 저장했습니다.", [])
             return
         QMessageBox.information(
             self, config.APP_NAME,
             "붙여넣을 그림이나 파일이 없습니다.\n"
             "카카오톡에서 사진을 복사하거나, 탐색기에서 파일을 복사한 뒤 눌러 주세요.")
 
-    def _suggest_name(self) -> str:
-        """지금 폴더 이름을 따서 기본 파일 이름을 제안한다."""
+    def _suggest_name(self, folder: str = "") -> str:
+        """넣을 폴더 이름을 따서 기본 파일 이름을 제안한다."""
         from datetime import date
-        base = self.path[-1].name if len(self.path) > 1 else "서류"
+        base = folder or (self.path[-1].name if len(self.path) > 1 else "서류")
         return f"{base} {date.today():%m%d}.png"
 
     def delete_selected(self):
@@ -1494,9 +1610,20 @@ class CustomerFilesTab(QWidget):
         if not self._can_edit():
             self._no_edit_msg()
             return
-        new, okp = QInputDialog.getText(self, "이름 바꾸기", "새 이름:", text=n.name)
+        new, okp = QInputDialog.getText(
+            self, "이름 바꾸기", "새 이름:" if n.is_dir or not n.ext
+            else f"새 이름:   (끝의 '{n.ext}' 는 빼고 적어도 그대로 붙습니다)", text=n.name)
         if not okp or not new.strip():
             return
+        if not n.is_dir:
+            # 확장자를 지운 채 바꾸면 그 서류가 안 열렸다(v1.84)
+            new, moved = file_ops.keep_ext(n.name, new)
+            if moved and QMessageBox.question(
+                    self, config.APP_NAME,
+                    f"파일 종류를 '{n.ext}' 에서 '{os.path.splitext(new)[1]}' (으)로 바꾸면 열리지 않을 수 있습니다.\n"
+                    "그래도 바꿀까요?",
+                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+                return
         try:
             file_ops.rename(n.key, new.strip(), self.source.root)
         except file_ops.OpError as e:
@@ -1508,10 +1635,13 @@ class CustomerFilesTab(QWidget):
         if not self._can_edit():
             self._no_edit_msg()
             return
+        if self._searching():
+            self._search_block("새 폴더를 만들")
+            return
         folder = self._cur_dir()
         if not folder:
             return
-        name, okp = QInputDialog.getText(self, "새 폴더", "폴더 이름:")
+        name, okp = QInputDialog.getText(self, "새 폴더", f"'{self._folder_name(folder)}' 안에 만들 폴더 이름:")
         if not okp or not name.strip():
             return
         try:
@@ -1708,7 +1838,7 @@ class CustomerFilesTab(QWidget):
             dirs.discard("")
             if len(dirs) == 1:
                 return dirs.pop()
-            if self._cur_dir():
+            if self._cur_dir() and not self._searching():
                 return self._cur_dir()
         d = QStandardPaths.writableLocation(QStandardPaths.DownloadLocation) \
             or QStandardPaths.writableLocation(QStandardPaths.DesktopLocation) or os.path.expanduser("~")

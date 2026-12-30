@@ -346,7 +346,9 @@ class FilePreview(QWidget):
 
     def _clamp_zoom(self, scale: float) -> float:
         # 예산이 늘 이긴다(아주 큰 PDF 쪽은 MIN_ZOOM 보다 작아질 수도 있다)
-        return min(max(self.MIN_ZOOM, scale), self._zoom_cap())
+        # 아래쪽 끝도 '맞춤' 배율까지는 내려간다 — 아주 긴 캡처 · 24MP 사진은 맞춤이 10% 보다 작아서,
+        # 10% 로 막으면 칸보다 크게 그려져 일부가 잘렸다(v1.84).
+        return min(max(min(self.MIN_ZOOM, self._fit_scale()), scale), self._zoom_cap())
 
     def _cancel_wheel(self):
         """굴리던 휠은 잊는다(새 파일·맞춤·창 닫기) — 엉뚱한 파일에 늦게 먹지 않게."""

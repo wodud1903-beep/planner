@@ -107,7 +107,7 @@ ok("평균은 사람 수로", abs(sm["averages"]["final"] - 801262 / 2) < 1e-6 a
 ok("총 대당 평균 = 차량 수수료 합 ÷ 대수", abs(sm["totals"]["avgPerCar"] - 3040000 / 3) < 1e-6)
 lines = st.csv_lines("2026-12", sm)
 ok("엑셀 — 제목 · 칸 · 직원 · 총 금액 · 평균 금액", lines[0] == ["2026-12 정산 현황"] and lines[1] == st.CSV_HEAD
-   and lines[2][1] == "홍길동" and lines[2][3] == "제출완료" and lines[2][0] == "팀 미지정" and lines[-2][0] == "총 금액" and lines[-1][0] == "평균 금액")
+   and lines[2][1] == "홍길동" and lines[2][3] == "저장완료" and lines[2][0] == "팀 미지정" and lines[-2][0] == "총 금액" and lines[-1][0] == "평균 금액")
 pl = st.payload(st.clean_items(CASES[0]["items"]), "미달성", "500000", "3개월", "메모")
 ok("저장 — 빈 줄은 빼고 · 숫자로", len(pl["items"]) == 4 and pl["promo_amount"] == 500000
    and "status" not in pl and "rate" not in pl and "desk_fee" not in pl)
@@ -311,10 +311,10 @@ asked = []
 QMessageBox.question = staticmethod(lambda *a, **k: (asked.append(a), QMessageBox.Yes)[1])
 ok("작성 중 안내 — 다 쓰면 [저장]", not ed.lbl_notice.isHidden() and "[저장]" in ed.lbl_notice.text())
 ed.btn_save.click()
-ok("[저장] → 묻지 않고 바로 submitted(제출완료)", pump(lambda: fs.status == "submitted")
+ok("[저장] → 묻지 않고 바로 submitted(저장완료)", pump(lambda: fs.status == "submitted")
    and fs.saved[-1][2] == {"status": "submitted"} and not asked, fs.saved[-1][2])
 ok("저장 뒤 안내 · 관리자 화면에 바로 보인다는 글", pump(lambda: not ed.lbl_notice.isHidden())
-   and "제출" in ed.lbl_notice.text() and "관리자 화면에 바로" in ed.lbl_msg.text(), ed.lbl_msg.text())
+   and "저장한 정산서" in ed.lbl_notice.text() and "관리자 화면에 바로" in ed.lbl_msg.text(), ed.lbl_msg.text())
 ok("[저장] 은 제출한 뒤에도 그대로 보인다(또 고치고 또 누를 수 있다)", not ed.btn_save.isHidden())
 ok("저장한 뒤 화면은 그대로(되돌아가지 않는다)", ed.items[4]["fee"] == 1000000 and ed.items[4]["product"] == "렌트")
 QMessageBox.question = staticmethod(lambda *a, **k: QMessageBox.Yes)

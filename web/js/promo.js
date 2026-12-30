@@ -398,6 +398,14 @@ export function markOf(h) {
   return d;
 }
 
+/** 지금 판이 '제목의 달만 먼저 바뀌고 값은 지난달 그대로' 인가(PC promo._title_only) — 그 뒤 새 달 값이 들어오면
+ *  거의 모든 모델에 '바뀜' 이 붙었다(v1.84). */
+function titleOnly(h) {
+  const p = h.prev, c = h.cur;
+  if (!p || typeof p !== "object" || !c || !(c.order || []).length) return false;
+  return !sameMonth(p, h.prev_at || 0, c, h.cur_at || 0) && diff(p, c).count * 2 <= c.order.length;
+}
+
 /** 새로 읽은 표 → [새 기록, {브랜드 열쇠: 바뀐 곳 또는 null}]. 표에서 빠진 브랜드는 버린다. */
 export function track(history, blocks, nowMs) {
   const old = history && typeof history === "object" ? history : {};
@@ -408,7 +416,11 @@ export function track(history, blocks, nowMs) {
     if (!h || typeof h !== "object" || !h.cur || typeof h.cur !== "object") {
       h = { cur: s, cur_at: Math.trunc(nowMs), prev: null, prev_at: 0 };
     } else if (canon(h.cur) !== canon(s)) {
-      h = { cur: s, cur_at: Math.trunc(nowMs), prev: h.cur, prev_at: Math.trunc(h.cur_at || 0) };
+      let base = h.cur, at = Math.trunc(h.cur_at || 0);
+      if (titleOnly(h) && diff(base, s).count * 2 > s.order.length) {
+        base = h.prev; at = Math.trunc(h.prev_at || 0);              // 지난달 값이던 판 — 달이 바뀐 것이다
+      }
+      h = { cur: s, cur_at: Math.trunc(nowMs), prev: base, prev_at: at };
     }
     hist[b.key] = h;
     marks[b.key] = markOf(h);
