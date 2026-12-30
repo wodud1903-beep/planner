@@ -29,11 +29,11 @@ from PySide6.QtWidgets import (
 )
 
 from . import (
-    account_settings, alarm_window, autorule_cleanup, backup_dialog, board, board_view, changelog, chips,
+    account_settings, alarm_window, autorule_cleanup, backup_dialog, board, board_view, busy, changelog, chips,
     config, contacts, crashlog,
     customer_docs, monthly, renewal_view, renewals,
     dashboard, deliver_cal, desk_calendar, drive_path, followup,
-    google_client, hotkey, kb, kb_files, kb_marks, navicons, news, news_dialog, otp, otp_popup, searchcombo, sheet_backup,
+    google_client, hotkey, kb, kb_files, kb_marks, kb_shared, navicons, news, news_dialog, otp, otp_popup, searchcombo, sheet_backup,
     sheet_cache, sheets, sync,
     theme, updater, weekly,
 )
@@ -242,6 +242,9 @@ class MainWindow(QMainWindow):
     sig_sheet_uids = Signal(object)                  # {행번호: U열 고객ID}
     sig_sheet_files = Signal(object, int)            # ({행번호: V열 서류 첨부 글}, epoch) — v1.33
     sig_files_failed = Signal(str)                   # 고객은 저장했지만 서류 목록을 못 적었다
+    sig_extras_failed = Signal(str, int)             # 고객ID · 서류 목록(U·V열)을 못 읽었다(오류, epoch) — v1.80
+    sig_cust_saved = Signal(object)                  # 고객 고치기 결과 {cr, old, merged, …, err, clash} — v1.80
+    sig_deliver_uid = Signal(object, object, object) # (고객 줄, 예전 값, 새 값) — 저장이 끝나 출고 캘린더를 볼 때
     sig_sheet_drops = Signal(object, int)            # (시트 드롭다운 목록 {key: [값]}, epoch)
     sig_sheet_rates = Signal(object)                 # 공유 수당율 표
     sig_sheet_kb = Signal(object)                    # 공유 업무자료 목록
@@ -431,6 +434,9 @@ class MainWindow(QMainWindow):
         self.sig_sheet_docs.connect(self._on_sheet_docs)
         self.sig_sheet_uids.connect(self._on_sheet_uids)
         self.sig_sheet_files.connect(self._on_sheet_files)
+        self.sig_extras_failed.connect(self._on_extras_failed)
+        self.sig_cust_saved.connect(self._on_cust_saved)
+        self.sig_deliver_uid.connect(self._sync_deliver_event)
         self.sig_files_failed.connect(lambda e: QMessageBox.warning(
             self, config.APP_NAME, "고객 정보는 저장했지만 첨부 서류 목록을 시트에 적지 못했습니다:\n"
             + e + "\n\n[수정] 에서 서류를 다시 넣고 [저장] 해 주세요."))
@@ -1408,6 +1414,7 @@ class MainWindow(QMainWindow):
         self.tab_kb.set_auth(self.gauth)        # 첨부(그림·PDF) 올리기·받기
         self.tab_kb.on_changed = self._touch_sync
         self.tab_kb.on_push_shared = self._push_kb_shared
+        self.tab_kb.on_refresh_shared = self._refresh_kb_shared
         # 내 계정에서만 고친 회사 자료 — 저장하는 그 자리에서 내 계정(kb_edits.json)으로 올린다(v1.30)
         self.tab_kb.on_local_saved = self._on_kb_local_saved
         self.tabs.addTab(self.tab_kb, "자료검색")
@@ -2539,8 +2546,12 @@ class MainWindow(QMainWindow):
         def worker():
             try:
                 cr.row = sheets.update_row(self.gauth, sid, sname, cr.row, {"status": status},
-                                           name=old.get("customer", ""), uid=cr.uid)
+                                           name=old.get("customer", ""), uid=cr.uid, expect=old)
                 self.sig_sheet_written.emit(None, cr.row, "")
+            except sheets.RowChanged as e:      # 폰 · 다른 PC 가 먼저 바꿨다 — 그쪽 값을 보여 준다
+                cr.values = {**old, "status": e.live["values"].get("status", "")}
+                self.sig_sheet_written.emit(None, None, f"{e}\n지금 시트의 진행현황은 "
+                                            f"'{cr.values['status'] or '빈칸'}' 입니다. 확인하고 다시 옮겨 주세요.")
             except Exception as e:
                 cr.values = old         # 롤백 (화면은 핸들러에서 다시 그린다)
                 self.sig_sheet_written.emit(None, None, str(e))
@@ -2932,8 +2943,10 @@ class MainWindow(QMainWindow):
                         self.sig_sheet_uids.emit(uids)
                     if live():
                         self.sig_sheet_files.emit(files or {}, epoch)
-                except Exception:
-                    pass
+                except Exception as e:
+                    # v1.80 — 말없이 넘어가면 그 순간 연 고객이 '서류 0개 · 고객ID 없음' 으로 보였다
+                    if live():
+                        self.sig_extras_failed.emit((str(e).splitlines() or ["오류"])[0][:90], epoch)
                 # 5) 다음에 켤 때 바로 보이게 받은 그대로 둔다(v1.26 — sheet_cache)
                 if raw and live():
                     sheet_cache.save(sid, sname, raw[0], raw[1], ments, uids, docs, drops, files)
@@ -3014,6 +3027,9 @@ class MainWindow(QMainWindow):
         self._sheet_last_row = 0
         self._sheet_header_row = 0
         self._sheet_loaded = False
+        self._files_ready = False
+        self._extras_note = ""
+        self._sheet_read_at = None
         self.sheet_choices = {}
         self._sheet_dropdowns = {}
         self._drops_at = 0.0             # 다른 시트 — 드롭다운도 새로 읽는다
@@ -3091,20 +3107,59 @@ class MainWindow(QMainWindow):
         except Exception:
             pass
 
-    def _push_kb_shared(self, items: list):
-        """관리자가 고친 공통 자료를 시트로 올린다(백그라운드)."""
+    def _refresh_kb_shared(self, parent=None) -> None:
+        """관리자가 자료 편집을 열기 직전 — 시트의 공통 자료를 새로 받는다(못 받으면 저장할 때 다시 본다)."""
         if not self.gauth.is_connected():
-            self.sig_toast.emit(config.APP_NAME,
-                                "구글에 연결되지 않아 이 PC 에만 저장했습니다.")
             return
+        try:
+            items = busy.call(lambda: sheets.read_kb_now(self.gauth, config.RATES_SHEET_ID),
+                              "회사 공통 자료를 새로 받는 중…", parent or self)
+        except Exception:
+            return
+        if items and items != kb.load_shared():
+            kb.save_shared(items)
+            self.tab_kb.reload()
 
-        def worker():
-            try:
-                sheets.write_kb(self.gauth, config.RATES_SHEET_ID, items)
-                self.sig_toast.emit(config.APP_NAME, "공통 업무자료를 올렸습니다.")
-            except Exception as e:
-                self.sig_toast.emit(config.APP_NAME, "업무자료 올리기 실패: " + str(e))
-        threading.Thread(target=worker, daemon=True).start()
+    def _push_kb_shared(self, base: list, mine: list, parent=None) -> list | None:
+        """관리자가 고친 공통 자료를 시트로 올린다 → 시트에 적힌 목록. 못 올렸거나 그만뒀으면 None(편집 창이 남는다).
+
+        v1.80 — 저장 직전에 시트를 다시 읽어 **내가 고친 자료만** 얹는다(kb_shared.merge). 예전엔 이 PC 에
+        받아 둔 옛 목록으로 통째로 덮어, 그 사이 다른 관리자가 넣은 자료가 모두 사라졌다.
+        """
+        parent = parent or self
+        if not self.gauth.is_connected():
+            QMessageBox.warning(parent, config.APP_NAME,
+                                "구글에 연결되지 않아 회사 공통 자료를 올릴 수 없습니다.\n"
+                                "[설정] 에서 로그인한 뒤 다시 [저장] 해 주세요. 쓰신 내용은 이 창에 그대로 있습니다.")
+            return None
+        sid = config.RATES_SHEET_ID
+        try:
+            now = busy.call(lambda: sheets.read_kb_now(self.gauth, sid), "시트의 공통 자료를 확인하는 중…", parent)
+            items, clash = kb_shared.merge(now, base, mine)
+            if clash:
+                ans = QMessageBox.question(
+                    parent, config.APP_NAME,
+                    "그 사이 다른 관리자가 같은 자료를 고쳤습니다:\n· " + "\n· ".join(clash[:8])
+                    + "\n\n내가 고친 것으로 바꿀까요?\n[아니오] 는 다른 관리자의 것을 그대로 두고 나머지만 저장합니다.",
+                    QMessageBox.Yes | QMessageBox.No | QMessageBox.Cancel, QMessageBox.Cancel)
+                if ans == QMessageBox.Cancel:
+                    return None
+                if ans != QMessageBox.Yes:
+                    items, _c = kb_shared.merge(now, base, mine, prefer_mine=False)
+            if now and kb_shared.shrinks(now, items) and QMessageBox.question(
+                    parent, config.APP_NAME,
+                    "회사 공통 자료가 줄어듭니다 — 모든 직원에게 바로 반영됩니다.\n\n"
+                    + kb_shared.summary(now, items) + "\n\n이대로 저장할까요?") != QMessageBox.Yes:
+                return None
+            if not kb_shared.same_list(now, items):
+                busy.call(lambda: sheets.write_kb(self.gauth, sid, items), "공통 업무자료를 올리는 중…", parent)
+        except Exception as e:
+            QMessageBox.warning(parent, config.APP_NAME,
+                                "공통 업무자료를 저장하지 못했습니다 — 쓰신 내용은 이 창에 그대로 있습니다.\n"
+                                "잠시 뒤 다시 [저장] 을 눌러 주세요.\n\n" + str(e)[:300])
+            return None
+        self.sig_toast.emit(config.APP_NAME, "공통 업무자료를 올렸습니다.")
+        return items
 
     def open_kb_search(self):
         """전역 단축키 → 빠른검색 창."""
@@ -3166,6 +3221,24 @@ class MainWindow(QMainWindow):
             return
         for cr in self.sheet_rows:
             cr.files_cell = files.get(cr.row, "")
+        self._files_ready = True
+        self._extras_retry = 0
+
+    EXTRAS_RETRY = 3
+
+    def _on_extras_failed(self, err: str, epoch: int):
+        """고객ID · 서류 목록을 못 읽었다 — 상태 줄에 알리고 조금 뒤 다시 읽는다(v1.80, 가-3 · 제-3)."""
+        if epoch != self._sheet_epoch:
+            return
+        n = getattr(self, "_extras_retry", 0) + 1
+        self._extras_retry = n
+        again = n <= self.EXTRAS_RETRY
+        self._extras_note = "고객ID · 첨부 서류를 읽지 못했습니다" + (
+            " — 1분 뒤 다시 읽습니다" if again else f" — [불러오기] 를 눌러 주세요 ({err})")
+        self.refresh_customers()
+        if again:
+            QTimer.singleShot(60 * 1000, lambda: epoch == self._sheet_epoch and not self._files_ready
+                              and self.load_sheet_async(manual=False))
 
     # ---- 고객정보 폴더 ↔ 고객 서류(v1.35) ----
     def _docs_for_folder(self, folder: str):
@@ -3297,6 +3370,9 @@ class MainWindow(QMainWindow):
         self._sheet_cached_at = ""       # 이제 새로 읽은 것
         self._sheet_cache_fails = 0
         self.sheet_rows = rows
+        self._files_ready = False        # 서류(V열) · 고객ID(U열)는 조금 뒤에 온다 — 그 전엔 서류 칸을 잠근다
+        self._extras_note = ""
+        self._sheet_read_at = datetime.now()
         self._sheet_last_row = last_row
         self._sheet_header_row = hdr
         self.sheet_choices = sheets.merge_choices(sheets.choices(rows), self._sheet_dropdowns)
@@ -3486,7 +3562,16 @@ class MainWindow(QMainWindow):
             f"고객 {total}건" + (f" · 보이는 것 {shown}건" if (q or want) else "")
             + f"   (시트: {self.settings.sheet_name})"
             + (f"   · 저장해 둔 목록({cached}) — "
-               + getattr(self, "_sheet_cache_note", "새로 불러오는 중…") if cached else ""))
+               + getattr(self, "_sheet_cache_note", "새로 불러오는 중…") if cached else self._sheet_asof())
+            + (f"   · ⚠ {self._extras_note}" if getattr(self, "_extras_note", "") else ""))
+
+    def _sheet_asof(self) -> str:
+        """'14:32 기준' — 목록을 시트에서 언제 읽었나(며칠 켜 둔 PC 는 날짜까지, 제-1)."""
+        at = getattr(self, "_sheet_read_at", None)
+        if at is None:
+            return ""
+        day = "" if at.date() == date.today() else f"{at.month}/{at.day} "
+        return f"   · {day}{at:%H:%M} 기준"
 
     # '내용' 열은 창 폭에 따라 늘었다 줄었다 한다. 이보다 좁아지면 아무 글자도
     # 안 보여 차라리 가로 스크롤이 낫다.
@@ -3578,12 +3663,14 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, config.APP_NAME,
                                     "시트의 머리글(순번/고객명…) 줄을 아직 모릅니다. [불러오기] 를 다시 눌러 주세요.")
             return
+        self._add_customer()
+
+    def _add_customer(self, draft: dict | None = None, draft_files: list | None = None):
         res = CustomerDialog.run("고객 등록", {}, self.sheet_choices, "", self, files=[], auth=self.gauth,
-                                 open_folder=self.open_customer_folder)
+                                 open_folder=self.open_customer_folder, draft=draft, draft_files=draft_files)
         if res is None:
             return
-        vals, fres, _cleared = res
-        files = fres["files"]
+        vals, files = res.values, res.files["files"]
         # 행 번호를 **먼저 예약**한다. 추가는 API 왕복이 여러 번이라 몇 초가 걸리는데,
         # 그 사이 두 번째 추가가 같은 번호를 집어 앞 고객을 덮어썼다(과거 실제 버그).
         last = self._sheet_last_row
@@ -3594,11 +3681,9 @@ class MainWindow(QMainWindow):
         pend = sheets.CustomerRow(row=last + 1, seq="", total="", uid=uid,
                                   files_cell=sheets.files_cell(uid, files))
         pend.values = dict(vals)
+        pend.draft = (dict(vals), files)     # 못 넣으면 이 내용으로 창을 다시 연다(v1.80)
         self._sheet_pending.append(pend)
         self.refresh_customers()
-        # 등록하면서 출고일까지 넣었으면 그것도 캘린더에 올린다
-        # (새 고객이라 '예전 값' 은 빈 것으로 본다)
-        self._sync_deliver_event(pend, {}, dict(vals))
 
         sid, sname = self.settings.sheet_id.strip(), self.settings.sheet_name.strip()
 
@@ -3619,6 +3704,9 @@ class MainWindow(QMainWindow):
                 newrow = sheets.append_row(self.gauth, sid, sname, v, last,
                                            seq=seq, uid=uid, header_row=hdr_row)
                 self.sig_sheet_written.emit(pend, newrow, "")
+                # 등록하면서 출고일까지 넣었으면 캘린더에도 — **시트에 들어간 뒤에만**(v1.80. 예전엔 먼저 올려서,
+                # 시트 저장이 실패하면 없는 고객의 출고 일정이 남고 다시 등록하면 두 개가 됐다)
+                self.sig_deliver_uid.emit(pend, {}, dict(vals))
                 if files:                    # 첨부 서류(이미 드라이브에 올렸다) → V열
                     try:
                         sheets.write_files(self.gauth, sid, sname, int(newrow or pend.row), uid, files,
@@ -3639,32 +3727,60 @@ class MainWindow(QMainWindow):
         if cr in self._sheet_pending:
             self.sig_toast.emit(config.APP_NAME, "시트에 등록 중입니다. 잠시 후 수정하세요.")
             return
-        res = CustomerDialog.run(f"고객 수정 · {cr.get('customer')}",
-                                 cr.values, self.sheet_choices, cr.ment, self,
-                                 files=cr.files(), auth=self.gauth,
-                                 open_folder=self.open_customer_folder)
+        self._edit_customer(cr)
+
+    def _row_now(self, cr):
+        """그 사이 목록을 새로 불러왔으면 새 목록의 같은 고객 — 없으면 그대로."""
+        if cr in self.sheet_rows:
+            return cr
+        for x in self.sheet_rows:
+            if cr.uid and x.uid == cr.uid:
+                return x
+        for x in self.sheet_rows:
+            if x.row == cr.row and x.get("customer") == cr.get("customer"):
+                return x
+        return cr
+
+    def _edit_customer(self, cr, draft: dict | None = None, draft_files: list | None = None):
+        """고객 수정 창 → 저장. **내가 바꾼 칸만** 적고, 그 사이 다른 곳에서 바뀐 칸이면 묻는다(v1.80, 가-1)."""
+        sid, sname = self.settings.sheet_id.strip(), self.settings.sheet_name.strip()
+        row, name, uid = cr.row, cr.get("customer") or "", cr.uid
+
+        def live():
+            return sheets.read_live(self.gauth, sid, sname, row, name, uid)
+        res = CustomerDialog.run(f"고객 수정 · {name}", cr.values, self.sheet_choices, cr.ment, self,
+                                 files=cr.files(), auth=self.gauth, open_folder=self.open_customer_folder,
+                                 live=live if self.gauth.is_connected() else None,
+                                 files_ready=getattr(self, "_files_ready", False) or bool(cr.files_cell),
+                                 draft=draft, draft_files=draft_files)
         if res is None:
             return
         if not self._sheet_writable():       # 보기 전용 — 열어 보기만 되고 저장은 안 된다
             return
-        vals, fres, doc_cleared = res
-        old = dict(cr.values)
-        old_files = cr.files_cell
+        cr = self._row_now(cr)
+        if res.live is not None:             # 창을 여는 동안 다시 읽은 것이 화면의 목록보다 새것이다
+            cr.values.update(res.live["values"])
+            cr.row = res.live["row"]
+            cr.uid = cr.uid or res.live["uid"]
+            cr.files_cell = res.live["files_cell"]
+        if not (res.values or res.files["changed"] or res.files["renamed"] or res.doc_cleared):
+            self.refresh_customers()
+            self.sig_toast.emit(config.APP_NAME, "바뀐 내용이 없어 시트를 그대로 두었습니다.")
+            return
+        self._save_customer(cr, res.values, res.files, res.doc_cleared, res.base)
+
+    def _save_customer(self, cr, vals: dict, fres: dict, doc_cleared: bool, base: dict, force: bool = False):
+        """바뀐 칸을 시트에 적는다(화면 먼저 · 뒤에서 저장). force 면 다른 곳에서 바뀐 칸도 내 값으로."""
+        old, old_files = dict(cr.values), cr.files_cell
+        merged = {**old, **vals, **({"doc": ""} if doc_cleared else {})}
+        cr.values = merged              # 화면 먼저
         if fres["changed"]:
             cr.files_cell = sheets.files_cell(cr.uid, fres["files"])
-        # 다이얼로그는 손대지 않은 칸(견적서, 못 읽은 날짜)의 키를 아예 안 준다.
-        # 화면에도 기존 값을 그대로 유지해야 표가 빈칸으로 보이지 않는다.
-        merged = dict(cr.values)
-        merged.update(vals)
-        if doc_cleared:
-            merged["doc"] = ""
-        cr.values = merged              # 화면 먼저
         self.refresh_customers()
-        self._sync_deliver_event(cr, old, merged)
-
         sid, sname = self.settings.sheet_id.strip(), self.settings.sheet_name.strip()
-
         hdr_row = self._sheet_header_row
+        ctx = {"cr": cr, "old": old, "old_files": old_files, "vals": vals, "fres": fres, "base": base,
+               "doc_cleared": doc_cleared, "merged": merged, "err": "", "clash": None}
 
         def worker():
             try:
@@ -3674,20 +3790,28 @@ class MainWindow(QMainWindow):
                 # 고치기 **전** 이름·ID 로 그 고객이 아직 그 줄에 있는지 확인하고 쓴다
                 # (그 사이 시트가 정렬됐거나 폰에서 고객을 넣고 뺐을 수 있다)
                 cr.row = sheets.update_row(self.gauth, sid, sname, cr.row, v,
-                                           name=old.get("customer", ""), uid=cr.uid)
-                self.sig_sheet_written.emit(None, cr.row, "")
-            except Exception as e:
-                cr.values = old         # 롤백 (UI 갱신은 핸들러에서)
-                cr.files_cell = old_files
-                self.sig_sheet_written.emit(None, None, str(e))
+                                           name=old.get("customer", ""), uid=cr.uid,
+                                           expect={} if force else base)
+            except sheets.RowChanged as e:
+                ctx["clash"] = e
+                self.sig_cust_saved.emit(ctx)
                 return
+            except Exception as e:
+                ctx["err"] = str(e) or "오류"
+                self.sig_cust_saved.emit(ctx)
+                return
+            self.sig_cust_saved.emit(ctx)
             # 첨부 서류(v1.33) — 고객 줄을 쓴 다음, 같은 줄의 V열에
             for fid, new_name in fres["renamed"]:
                 kb_files.rename_remote(self.gauth, fid, new_name)
             if fres["changed"]:
                 try:
-                    sheets.write_files(self.gauth, sid, sname, cr.row, cr.uid, fres["files"],
-                                       header_row=hdr_row)
+                    if not cr.uid:       # 옛 고객 — 시트에 정말 ID 가 없는지 보고 발급한다
+                        cr.row, cr.uid = sheets.claim_uid(self.gauth, sid, sname, hdr_row, cr.row,
+                                                          merged.get("customer", ""))
+                    done = sheets.write_files(self.gauth, sid, sname, cr.row, cr.uid, fres["files"],
+                                              header_row=hdr_row, base=fres["base"])
+                    cr.files_cell = sheets.files_cell(cr.uid, done)
                 except Exception as e:
                     cr.files_cell = old_files
                     self.sig_files_failed.emit((str(e).splitlines() or ["오류"])[0][:200])
@@ -3695,6 +3819,48 @@ class MainWindow(QMainWindow):
             if fres["removed"]:
                 kb_files.trash(self.gauth, fres["removed"])     # 뺀 서류는 드라이브 휴지통으로(30일 안에 되살림)
         threading.Thread(target=worker, daemon=True).start()
+
+    def _on_cust_saved(self, ctx: dict):
+        """고객 고치기 결과 — 됐으면 출고 캘린더, 겹쳤으면 묻고, 실패면 쓴 내용을 들고 창을 다시 연다(v1.80)."""
+        cr, clash = ctx["cr"], ctx["clash"]
+        if not ctx["err"] and clash is None:
+            self.sig_sheet_written.emit(None, cr.row, "")
+            self._sync_deliver_event(cr, ctx["old"], ctx["merged"])
+            return
+        cr.values, cr.files_cell = ctx["old"], ctx["old_files"]        # 화면을 되돌린다
+        name = ctx["old"].get("customer", "")
+        if clash is not None:
+            now = clash.live["values"]
+            cr.values = {**cr.values, **now}
+            cr.row = clash.live["row"]
+            self.refresh_customers()
+            lines = [f"· {sheets.field_label(k)}: 지금 시트 '{now.get(k) or '빈칸'}' → 내가 고친 것 "
+                     f"'{sheets.fmt_money(ctx['vals'][k]) if k in sheets.MONEY_FIELDS else ctx['vals'][k] or '빈칸'}'"
+                     for k in clash.keys]
+            box = QMessageBox(self)
+            box.setIcon(QMessageBox.Question)
+            box.setWindowTitle(config.APP_NAME)
+            box.setText(f"그 사이 다른 곳(폰 · 다른 PC)에서 '{name}' 고객을 고쳤습니다.\n\n"
+                        + "\n".join(x[:160] for x in lines) + "\n\n내가 고친 것으로 덮어쓸까요?")
+            b_over = box.addButton("덮어쓰기", QMessageBox.AcceptRole)
+            b_open = box.addButton("창 다시 열기", QMessageBox.ActionRole)
+            box.addButton("저장하지 않기", QMessageBox.RejectRole)
+            box.setDefaultButton(b_open)
+            box.exec()
+            if box.clickedButton() is b_over:
+                self._save_customer(cr, ctx["vals"], ctx["fres"], ctx["doc_cleared"], ctx["base"], force=True)
+            elif box.clickedButton() is b_open:
+                self._edit_customer(cr, draft=ctx["vals"], draft_files=ctx["fres"]["files"])
+            return
+        self._note_sheet_write(ctx["err"])
+        self.refresh_customers()
+        if self._ask_reopen("시트 저장 실패:\n" + ctx["err"]):
+            self._edit_customer(cr, draft=ctx["vals"], draft_files=ctx["fres"]["files"])
+
+    def _ask_reopen(self, text: str) -> bool:
+        """저장이 안 됐다 — 쓴 내용을 들고 창을 다시 열까(다시 치지 않게)."""
+        return QMessageBox.warning(self, config.APP_NAME, text + "\n\n쓰신 내용으로 창을 다시 열까요?",
+                                   QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes) == QMessageBox.Yes
 
     # ------------------------------------------------- 캘린더 → 고객으로 이동
     def _rows_named(self, name: str) -> list:
@@ -3777,8 +3943,9 @@ class MainWindow(QMainWindow):
         무엇을 할지는 deliver_cal.plan() 이 정한다(통신 없는 순수 계산).
         여기서는 그 결정을 실제로 실행하기만 한다.
 
-        ⚠️ 시트 저장은 이미 끝난 뒤다. 여기서 실패해도 화면을 막지 않는다 —
-           캘린더에 못 올렸다고 고객 수정이 취소되면 안 된다.
+        ⚠️ **시트 저장이 된 다음에만** 부른다(v1.80 — sig_deliver_uid · _on_cust_saved). 예전엔 저장보다
+           먼저 불러, 저장이 실패해도 일정만 남고 다시 등록하면 두 개가 됐다.
+           여기서 실패해도 화면을 막지 않는다 — 캘린더에 못 올렸다고 고객 수정이 취소되면 안 된다.
         """
         if not getattr(self.settings, "deliver_to_calendar", True):
             return
@@ -3788,15 +3955,26 @@ class MainWindow(QMainWindow):
         keyword = (self.settings.follow_keyword or "출고").strip() or "출고"
         customer = (new_values.get("customer") or "").strip()
         book = deliver_cal.load()
-        # uid 는 기록을 붙들어 두는 열쇠다. 없으면 여기서 발급한다.
-        uid = self._ensure_uid(cr)
-        if not uid:
-            return
+        # uid 는 기록을 붙들어 두는 열쇠다. 없으면(옛 고객) 할 일이 있을 때만 뒤에서 확인하고 발급한다.
+        uid = (cr.uid or "").strip()
         act = deliver_cal.plan(uid, customer,
                                old_values.get("deliver_date", ""),
                                new_values.get("deliver_date", ""),
-                               book.get(uid), keyword)
+                               book.get(uid) if uid else None, keyword)
         if act[0] == "none":
+            return
+        if not uid:
+            sid, sname = self.settings.sheet_id.strip(), self.settings.sheet_name.strip()
+            hdr = self._sheet_header_row
+
+            def claim():
+                try:
+                    cr.row, cr.uid = sheets.claim_uid(self.gauth, sid, sname, hdr, cr.row, customer)
+                except Exception as e:
+                    self.sig_deliver_cal.emit("", "", "", "", "", (str(e).splitlines() or ["오류"])[0][:120])
+                    return
+                self.sig_deliver_uid.emit(cr, old_values, new_values)     # 이제 ID 가 있다 — 처음부터 다시
+            threading.Thread(target=claim, daemon=True).start()
             return
 
         rmin = self._reminder_minutes()
@@ -3846,35 +4024,28 @@ class MainWindow(QMainWindow):
         deliver_cal.save(book)
 
     def _ensure_uid(self, cr) -> str:
-        """고객의 불변 ID. 없으면 그 고객에게만 발급하고 시트에도 적는다.
+        """고객의 불변 ID. 없으면 시트를 다시 읽어 **정말 없을 때만** 발급하고 적는다. 못 하면 ""(알린 뒤).
 
         v1.1.25 이전에 등록된 고객은 ID 가 없다. 전체를 한꺼번에 채우면 수백 셀
         쓰기가 되고 중간에 실패하면 절반만 적히므로, 실제로 필요할 때 한 명씩 준다.
+        v1.80 — 앱이 ID 를 아직 못 읽었을 뿐인 고객에게 새 ID 를 주지 않는다. 시트의 ID 가 덮여
+        그 고객의 메모 · 서류 · 이력이 모두 끊겼다(폰 웹은 이미 이렇게 확인한다).
         """
         uid = (cr.uid or "").strip()
         if uid:
             return uid
-        uid = sheets.new_uid()
-        cr.uid = uid
-        sid = self.settings.sheet_id.strip()
-        sname = self.settings.sheet_name.strip()
-        hdr = self._sheet_header_row
-
-        def worker():
-            try:
-                if hdr:
-                    sheets.ensure_uid_column(self.gauth, sid, sname, hdr)
-                sheets.write_uid(self.gauth, sid, sname, cr.row, uid)
-            except Exception as e:
-                # 조용히 넘기면 안 된다. ID 가 시트에 안 남으면 다음에 열 때
-                # 새 ID 가 발급돼 지금 적은 메모·서류가 안 보이게 된다.
-                self.sig_toast.emit(
-                    config.APP_NAME,
-                    "고객ID를 시트에 기록하지 못했습니다.\n"
-                    "지금 남긴 메모·서류가 다음에 안 보일 수 있습니다.\n"
-                    + str(e).splitlines()[0][:80])
-        threading.Thread(target=worker, daemon=True).start()
-        return uid
+        sid, sname = self.settings.sheet_id.strip(), self.settings.sheet_name.strip()
+        hdr, row, name = self._sheet_header_row, cr.row, cr.get("customer") or ""
+        try:
+            cr.row, cr.uid = busy.call(
+                lambda: sheets.claim_uid(self.gauth, sid, sname, hdr, row, name),
+                "시트에서 고객ID 를 확인하는 중…", self)
+        except Exception as e:
+            QMessageBox.warning(self, config.APP_NAME,
+                                "고객ID 를 확인하지 못해 열지 않았습니다(메모 · 서류가 끊기지 않게).\n"
+                                "잠시 뒤 다시 해 주세요.\n\n" + (str(e).splitlines() or ["오류"])[0][:160])
+            return ""
+        return cr.uid
 
     def on_customer_docs(self):
         """선택한 고객의 심사서류 체크리스트."""
@@ -3892,6 +4063,8 @@ class MainWindow(QMainWindow):
     def _open_docs_for(self, cr, parent):
         """서류 창을 띄우고 바뀐 내용을 저장한다(고객관리·이력 창에서 함께 쓴다)."""
         uid = self._ensure_uid(cr)
+        if not uid:
+            return
         before = customer_docs.record(self._docs, uid)
         after = customer_docs.CustomerDocsDialog.run(
             cr, before, kb.doc_templates(kb.load_all()), parent)
@@ -3926,6 +4099,8 @@ class MainWindow(QMainWindow):
             return
 
         uid = self._ensure_uid(cr)
+        if not uid:
+            return
         notes = self._notes.get(uid, [])
         new_notes = CustomerHistoryDialog.run(
             cr, notes, self._ment_key(cr) in self._ment_copied, self,
@@ -3997,7 +4172,11 @@ class MainWindow(QMainWindow):
                 if self._sheet_last_row == pend.row:
                     self._sheet_last_row = pend.row - 1
             self.refresh_customers()
-            QMessageBox.warning(self, config.APP_NAME, "시트 저장 실패:\n" + err)
+            draft = getattr(pend, "draft", None)
+            if draft is None:
+                QMessageBox.warning(self, config.APP_NAME, "시트 저장 실패:\n" + err)
+            elif self._ask_reopen("고객을 시트에 넣지 못했습니다:\n" + err):
+                self._add_customer(*draft)
             return
         if pend is not None:
             # 임시 행을 확정 행으로 승격

@@ -132,6 +132,11 @@ def load_shared() -> list:
     return got if got else [dict(s) for s in SAMPLE]
 
 
+def has_shared() -> bool:
+    """회사 공통 자료를 한 번이라도 받았나 — 아니면 load_shared 는 앱에 든 예시(SAMPLE)다."""
+    return bool(_load_file(SHARED_FILE))
+
+
 def save_shared(items: list) -> None:
     """시트에서 받아온 공통 자료를 캐시에 넣는다."""
     _save_file(SHARED_FILE, items)

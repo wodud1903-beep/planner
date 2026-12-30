@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
     QFileDialog, QHBoxLayout, QInputDialog, QLabel, QMessageBox, QPushButton, QVBoxLayout, QWidget,
 )
 
-from . import config, crashlog, kb_files, sheets, theme
+from . import busy, config, crashlog, kb_files, sheets, theme
 from .kb_attach import AttachList, AttachViewer
 
 FOLDER_NAME = "고객서류"
@@ -127,6 +127,7 @@ class CustomerFilesBox(QWidget):
         super().__init__(parent)
         self.auth = auth
         self._orig = [dict(f) for f in (files or [])]
+        self._locked = ""                # 아직 못 읽어 잠갔으면 그 까닭(v1.80)
         self.opener = AttachOpener(self, lambda: self.auth)
         v = QVBoxLayout(self)
         v.setContentsMargins(0, 0, 0, 0)
@@ -161,7 +162,25 @@ class CustomerFilesBox(QWidget):
         self.opener._sig.connect(lambda fid, _p, err: self.lst.refresh(fid, err))
 
     # ---- 보이기 ----
+    def set_draft(self, files: list) -> None:
+        """저장하지 못해 다시 연 창 — 앞 창에서 정한 목록으로(이미 올린 서류라 다시 올리지 않는다)."""
+        self.lst.fill([dict(f) for f in files or []])
+        self._paint()
+
+    def set_locked(self, why: str = "") -> None:
+        """서류 목록을 아직 못 읽었다 — 넣고 빼지 못하게 잠근다(빈 목록으로 덮어쓰지 않게, v1.80). ""면 연다."""
+        self._locked = why
+        self.lst.setEnabled(not why)
+        for b in (self.btn_paste, self.btn_add):
+            b.setEnabled(not why)
+        self._paint()
+
     def _paint(self) -> None:
+        if self._locked:
+            self.lbl.setText(self._locked)
+            for b in (self.btn_open, self.btn_ren, self.btn_del):
+                b.setEnabled(False)
+            return
         n = self.lst.count()
         new = sum(1 for a in self.lst.atts() if is_new(a))
         self.lbl.setText(
@@ -176,8 +195,36 @@ class CustomerFilesBox(QWidget):
     def atts(self) -> list:
         return self.lst.atts()
 
+    def apply_live(self, files: list) -> bool:
+        """시트에서 방금 다시 읽은 서류 목록을 합친다(v1.80) — 내가 이 창에서 넣고 뺀 것은 그대로. 바뀌었으면 True.
+
+        창을 여는 순간 서류 목록이 아직 도착하지 않았거나, 그 사이 다른 PC 가 서류를 넣었을 때.
+        """
+        now = [dict(f) for f in (files or [])]
+        now = [dict(f) for f in self._orig if f.get("_sheet") and f["id"] not in {x.get("id") for x in now}] + now
+        now_ids = {f.get("id") for f in now}
+        base_ids = {f.get("id") for f in self._orig}
+        if [f.get("id") for f in now] == [f.get("id") for f in self._orig]:
+            return False
+        mine = self.atts()
+        mine_ids = {a.get("id") for a in mine}
+        keep = [a for a in mine if is_new(a) or a.get("id") in now_ids or a.get("id") not in base_ids]
+        add = [f for f in now if f.get("id") not in base_ids and f.get("id") not in mine_ids]
+        self._orig = [dict(f) for f in now]
+        old, fresh = [], []
+        for a in keep:
+            (old if a.get("id") in now_ids else fresh).append(a)
+        self.lst.fill(old + [dict(f) for f in add] + fresh)      # 내가 새로 넣은 것은 뒤에
+        self._paint()
+        for f in add:
+            self.opener.fetch(f)
+        return True
+
     # ---- 넣기 ----
     def drop_attachments(self, md) -> None:
+        if self._locked:
+            QMessageBox.information(self, config.APP_NAME, self._locked)
+            return
         got, bad = kb_files.from_mime(md)
         have = {(a.get("name"), int(a.get("size") or 0)) for a in self.atts()}
         have |= {a.get("_sha") for a in self.atts() if a.get("_sha")}
@@ -283,36 +330,28 @@ class CustomerFilesBox(QWidget):
             QMessageBox.warning(self, config.APP_NAME,
                                 "서류를 올리려면 구글 로그인이 필요합니다.\n[설정] 에서 로그인해 주세요.")
             return False
-        from PySide6.QtWidgets import QApplication, QProgressDialog
-        prog = QProgressDialog("서류를 내 구글 드라이브에 올리는 중…", None, 0, len(todo), self)
-        prog.setWindowTitle(config.APP_NAME)
-        prog.setMinimumDuration(0)
-        prog.setValue(0)
+        if getattr(self, "_uploading", False):   # [저장] 을 두 번 눌렀다 — 같은 파일이 두 번 올라가지 않게(v1.80)
+            return False
+        self._uploading = True
+        prog = busy.progress("서류를 내 구글 드라이브에 올리는 중…", self, len(todo))
         atts = self.atts()
         errors = []
         for n, att in enumerate(todo, 1):
             prog.setLabelText(f"서류를 올리는 중… ({n}/{len(todo)})  {att.get('name', '')}")
-            box = {}
 
-            def work(a=att, out=box):
-                try:
-                    p = kb_files.cached(a)
-                    data = p.read_bytes() if p else a.get("_data", b"")
-                    out["att"] = kb_files.upload(self.auth, data, a["name"], False, FOLDER_NAME)
-                except Exception as e:
-                    out["err"] = str(e)
-            th = threading.Thread(target=work, daemon=True)
-            th.start()
-            while th.is_alive():                 # 창이 굳지 않게 돌려 가며 기다린다
-                QApplication.processEvents()
-                th.join(0.05)
-            if "att" in box:
+            def work(a=att):
+                p = kb_files.cached(a)
+                data = p.read_bytes() if p else a.get("_data", b"")
+                return kb_files.upload(self.auth, data, a["name"], False, FOLDER_NAME)
+            try:
+                got = busy.wait(work)
                 i = next(k for k, a in enumerate(atts) if a.get("id") == att.get("id"))
-                atts[i] = box["att"]
-            else:
-                errors.append(f"{att.get('name', '')}: {box.get('err', '')}")
+                atts[i] = got
+            except Exception as e:
+                errors.append(f"{att.get('name', '')}: {e}")
             prog.setValue(n)
-        prog.close()
+        prog.finish()
+        self._uploading = False
         self.lst.fill(atts)
         self._paint()
         if errors:
@@ -331,6 +370,8 @@ class CustomerFilesBox(QWidget):
         ids = {f["id"] for f in files}
         return {
             "files": files,
+            # 이 창이 보고 있던 시트(V열) 목록 — 쓰기 직전에 시트와 합칠 때 쓴다(v1.80). S열 옛 그림은 V열에 없던 것
+            "base": sheets.clean_files([f for f in self._orig if not f.get("_sheet")]),
             "changed": [(f["id"], f["name"]) for f in files] != [(f["id"], f["name"]) for f in before],
             "removed": [f["id"] for f in before if f["id"] not in ids],
             "renamed": [(a["id"], a["name"]) for a in cur if a.get("_was")],

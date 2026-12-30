@@ -311,22 +311,32 @@ export async function showDetail(rowNo) {
   feed.paint($("#cfeed"), r, { sheetId: sheetId(), tab: sheetTab() });
 
   // 멘트는 여기서만 받는다 — 목록에 넣으면 한 건당 20줄이라 폰에서 제일 큰 낭비다.
-  const key = "ment:" + sheetId() + ":" + r.row;
+  // 저장해 둔 멘트는 **고객명까지** 붙들어 둔다(v1.80 — 줄 번호만으로는 다른 고객의 멘트가 떴다)
+  const name = String(r.values.customer || "").trim();
+  const mbox = $("#cment");                  // 받는 사이 다른 고객으로 옮겼으면 그 화면에 그리지 않는다
+  const key = "ment2:" + sheetId() + ":" + name + ":" + r.row;
   const cached = await store.get("meta", key);
+  if ($("#cment") !== mbox) return;
   if (cached) paintMent(cached);
-  let text = cached || "";
+  let text = cached || "", why = "";
   try {
-    const got = await sheets.readMent(sheetId(), sheetTab(), r.row);
-    if (got) { text = got; await store.put("meta", key, got); }
+    const got = await sheets.readMent(sheetId(), sheetTab(), r.row, name);
+    if (got.moved) {
+      text = "";
+      why = "시트가 바뀌어 이 고객의 줄이 달라졌습니다. 목록을 새로 불러와 주세요.";
+    } else if (got.ok) {
+      text = got.text;
+      await store.put("meta", key, text);        // 빈칸이 됐으면 옛 멘트도 지운다
+    }
   } catch (e) { paintState(); }
-  paintMent(text);
+  if ($("#cment") === mbox) paintMent(text, why);
 }
 
-function paintMent(text) {
+function paintMent(text, why = "") {
   const box = $("#cment");
   if (!box) return;
   if (!text) {
-    render(box, html`<p class="empty">안내멘트가 없습니다.</p>`);
+    render(box, html`<p class="empty">${why || "안내멘트가 없습니다."}</p>`);
     return;
   }
   render(box, html`
@@ -573,7 +583,7 @@ export function idFrom(s) {
 const NO_WRITE = ["doc"];
 const MONEY_KEYS = ["price", "fee", "incentive"];
 const DATE_KEYS = ["contract_date", "deliver_date"];
-const AREA_KEYS = ["note"];
+const AREA_KEYS = ["terms", "note"];      // 여러 줄로 적는 칸 — 한 줄 칸에 넣으면 줄바꿈이 사라진다
 const WRITABLE = FIELDS.filter(([, k]) => !NO_WRITE.includes(k));
 
 const LABEL = Object.fromEntries(FIELDS.map(([, k, l]) => [k, l]));
@@ -588,6 +598,7 @@ export async function editScreen(m) {
     return;
   }
   const before = { ...r.values };          // 불러왔을 때의 값 — 충돌 확인에 쓴다
+  const touched = new Set();
   const cand = choices(_rows);
 
   const field = ([ci, key]) => {
@@ -602,16 +613,20 @@ export async function editScreen(m) {
                  style="flex:1" ${raw(d ? "" : "disabled")}>
           <label class="freechk"><input type="checkbox" id="u_${key}"
             ${raw(d ? "" : "checked")}> 미정</label>
-        </div>`;
+        </div>
+        ${raw(v && !d ? html`<p class="synced" id="k_${key}">시트에 적힌 글: ${v} — 손대지 않으면 그대로 둡니다</p>` : "")}`;
     }
     if (AREA_KEYS.includes(key)) {
       return html`<label class="flab" for="e_${key}">${lab}</label>
         <textarea id="e_${key}" class="bigin" rows="3">${v}</textarea>`;
     }
     const list = cand[key];
+    // '미정' · '5,700만' 같은 글은 숫자로 바꿔 채우지 않는다 — 비워 두면 시트 그대로
+    const note = MONEY_KEYS.includes(key) ? fmt.moneyNote(v) : "";
     return html`
       <label class="flab" for="e_${key}">${lab}</label>
-      <input id="e_${key}" class="bigin" type="text" value="${v}"
+      <input id="e_${key}" class="bigin" type="text" value="${note ? "" : v}"
+             placeholder="${note ? "시트에 적힌 글: " + note : ""}"
              inputmode="${MONEY_KEYS.includes(key) ? "numeric" : "text"}"
              ${raw(list ? `list="dl_${key}"` : "")}>
       ${raw(list && list.length
@@ -624,6 +639,7 @@ export async function editScreen(m) {
       <button class="chip backbtn2" id="ecancel">← 취소</button>
       <h2 style="margin:10px 0 12px">${before.customer || "고객"} 고치기</h2>
       ${raw(WRITABLE.map(field).join(""))}
+      <div id="ediff"></div>
       <button class="bigcopy" id="esave" style="margin-top:18px">저장</button>
       <p class="empty" id="emsg"></p>
       <p class="synced">첨부 서류(견적서·등록증 등)는 PC 일정관리기의 [수정] 에서 올립니다.</p>
@@ -651,19 +667,48 @@ export async function editScreen(m) {
       if (!chk.checked && !de.value) de.value = fmt.isoDate(new Date());
     });
   }
+  // 손댄 칸만 기억한다 — 못 읽는 날짜 · 글로 적힌 금액은 손대지 않으면 보내지 않는다(v1.80)
+  const pane = $("#esave").closest(".pane");
+  const mark = (ev) => {
+    const el = ev.target;
+    if (el && /^[eu]_/.test(el.id || "")) { touched.add(el.id.slice(2)); paintDiff(before, touched); }
+  };
+  pane.addEventListener("input", mark);
+  pane.addEventListener("change", mark);
 
   $("#ecancel").onclick = () => router.go("/customers/" + r.row);
-  $("#esave").onclick = () => save(r, before);
+  $("#esave").onclick = () => save(r, before, touched);
 }
 
+/** 저장하면 무엇이 바뀌는지 한 줄씩(제-2) — "출고일: 8/14 예정 → 2026. 9. 5". 비우는 칸은 붉게. */
+function paintDiff(before, touched) {
+  const box = $("#ediff");
+  if (!box) return;
+  const patch = collect(before, touched);
+  const show = (k, v) => (MONEY_KEYS.includes(k) && !fmt.moneyNote(v) ? fmt.fmtMoney(v) : String(v || ""))
+    .replace(/\s*\n\s*/g, " / ").slice(0, 60);
+  const lines = Object.keys(patch).map((k) => {
+    const to = show(k, patch[k]);
+    return html`<p class="${to ? "" : "gone"}"><b>${LABEL[k] || k}</b> ${show(k, before[k]) || "(빈칸)"}
+      → ${to || "(빈칸)"}</p>`;
+  });
+  render(box, lines.length
+    ? html`<p class="kbhead">저장하면 이렇게 바뀝니다</p><div class="ediff">${raw(lines.join(""))}</div>` : "");
+}
+
+const flat = (s) => String(s || "").replace(/\r\n?/g, "\n").trim();
+
 /** 화면에서 읽어 **바뀐 칸만** 모은다. */
-function collect(before) {
+function collect(before, touched) {
   const out = {};
   for (const [, key] of WRITABLE) {
     let v;
     if (DATE_KEYS.includes(key)) {
       const chk = $(`#u_${key}`), de = $(`#e_${key}`);
       if (!chk || !de) continue;
+      // ⚠️ '8/14 예정' 같은 글은 달력 칸에 못 넣어 '미정' 으로 보인다. 손대지 않았는데 보내면
+      //    날짜가 지워진다(예전 사고 — 다른 칸만 고쳐도 지워졌다)
+      if (before[key] && !fmt.parseDate(before[key]) && !touched.has(key)) continue;
       v = chk.checked ? "" : fmt.fmtSheetDate(
         de.value ? new Date(de.value + "T00:00:00") : null);
     } else {
@@ -672,19 +717,23 @@ function collect(before) {
       v = el.value.trim();
     }
     // 안 바뀐 칸은 아예 안 보낸다 — 건드릴 이유가 없다
-    const was = String(before[key] || "");
+    const was = flat(before[key]);
     if (MONEY_KEYS.includes(key)) {
-      if (fmt.digitsOnly(v) === fmt.digitsOnly(was)) continue;
-    } else if (v === was) continue;
+      if (fmt.moneyNote(was)) { if (!touched.has(key)) continue; }
+      else if (fmt.digitsOnly(v) === fmt.digitsOnly(was)) continue;
+    } else if (DATE_KEYS.includes(key)) {
+      const a = fmt.parseDate(v), b = fmt.parseDate(was);
+      if (v === was || (a && b && +a === +b)) continue;     // '2026-08-14' 와 '2026. 8. 14' 는 같은 날
+    } else if (flat(v) === was) continue;
     out[key] = v;
   }
   return out;
 }
 
-async function save(r, before) {
+async function save(r, before, touched) {
   const msg = $("#emsg");
   const btn = $("#esave");
-  const patch = collect(before);
+  const patch = collect(before, touched);
   if (!Object.keys(patch).length) {
     msg.textContent = "바뀐 것이 없습니다.";
     return;
@@ -727,7 +776,7 @@ async function save(r, before) {
         ? "이 계정으로는 이 시트를 고칠 수 없습니다."
         : e instanceof sheets.Offline
           ? "인터넷이 안 됩니다. 연결되면 다시 눌러 주세요."
-          : (e.message || "저장하지 못했습니다.");
+          : "저장하지 못했습니다" + (e.message ? " — " + e.message : ".");
     paintState();
   }
 }
@@ -760,22 +809,17 @@ export async function setStatus(rowNo, status) {
 /** 내가 고치려는 칸 중, 불러온 뒤 시트에서 바뀐 것들.
  *  그 줄에 이제 다른 고객이 있으면(고객명이 다르면) MOVED. */
 async function conflicts(r, before, patch) {
-  let now;
-  try {
-    now = await sheets.readRow(sheetId(), sheetTab(), r.row);
-  } catch (e) {
-    return [];              // 확인을 못 했다고 저장을 막지는 않는다
-  }
+  // 못 읽었으면 저장하지 않는다(v1.80 — 부른 쪽이 까닭을 알린다). 예전엔 확인 없이 그냥 써서,
+  // 그 사이 줄이 밀렸으면 다른 고객이 고쳐질 수 있었다.
+  const now = await sheets.readRow(sheetId(), sheetTab(), r.row);
   const { rows } = parseRowsOne(now, r.row);
-  if (!rows) return [];
   // ⚠️ 고친 칸만 비교하면, 그 줄에 다른 고객이 와 있어도 그 칸 값이 우연히 같으면
   //    그냥 써 버린다. 먼저 **같은 고객인지**(고객명)부터 본다.
   if (String(rows.customer || "").trim() !== String(before.customer || "").trim()) return MOVED;
   const out = [];
   for (const key of Object.keys(patch)) {
-    const nowV = String(rows[key] || "").trim();
-    const wasV = String(before[key] || "").trim();
-    if (nowV !== wasV) out.push(key);
+    const nowV = flat(rows[key]), wasV = flat(before[key]);
+    if (nowV !== wasV && nowV !== flat(patch[key])) out.push(key);
   }
   return out;
 }

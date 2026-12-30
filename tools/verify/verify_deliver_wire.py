@@ -179,10 +179,15 @@ google_client.GoogleAuth.is_connected = lambda self: True
 
 print("\n[G] 저장 경로에 정말 걸려 있나 (소스에서 확인)")
 src = (_ROOT / "python" / "planner" / "main_window.py").read_text(encoding="utf-8")
-ok("고객 수정 저장에 걸려 있다",
-   src.count("_sync_deliver_event(cr, old, merged)") == 1)
-ok("고객 등록에도 걸려 있다",
-   src.count("_sync_deliver_event(pend, {}, dict(vals))") == 1)
+# v1.80 — 시트 저장이 **된 다음에만** 캘린더를 본다(실패하면 없는 고객의 일정이 남았다)
+saved = src[src.index("def _on_cust_saved"):src.index("def _ask_reopen")]
+ok("고객 수정 — 저장이 된 갈래에서만",
+   saved.count('_sync_deliver_event(cr, ctx["old"], ctx["merged"])') == 1
+   and saved.index('if not ctx["err"]') < saved.index("_sync_deliver_event") < saved.index("return"))
+add = src[src.index("def _add_customer"):src.index("def on_customer_edit")]
+ok("고객 등록 — 시트에 넣은 다음에",
+   add.count("sig_deliver_uid.emit(pend, {}, dict(vals))") == 1
+   and add.index("sheets.append_row(") < add.index("sig_deliver_uid.emit("))
 
 print("\n[H] 동기화 대상")
 ok("deliver_events.json 이 PC 끼리 따라온다", "deliver_events.json" in sync._FILES)

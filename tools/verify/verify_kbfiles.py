@@ -176,9 +176,10 @@ print("\n[2] 공용 시트 G열 — 따로 읽고, 제목이 맞을 때만 붙�
 F.kb_rows = [["카테고리", "금융사", "제목", "태그", "본문", "체크리스트(줄바꿈)"],
              ["전자약정", "", "신한 전자약정", "", "본문", ""],
              ["심사서류", "", "개인 심사서류", "", "", "신분증"]]
-F.kb_g = None
+F.kb_g, F.cols = None, 6              # F 열까지만 있는 옛 탭
 got = sheets.read_kb(A, "SID")
 ok("G 가 격자 밖(400)이어도 목록은 산다", got and len(got) == 2 and "files" not in got[0])
+F.cols = 26
 F.kb_g = ["첨부(앱 전용 · 지우지 마세요)",
           json.dumps({"title": "신한 전자약정",
                       "files": [{"id": "x1", "name": "링크.png", "mime": "image/png"}]}),
@@ -368,6 +369,7 @@ kb_files.upload = flaky
 from PySide6.QtWidgets import QMessageBox  # noqa: E402
 QMessageBox.warning = staticmethod(lambda *a, **k: None)
 QMessageBox.information = staticmethod(lambda *a, **k: None)
+QMessageBox.question = staticmethod(lambda *a, **k: QMessageBox.Yes)      # 저장하지 않고 닫을까요? → 예(v1.80)
 d._ok()
 ok("올리기가 실패하면 창을 닫지 않는다", d.result() == 0 and d.isVisible())
 ok("공통 자료 첨부는 공개로 올린다", calls and calls[0][1] is True)

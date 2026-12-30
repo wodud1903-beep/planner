@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
     QStyleOptionViewItem, QTextBrowser, QTextEdit, QVBoxLayout, QWidget,
 )
 
-from . import chips, config, crashlog, kb, kb_files, kb_marks, searchcombo, theme
+from . import busy, chips, config, crashlog, kb, kb_files, kb_marks, kb_shared, searchcombo, theme
 from .clipfiles import file_mime
 from .kb_attach import AttachList, AttachViewer
 from .livesearch import LiveLineEdit
@@ -632,7 +632,9 @@ class KbTab(QWidget):
         super().__init__(parent)
         self.account = ""
         self.on_changed = None          # 개인 메모를 고쳤을 때(동기화 예약)
-        self.on_push_shared = None      # 공통 자료를 고쳤을 때(시트 업로드)
+        # 공통 자료를 고쳤을 때 — (처음 본 목록, 고친 목록, 창) → 시트에 적힌 목록 또는 None(못 올림 — 창이 남는다)
+        self.on_push_shared = None
+        self.on_refresh_shared = None   # 관리자가 편집을 열기 직전 — 시트의 공통 자료를 새로 받는다(v1.80)
         self.on_local_saved = None      # 내 계정에서만 고친 공통 자료를 저장했을 때(동기화 예약)
 
         v = QVBoxLayout(self)
@@ -708,6 +710,8 @@ class KbTab(QWidget):
     def _edit(self) -> None:
         admin = config.is_kb_admin(self.account)
         auth = self.view.auth
+        if admin and callable(self.on_refresh_shared):
+            self.on_refresh_shared(self)
         before = _file_ids(kb.load_mine()) | (_file_ids(kb.load_shared()) if admin else set())
         # 보고 있던 자료가 바로 열리게(예전엔 늘 맨 위 자료부터 나왔다)
         got = KbEditDialog.run(self.account, self, auth=auth,
@@ -738,10 +742,8 @@ class KbTab(QWidget):
                 self.on_local_saved()
         except Exception as e:
             QMessageBox.warning(self, config.APP_NAME, "내 계정 자료 저장 실패:\n" + str(e))
-        if admin:
-            kb.save_shared(shared)          # 먼저 이 PC 에 반영
-            if callable(self.on_push_shared):
-                self.on_push_shared(shared)  # 시트로 올리기(백그라운드)
+        if admin and not kb_shared.same_list(shared, kb.load_shared()):
+            kb.save_shared(shared)          # 시트에는 편집 창이 이미 올렸다(KbEditDialog._ok) — 이 PC 에도 반영
         self.view.reload()
         if callable(self.on_changed):
             try:
@@ -974,7 +976,9 @@ class KbEditDialog(QDialog):
         self.auth = auth
         self.account = (account or "").strip()
         self.admin = config.is_kb_admin(account)
-        self.shared = [dict(x) for x in kb.load_shared()]
+        self.push_shared = getattr(parent, "on_push_shared", None)
+        self._shared0 = [dict(x) for x in kb.load_shared()]     # 편집을 시작할 때 본 공통 자료(저장할 때 견준다)
+        self.shared = kb_shared.tag(self._shared0)
         # 공통 자료를 내 계정에서만 고친 것 — 원본(_base)과 열쇠(_key)를 달고 있다
         self.local = [dict(x) for x in kb.local_view(self.shared)]
         self.mine = [dict(x) for x in kb.load_mine()]
@@ -1144,6 +1148,23 @@ class KbEditDialog(QDialog):
         self._fill()
         self._sync_seed_btn()
         self.select_item(select)
+        self._stash()
+        self._saved_shape = self._shape_all()
+
+    # ---- 저장하지 않고 닫기(제-20) ----
+    def _shape_all(self) -> list:
+        """세 묶음의 지금 모양 — 바뀐 것이 있는지 견준다(아직 안 올린 첨부도 센다)."""
+        return [[(kb_shared.shape(it), sum(1 for a in it.get("files") or [] if not a.get("id")))
+                 for it in lst] for lst in (self.shared, self.local, self.mine)]
+
+    def reject(self) -> None:
+        """[취소] · Esc · X — 쓰던 내용이 있으면 한 번 묻는다."""
+        self._stash()
+        if self._shape_all() != self._saved_shape and QMessageBox.question(
+                self, config.APP_NAME, "저장하지 않은 내용이 있습니다.\n저장하지 않고 닫을까요?",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
+        super().reject()
 
     def select_item(self, item) -> bool:
         """그 자료를 골라 둔다(자료검색에서 보던 것). 못 찾으면 그대로(맨 위)."""
@@ -1397,6 +1418,8 @@ class KbEditDialog(QDialog):
             for i, x in differ:
                 if lst[i].get("files"):       # 내용만 기본으로 — 붙여 둔 첨부는 그대로
                     x["files"] = lst[i]["files"]
+                if kb_shared.KEY_TAG in lst[i]:
+                    x[kb_shared.KEY_TAG] = lst[i][kb_shared.KEY_TAG]
                 lst[i] = x
         lst.extend(missing)
         self._cur = -1
@@ -1550,35 +1573,27 @@ class KbEditDialog(QDialog):
             QMessageBox.warning(self, config.APP_NAME,
                                 "첨부를 올리려면 구글 로그인이 필요합니다.\n[설정] 에서 로그인해 주세요.")
             return False
-        from PySide6.QtWidgets import QApplication, QProgressDialog
-        prog = QProgressDialog("첨부를 구글 드라이브에 올리는 중…", None, 0, len(todo), self)
-        prog.setWindowTitle(config.APP_NAME)
-        prog.setMinimumDuration(0)
-        prog.setValue(0)
+        if getattr(self, "_uploading", False):   # [저장] 을 두 번 눌렀다 — 두 번 올리지 않는다(v1.80)
+            return False
+        self._uploading = True
+        prog = busy.progress("첨부를 구글 드라이브에 올리는 중…", self, len(todo))
         errors = []
         for n, (src, it, att) in enumerate(todo, 1):
             prog.setLabelText(f"첨부를 올리는 중… ({n}/{len(todo)})  {att.get('name', '')}")
-            box = {}
 
-            def work(a=att, pub=(src == kb.SRC_SHARED), out=box):
-                try:
-                    out["att"] = kb_files.upload(self.auth, a["_data"], a["name"], pub)
-                except Exception as e:
-                    out["err"] = str(e)
-            th = threading.Thread(target=work, daemon=True)
-            th.start()
-            while th.is_alive():                 # 창이 굳지 않게 돌려 가며 기다린다
-                QApplication.processEvents()
-                th.join(0.05)
-            if "att" in box:
+            def work(a=att, pub=(src == kb.SRC_SHARED)):
+                return kb_files.upload(self.auth, a["_data"], a["name"], pub)
+            try:
+                got = busy.wait(work)
                 files = it.get("files") or []
                 for i, a in enumerate(files):
                     if a is att:
-                        files[i] = box["att"]
-            else:
-                errors.append(box.get("err") or att.get("name", ""))
+                        files[i] = got
+            except Exception as e:
+                errors.append(str(e) or att.get("name", ""))
             prog.setValue(n)
-        prog.close()
+        prog.finish()
+        self._uploading = False
         if errors:
             QMessageBox.warning(self, config.APP_NAME,
                                 "첨부를 올리지 못했습니다(저장하지 않았습니다):\n"
@@ -1614,6 +1629,14 @@ class KbEditDialog(QDialog):
         # 받아 둔 파일도 새 이름으로 — 카톡에 새 이름으로 가고, 다시 받지 않는다
         for fid, name in self.renamed():
             kb_files.rename_cache({"id": fid, "name": name}, name)
+        # 회사 공통 자료를 고쳤으면 여기서 시트에 올린다 — 못 올리면 창을 닫지 않는다(쓴 내용을 잃지 않게, v1.80)
+        shared = [x for x in self.shared if (x.get("title") or "").strip()]
+        if self.admin and callable(self.push_shared) and not kb_shared.same_list(self._shared0, shared):
+            done = self.push_shared(self._shared0, shared, self)
+            if done is None:
+                return
+            self.shared = [dict(x) for x in done]
+            self._cur = -1                      # 목록이 바뀌었다 — 화면 줄로 덮어쓰지 않게
         self.accept()
 
     @classmethod

@@ -299,6 +299,9 @@ nav.tabs .lbl { white-space: nowrap; }
   background: var(--accent-bg); color: var(--accent-text); font-weight: 600;
 }
 .row .d { font-size: 12px; color: var(--sub); }
+.ediff { border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; }
+.ediff p { margin: 4px 0; font-size: 14px; word-break: break-word; }
+.ediff p.gone { color: var(--bad); }
 .synced { font-size: 12px; color: var(--sub); text-align: center; margin: 14px 0 0; }
 
 /* 이름-값 표. 좁으면 위아래로, 넓으면 두 칸으로. */

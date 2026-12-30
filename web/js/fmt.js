@@ -44,6 +44,15 @@ export function fmtMoney(s) {
   return (neg ? "-" : "") + body;
 }
 
+// 금액 칸에 숫자 말고 뜻이 있는 글('미정' · '5,700만' · '1.2억')이 있으면 그 글, 아니면 "".
+// 숫자로 읽으면 값이 달라지는 칸이다(파이썬 sheets.money_note 와 같다).
+export function moneyNote(s) {
+  const t = (s || "").trim();
+  if (!t) return "";
+  if (!/[0-9\uff10-\uff19]/.test(t)) return ["-", "₩", "₩-", "₩ -"].includes(t) ? "" : t;
+  return /[0-9\uff10-\uff19]\s*[십백천만억]/.test(t) ? t : "";
+}
+
 // '2026. 8. 14' / '2026-08-14' / '2026년 8월 14일' / '20260814' → Date. 못 읽으면 null.
 // 못 읽는 형식을 '빈 값' 으로 오해하면 날짜가 지워지므로 넓게 받아들인다.
 export function parseDate(s) {

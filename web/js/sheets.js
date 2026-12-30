@@ -214,13 +214,17 @@ export async function readFilesCell(sheetId, tab, row) {
 }
 
 /** R열 한 칸만 — 고객을 열 때 부른다. 실패하면 빈 문자열(멘트만 못 볼 뿐이다). */
-export async function readMent(sheetId, tab, row) {
+export async function readMent(sheetId, tab, row, name) {
+  // ⚠️ 고객명(B)을 같이 읽어 **그 고객의 멘트인지** 본다(v1.80) — 줄을 지우거나 정렬해 다른 고객이
+  //    그 줄에 오면, 앞 고객 이름을 보면서 다른 사람의 멘트를 복사하게 됐다. 다르면 ""
   try {
-    const v = await values(sheetId, tab, `R${row}:R${row}`);
-    return ((v[0] || [])[0] || "").replace(/\s+$/, "");
+    const [b, r] = await batch(sheetId, tab, [`B${row}:B${row}`, `R${row}:R${row}`]);
+    const who = String(((b || [])[0] || [])[0] || "").trim();
+    if (who !== String(name || "").trim()) return { ok: true, moved: true, text: "" };
+    return { ok: true, moved: false, text: String(((r || [])[0] || [])[0] || "").replace(/\s+$/, "") };
   } catch (e) {
     if (e instanceof NeedSignIn || e instanceof WrongAccount) throw e;
-    return "";
+    return { ok: false, moved: false, text: "" };
   }
 }
 

@@ -240,6 +240,34 @@ def fmt_money(s: str) -> str:
     return ("-" if neg else "") + f"{int(n):,}"
 
 
+def money_note(s: str) -> str:
+    """금액 칸에 숫자 말고 **뜻이 있는 글**이 적혀 있으면 그 글('미정' · '5,700만' · '1.2억'), 아니면 "".
+
+    이런 칸은 숫자로 읽으면 값이 달라진다('5,700만' → 5700, '1.2억' → 1). 고치기 창은 이 글을 숫자로
+    바꿔 채우지 않고 '시트에 적힌 글' 로 보여 주기만 한다(v1.80 — 손대지 않으면 시트 그대로).
+    """
+    t = (s or "").strip()
+    if not t:
+        return ""
+    if not any(ch.isdigit() for ch in t):
+        return "" if t in ("-", "₩", "₩-", "₩ -") else t
+    return t if re.search(r"\d\s*[십백천만억]", t) else ""
+
+
+def same_value(key: str, a: str, b: str) -> bool:
+    """시트의 두 값이 같은 뜻인가 — 금액의 콤마 · 통화 기호, 날짜의 적는 꼴, 줄바꿈 꼴은 다르다고 보지 않는다."""
+    x = "\n".join(ln.rstrip() for ln in str(a or "").replace("\r\n", "\n").strip().split("\n"))
+    y = "\n".join(ln.rstrip() for ln in str(b or "").replace("\r\n", "\n").strip().split("\n"))
+    if x == y:
+        return True
+    if key in MONEY_FIELDS:
+        return not money_note(x) and not money_note(y) and digits_only(x) == digits_only(y)
+    if key in DATE_FIELDS:
+        dx, dy = parse_date(x), parse_date(y)
+        return dx is not None and dx == dy
+    return False
+
+
 def fmt_date(d) -> str:
     """시트 서식(2026. 8. 14)으로. None 이면 빈 문자열."""
     if d is None:
@@ -523,19 +551,44 @@ def read_uids(auth: GoogleAuth, sheet_id: str, sheet_name: str) -> dict:
     **목록 조회(batchGet)에 넣으면 안 된다.** 시트가 T열까지만 있으면 U 범위가
     문법적으로는 맞아도 격자 밖이라 400 이 나고, 그러면 요청에 묶인 고객 목록까지
     통째로 실패한다(실제로 그렇게 시트 전체가 안 열렸다).
-    그래서 따로 읽고, 실패하면 그냥 빈 값으로 둔다 — 이력 기능만 잠시 못 쓸 뿐이다.
+    그래서 따로 읽는다. **U열이 정말 없을 때만** 빈 값이고, 못 읽었으면(한도 · 인터넷) 오류를 낸다(v1.80) —
+    예전엔 둘을 똑같이 빈 값으로 봐서, 그 순간 연 고객에게 새 ID 를 발급해 메모 · 서류 · 이력이 끊겼다.
     """
     url = config.SHEETS_VALUES_URL.format(
         sheet_id=sheet_id, rng=_rng(sheet_name, f"{col_letter(COL_UID)}1:{col_letter(COL_UID)}"))
     r = _http().get(url, headers=_headers(auth), timeout=20)
-    if r.status_code != 200:
+    if r.status_code == 400 and not _has_col(auth, sheet_id, sheet_name, COL_UID):
         return {}                     # U열이 아직 없는 시트 — 조용히 넘어간다
+    _check(r)
     out = {}
     for i, row in enumerate((r.json() or {}).get("values", [])):
         v = (row[0] if row else "") or ""
         if str(v).strip():
             out[i + 1] = str(v).strip()
     return out
+
+
+def _has_col(auth: GoogleAuth, sheet_id: str, sheet_name: str, col: int) -> bool:
+    """시트 격자에 그 열이 있나(0=A). 크기를 모르면 있다고 본다 — '없다' 고 잘못 보는 쪽이 위험하다."""
+    cols = _sheet_props(auth, sheet_id, sheet_name)["cols"]
+    return cols <= 0 or cols > col
+
+
+def claim_uid(auth: GoogleAuth, sheet_id: str, sheet_name: str, header_row: int,
+              row: int, name: str, new: str = "") -> tuple:
+    """이 고객의 고객ID → (줄 번호, ID). 시트를 **지금 다시 읽어** 정말 비었을 때만 새로 적는다(v1.80).
+
+    앱이 ID 를 모르는 까닭은 둘이다 — 아직 없거나(옛 고객), 아직 못 읽었거나. 뒤의 경우에 새로 적으면
+    시트에 있던 ID 가 덮여 그 고객의 메모 · 서류 · 이력이 모두 끊긴다. 못 읽으면 오류로 멈춘다.
+    """
+    live = read_live(auth, sheet_id, sheet_name, row, name, "")
+    if live["uid"]:
+        return live["row"], live["uid"]
+    if header_row:
+        ensure_uid_column(auth, sheet_id, sheet_name, header_row)
+    uid = new or new_uid()
+    write_uid(auth, sheet_id, sheet_name, live["row"], uid)
+    return live["row"], uid
 
 
 def write_uid(auth: GoogleAuth, sheet_id: str, sheet_name: str,
@@ -660,12 +713,13 @@ def files_from(cell: str, uid: str = "") -> list:
 
 
 def read_files(auth: GoogleAuth, sheet_id: str, sheet_name: str) -> dict:
-    """V열(서류 첨부)을 읽는다 → {행번호: 글}. V열이 아직 없는 시트면 {} (조용히)."""
+    """V열(서류 첨부)을 읽는다 → {행번호: 글}. V열이 아직 없는 시트면 {}, 못 읽었으면 오류(v1.80)."""
     c = col_letter(COL_FILES)
     url = config.SHEETS_VALUES_URL.format(sheet_id=sheet_id, rng=_rng(sheet_name, f"{c}1:{c}"))
     r = _http().get(url, headers=_headers(auth), timeout=20)
-    if r.status_code != 200:
+    if r.status_code == 400 and not _has_col(auth, sheet_id, sheet_name, COL_FILES):
         return {}
+    _check(r)
     out = {}
     for i, row in enumerate((r.json() or {}).get("values", [])):
         v = (row[0] if row else "") or ""
@@ -674,9 +728,25 @@ def read_files(auth: GoogleAuth, sheet_id: str, sheet_name: str) -> dict:
     return out
 
 
+def merge_files(now, base, mine) -> list:
+    """시트의 지금 목록(now) + 창을 열 때 목록(base) + 내가 고친 목록(mine) → 적을 목록(v1.80).
+
+    내가 넣고 뺀 것만 반영한다. 창을 열 때 아직 도착하지 않았던 서류(base 에 없는 것)나 그 사이 다른 PC 가
+    넣은 서류는 남긴다 — 예전엔 내 목록으로 통째로 덮어, 기존 서류가 앱에서 사라졌다.
+    """
+    now, base, mine = clean_files(now), clean_files(base), clean_files(mine)
+    now_ids, base_ids, mine_ids = ({f["id"] for f in x} for x in (now, base, mine))
+    out = [f for f in mine if f["id"] in now_ids or f["id"] not in base_ids]     # 다른 곳에서 뺀 것은 뺀 채로
+    out += [f for f in now if f["id"] not in base_ids and f["id"] not in mine_ids]
+    return out
+
+
 def write_files(auth: GoogleAuth, sheet_id: str, sheet_name: str, row: int,
-                uid: str, files, header_row: int = 0) -> None:
-    """V열에 서류 목록을 적는다. 고객ID 를 주면 그 줄의 U열이 같은지 먼저 확인한다."""
+                uid: str, files, header_row: int = 0, base=None) -> list:
+    """V열에 서류 목록을 적고, 적은 목록을 돌려준다. 고객ID 를 주면 그 줄의 U열이 같은지 먼저 확인한다.
+
+    base(창을 열 때의 목록)를 주면 쓰기 직전에 그 칸을 다시 읽어 **합친다**(merge_files).
+    """
     if header_row:
         _ensure_app_column(auth, sheet_id, sheet_name, header_row, COL_FILES, FILES_HEADER)
     if uid:
@@ -691,10 +761,17 @@ def write_files(auth: GoogleAuth, sheet_id: str, sheet_name: str, row: int,
                                   "[불러오기] 한 뒤 다시 해 주세요.")
     url = config.SHEETS_VALUES_URL.format(
         sheet_id=sheet_id, rng=_rng(sheet_name, f"{col_letter(COL_FILES)}{row}"))
+    files = clean_files(files)
+    if base is not None:
+        r = _http().get(url, headers=_headers(auth), timeout=20)
+        _check(r)                         # 못 읽었으면 덮지 않는다
+        vals = (r.json() or {}).get("values", [])
+        files = merge_files(files_from(str(vals[0][0]) if (vals and vals[0]) else "", uid), base, files)
     r = _http().put(url, headers=_headers(auth), timeout=20,
                     params={"valueInputOption": "RAW"},
                     json={"values": [[files_cell(uid, files)]]})
     _check(r)
+    return files
 
 
 def doc_file_id(cell: str) -> str:
@@ -1122,19 +1199,6 @@ def _write_cells(auth: GoogleAuth, sheet_id: str, sheet_name: str,
     _check(r)
 
 
-def _sheet_gid(auth: GoogleAuth, sheet_id: str, sheet_name: str) -> int:
-    """시트(탭) 이름 → gid. 수식 복사(copyPaste)에 필요."""
-    url = config.SHEETS_BASE_URL.format(sheet_id=sheet_id)
-    r = _http().get(url, headers=_headers(auth), timeout=30,
-                     params={"fields": "sheets(properties(sheetId,title))"})
-    _check(r)
-    for sh in (r.json() or {}).get("sheets", []):
-        p = sh.get("properties", {})
-        if p.get("title") == sheet_name:
-            return int(p.get("sheetId", 0))
-    raise GoogleError(f"'{sheet_name}' 시트를 찾지 못했습니다.")
-
-
 def _copy_row_style(auth: GoogleAuth, sheet_id: str, gid: int,
                     src_row: int, dst_row: int) -> None:
     """직전 행의 서식·드롭다운·조건부서식·수식을 새 행으로 복사.
@@ -1241,12 +1305,77 @@ def locate_row(auth: GoogleAuth, sheet_id: str, sheet_name: str,
     raise RowMoved(MOVED_MSG)
 
 
+def read_live(auth: GoogleAuth, sheet_id: str, sheet_name: str,
+              row: int, name: str, uid: str = "") -> dict:
+    """이 고객의 줄을 **지금** 다시 읽는다 → {"row", "values", "uid", "files_cell"} (v1.80).
+
+    앱이 들고 있는 목록은 켤 때 · [불러오기] · 저장 직후에만 새로 읽는다. 창을 열 때와 저장 직전에 이것으로
+    그 줄만 다시 봐서, 폰 · 다른 PC 가 고친 칸을 아침 값으로 되돌리지 않는다. 줄이 옮겨졌으면 찾아간다
+    (locate_row — 확실하지 않으면 RowMoved).
+    """
+    name, uid = (name or "").strip(), (uid or "").strip()
+    u, v = col_letter(COL_UID), col_letter(COL_FILES)
+
+    def get(r_no: int) -> dict:
+        def ask(*rngs):
+            return _http().get(
+                config.SHEETS_BATCH_GET_URL.format(sheet_id=sheet_id), headers=_headers(auth), timeout=20,
+                params=[("ranges", f"'{sheet_name}'!{x}") for x in rngs]
+                + [("valueRenderOption", "FORMATTED_VALUE"), ("dateTimeRenderOption", "FORMATTED_STRING")])
+        r = ask(f"A{r_no}:Q{r_no}", f"{u}{r_no}:{v}{r_no}")
+        if r.status_code == 400:                  # U · V 열이 아직 없는 시트일 수 있다 — 있는 열까지만
+            cols = _sheet_props(auth, sheet_id, sheet_name)["cols"]
+            if 0 < cols <= COL_FILES:
+                r = ask(f"A{r_no}:Q{r_no}", *([f"{u}{r_no}"] if cols > COL_UID else []))
+        _check(r)
+        vrs = (r.json() or {}).get("valueRanges", []) or []
+
+        def cells(i):
+            vals = (vrs[i].get("values", []) if i < len(vrs) else []) or []
+            return [str(x if x is not None else "") for x in (vals[0] if vals else [])]
+        a, b = cells(0), cells(1)
+        fc = b[1].strip() if len(b) > 1 else ""
+        return {"row": r_no,
+                "values": {k: (a[ci].strip() if ci < len(a) else "") for ci, k, _l in FIELDS if ci < 17},
+                "uid": b[0].strip() if b else "", "files_cell": fc if fc.startswith("{") else ""}
+
+    if row > 0:
+        got = get(row)
+        same = got["values"]["customer"] == name if name else False
+        if (uid and got["uid"] == uid) or (same and not (uid and got["uid"] and got["uid"] != uid)):
+            return got
+    return get(locate_row(auth, sheet_id, sheet_name, row, name, uid))
+
+
+class RowChanged(GoogleError):
+    """고치려는 칸을 그 사이 다른 곳(폰 · 다른 PC)에서 고쳤다 — 덮기 전에 묻는다(v1.80).
+
+    keys: 겹친 칸 · live: 지금 시트의 그 줄(read_live)
+    """
+
+    def __init__(self, keys: list, live: dict):
+        super().__init__("그 사이 다른 곳에서 이 고객을 고쳤습니다 ("
+                         + ", ".join(field_label(k) for k in keys) + ").")
+        self.keys, self.live = list(keys), live
+
+
+def field_label(key: str) -> str:
+    return next((lab for _c, k, lab in FIELDS if k == key), key)
+
+
+def clashes(expect: dict, live: dict, values: dict) -> list:
+    """내가 고치려는 칸 중 — 내가 본 값(expect)과 지금 시트 값(live)이 달라졌고, 내 값과도 다른 것."""
+    return [k for _c, k, _l in FIELDS
+            if k in values and k in live and k in expect
+            and not same_value(k, live[k], expect[k]) and not same_value(k, live[k], values[k])]
+
+
 def last_customer_row(auth: GoogleAuth, sheet_id: str, sheet_name: str) -> int:
-    """지금 시트에서 고객명(B)이 적힌 마지막 줄. 못 읽으면 0."""
-    try:
-        names = _read_col(auth, sheet_id, sheet_name, 1)
-    except GoogleError:
-        return 0
+    """지금 시트에서 고객명(B)이 적힌 마지막 줄(없으면 0). **못 읽으면 오류**를 낸다.
+
+    v1.80 — 예전엔 못 읽어도 0 을 돌려줘, 앱이 들고 있던 옛 마지막 줄 다음에 썼다. 그 사이 폰에서 넣은
+    고객이 그 자리에 있으면 덮였다."""
+    names = _read_col(auth, sheet_id, sheet_name, 1)
     for i in range(len(names), 0, -1):
         if names[i - 1]:
             return i
@@ -1272,10 +1401,10 @@ def append_row(auth: GoogleAuth, sheet_id: str, sheet_name: str,
         new_row = last_row + 1
         # 고객이 아직 없는 새 시트 — 직전 줄이 머리글이다. 머리글 서식(굵은 글씨·색)을 첫 고객
         # 줄에 덮어쓰면 그 줄에 미리 걸어 둔 드롭다운·수식이 지워지므로 복사하지 않는다(v1.28.4).
-        if not (header_row and last_row <= header_row):
+        props = _ensure_row(auth, sheet_id, sheet_name, new_row)
+        if props and not (header_row and last_row <= header_row):
             try:
-                gid = _sheet_gid(auth, sheet_id, sheet_name)
-                _copy_row_style(auth, sheet_id, gid, last_row, new_row)
+                _copy_row_style(auth, sheet_id, props["gid"], last_row, new_row)
             except Exception:
                 # 서식/수식 복사가 안 되어도(권한/구조 문제) 값 입력은 진행한다
                 pass
@@ -1287,21 +1416,47 @@ def append_row(auth: GoogleAuth, sheet_id: str, sheet_name: str,
         if uid:
             # 고객ID 는 별도로 쓴다 — _write_cells 는 FIELDS(직접기재 칸)만 다루고,
             # U 는 사람이 만지는 칸이 아니라서 그 목록에 넣지 않았다.
-            try:
-                write_uid(auth, sheet_id, sheet_name, new_row, uid)
-            except Exception:
-                pass       # ID 를 못 적어도 고객 등록 자체는 성공시킨다
+            for wait in (1, 3, None):
+                try:
+                    write_uid(auth, sheet_id, sheet_name, new_row, uid)
+                    break
+                except Exception:
+                    if wait is None:
+                        break  # ID 를 못 적어도 고객 등록 자체는 성공시킨다
+                    _sleep(wait)
         return new_row
 
 
+def _ensure_row(auth: GoogleAuth, sheet_id: str, sheet_name: str, row: int) -> dict | None:
+    """그 줄이 시트 격자 안에 있게 — 맨 아랫줄까지 찼으면 줄을 늘린다(v1.80). 시트 크기를 못 읽으면 None."""
+    try:
+        props = _sheet_props(auth, sheet_id, sheet_name)
+    except Exception:
+        return None                       # 크기를 몰라도 값 입력은 해 본다(예전과 같다)
+    if 0 < props["rows"] < row:
+        r = _http().post(config.SHEETS_BATCH_UPDATE_URL.format(sheet_id=sheet_id),
+                         headers=_headers(auth), timeout=30, json={"requests": [{"appendDimension": {
+                             "sheetId": props["gid"], "dimension": "ROWS",
+                             "length": row - props["rows"] + 50}}]})
+        _check(r)
+    return props
+
+
 def update_row(auth: GoogleAuth, sheet_id: str, sheet_name: str,
-               row: int, values: dict, name: str = "", uid: str = "") -> int:
+               row: int, values: dict, name: str = "", uid: str = "", expect: dict | None = None) -> int:
     """기존 고객 줄 수정 — 직접기재 칸만 갱신(수식 칸 보존). 실제로 쓴 줄을 돌려준다.
 
     name·uid 는 **고치기 전** 고객명과 고객ID. 주면 쓰기 직전에 그 고객이 그 줄에
     있는지 확인한다(locate_row). 줄이 옮겨졌으면 옮겨 간 줄에 쓴다.
+    expect(내가 보고 고친 값)를 주면, 고치려는 칸이 그 사이 다른 곳에서 바뀌었을 때 쓰지 않고 RowChanged.
     """
-    if name or uid:
+    if expect is not None and (name or uid):
+        live = read_live(auth, sheet_id, sheet_name, row, name, uid)
+        keys = clashes(expect, live["values"], values)
+        if keys:
+            raise RowChanged(keys, live)
+        row = live["row"]
+    elif name or uid:
         row = locate_row(auth, sheet_id, sheet_name, row, name, uid)
     _write_cells(auth, sheet_id, sheet_name, row, values)
     return row
@@ -1626,27 +1781,36 @@ def _kb_files_from(cell: str, title: str) -> list:
 
 
 def read_kb(auth: GoogleAuth, sheet_id: str, tab: str = KB_TAB):
-    """공유 업무자료를 읽는다. 탭이 없거나 비었으면 None.
+    """공유 업무자료를 읽는다. 탭이 없거나 비었거나 못 읽었으면 None(보여 주기용 — 저장 전에는 read_kb_now).
 
     반환: [{"category","finance","title","tags","body","checklist":[...]}]
+    """
+    try:
+        return read_kb_now(auth, sheet_id, tab) or None
+    except Exception:
+        return None
+
+
+def read_kb_now(auth: GoogleAuth, sheet_id: str, tab: str = KB_TAB) -> list:
+    """공유 업무자료를 읽는다. 탭이 없거나 비었으면 [], **못 읽었으면 오류**(v1.80).
+
+    첨부(G) 칸만 못 읽은 것도 오류다 — 첨부 없이 받아 두면, 관리자가 저장할 때 모든 자료의 첨부가 지워진다.
     """
     url = config.SHEETS_VALUES_URL.format(
         sheet_id=sheet_id, rng=_rng(tab, KB_COLS))
     r = _http().get(url, headers=_headers(auth), timeout=20)
-    if r.status_code != 200:
-        return None
+    if r.status_code == 400 and _tab_cols(auth, sheet_id, tab) < 0:
+        return []                             # 탭이 아직 없다
+    _check(r)
     rows = (r.json() or {}).get("values", [])
-    # 첨부(G) — 따로 묻고, 안 되면 첨부 없이 간다(위 KB_FILES_COL 설명)
+    # 첨부(G) — 따로 묻는다(위 KB_FILES_COL 설명). 탭이 F 열까지만 있으면 400 — 그때만 첨부 없이 간다
+    rg = _http().get(config.SHEETS_VALUES_URL.format(
+        sheet_id=sheet_id, rng=_rng(tab, f"{KB_FILES_COL}1:{KB_FILES_COL}")),
+        headers=_headers(auth), timeout=20)
     gcol: list = []
-    try:
-        rg = _http().get(config.SHEETS_VALUES_URL.format(
-            sheet_id=sheet_id, rng=_rng(tab, f"{KB_FILES_COL}1:{KB_FILES_COL}")),
-            headers=_headers(auth), timeout=20)
-        if rg.status_code == 200:
-            gcol = [str((x[0] if x else "") or "")
-                    for x in (rg.json() or {}).get("values", [])]
-    except Exception:
-        gcol = []
+    if not (rg.status_code == 400 and _tab_cols(auth, sheet_id, tab) < 7):
+        _check(rg)
+        gcol = [str((x[0] if x else "") or "") for x in (rg.json() or {}).get("values", [])]
     out = []
     for i, row in enumerate(rows):
         vals = [str(x).strip() for x in row] + [""] * 6
@@ -1665,7 +1829,19 @@ def read_kb(auth: GoogleAuth, sheet_id: str, tab: str = KB_TAB):
         if files:
             it["files"] = files
         out.append(it)
-    return out or None
+    return out
+
+
+def _tab_cols(auth: GoogleAuth, sheet_id: str, tab: str) -> int:
+    """그 탭의 열 수. 탭이 없으면 -1, 크기를 모르면 1000(있다고 본다)."""
+    r = _http().get(config.SHEETS_BASE_URL.format(sheet_id=sheet_id), headers=_headers(auth), timeout=20,
+                    params={"fields": "sheets(properties(sheetId,title,gridProperties(columnCount)))"})
+    _check(r)
+    for sh in (r.json() or {}).get("sheets", []):
+        p = sh.get("properties", {}) or {}
+        if p.get("title") == tab:
+            return int((p.get("gridProperties") or {}).get("columnCount") or 1000)
+    return -1
 
 
 def write_kb(auth: GoogleAuth, sheet_id: str, items: list,
