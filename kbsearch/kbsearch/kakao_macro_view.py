@@ -644,7 +644,7 @@ class KakaoMacroView(QWidget):
         self.chk_same.setObjectName("kmSame")
         self.chk_same.setToolTip("글 · 그림이 같은 문구를 이미 받은 사람은 다시 보내지 않습니다(다른 PC 에서 보낸 것도).\n"
                                  "멈췄다 다시 돌릴 때 앞사람들을 건너뛰어도 '안전 중단' 되지 않습니다.\n"
-                                 "끄면 예전처럼 환경설정의 '중복 발송 막기(일)' 만 봅니다.")
+                                 "끄면 받은 사람에게도 다시 보냅니다(목록 끝에서는 저절로 멈춥니다).")
         self.chk_same.setChecked(self.prefs.option("skipsame"))
         self.chk_same.toggled.connect(self._on_same_toggled)
         srow.addWidget(self.chk_same)
