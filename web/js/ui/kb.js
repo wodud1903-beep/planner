@@ -92,17 +92,25 @@ export async function refreshEdits() {
     if (JSON.stringify(edits) === JSON.stringify(_edits) && !meCh) return false;
     _edits = edits;
     await store.put("data", "kbEdits", edits);
-    setItems();
-    const cur = router.current();
-    const m = cur && cur.path.match(/^\/kb\/(\d+)$/);
-    if (m && !$("#kbeditor") && !$("#kbmeform")) showDetail(parseInt(m[1], 10));   // 보고 있던 자료도 새 내용으로(고치는 중이면 그대로)
+    setItems();                 // 보고 있던 자료도 새 내용으로(고치는 중이면 그대로)
     return true;
   } catch (e) {
     return false;               // 로그인 전 · 오프라인 — 저장본으로 계속 보인다
   }
 }
 
+// 자료의 열쇠 — 제목(같은 제목이 둘이면 몇 번째인지). 주소 #/kb/N 의 N 은 목록이 바뀌면 다른 자료가 되므로,
+// 열어 둔 자료 · 고치는 자료는 이 열쇠로 기억한다(v1.83 — 여는 사이 목록이 바뀌면 다른 자료가 열리거나 고쳐졌다).
+const keyAt = (i) => {
+  const it = _items[i];
+  return it ? `${it.title}\u0000${_items.slice(0, i).filter((x) => x.title === it.title).length}` : "";
+};
+const indexOfKey = (key) => (key ? _items.findIndex((_x, i) => keyAt(i) === key) : -1);
+const faceOf = (it) => (it ? JSON.stringify([it.title, it.category, it.finance, it.body, !!it._local, !!it._stale,
+                                             (it.files || []).map((f) => f.id)]) : "");
+
 function setItems() {
+  const openKey = keyAt(curIndex()), was = faceOf(_items[curIndex()]);
   // 본문의 {내 팩스|기본값} 자리를 내 정보로 채워 보여 준다 — 찾기·복사도 채운 글로. 고칠 때는 _src(자리 그대로).
   const items = kbedits.overlay(_shared, _edits).map((it) => {
     const body = kbedits.fillMe(it.body, _me);
@@ -110,7 +118,24 @@ function setItems() {
   });
   _items = items;
   _idx = kb.index(items);
-  if (router.current() && router.current().path.startsWith("/kb")) { paintCats(); paintList(); }
+  if (!(router.current() && router.current().path.startsWith("/kb"))) return;
+  const busy = !!($("#kbeditor") || $("#kbmeform"));
+  if (openKey) {
+    const i = indexOfKey(openKey);
+    if (i < 0) {                             // 보던 자료가 없어졌다 — 고치는 중이면 화면은 그대로 둔다
+      router.replace("/kb");
+      if (!busy && $("#kbdetail")) {
+        releaseAttachments();
+        render($("#kbdetail"), HELLO);
+        if ($("#kbsplit")) $("#kbsplit").classList.remove("detail");
+      }
+    } else {
+      if (i !== curIndex()) router.replace("/kb/" + i);
+      if (!busy && $("#kbback") && faceOf(_items[i]) !== was) showDetail(i);
+    }
+  }
+  paintCats();
+  paintList();
 }
 
 export async function screen(m) {
@@ -276,6 +301,8 @@ export function showDetail(i) {
   const box = $("#kbdetail");
   const split = $("#kbsplit");
   if (!it || !box) return;
+  const key = keyAt(i);
+  const again = () => { const j = indexOfKey(key); if (j >= 0) showDetail(j); };
   if (split) split.classList.add("detail");
   const fin = (it.finance || "").trim() === (it.title || "").trim() ? "" : it.finance;
   for (const b of $$("#kblist button.row")) b.setAttribute("aria-current", String(+b.dataset.i === i));
@@ -315,11 +342,11 @@ export function showDetail(i) {
     paintList();
   };
   const ed = $("#kbedit");
-  if (ed) ed.onclick = () => openEditor(i);
+  if (ed) ed.onclick = () => openEditor(it, again);
   const mg = $("#kbmego");
-  if (mg) mg.onclick = () => openMe(i);
+  if (mg) mg.onclick = () => openMe(again);
   const rv = $("#kbrevert");
-  if (rv) rv.onclick = () => saveMine(i, null);
+  if (rv) rv.onclick = () => saveMine(it, again, null);
   const back = $("#kbback");
   if (back) back.onclick = () => { split.classList.remove("detail"); router.go("/kb"); };
   const copy = (text, btn) => {
@@ -341,8 +368,7 @@ export function showDetail(i) {
 //
 // 회사 공통 자료를 나만 바꿔 쓴다(예: 팩스번호를 내 것으로). 이 기기가 아니라 **내 구글 계정**에
 // 저장되어(kb_edits.json) PC 일정관리기·업무자료검색에도 그대로 보인다. 회사 자료·다른 사람 화면은 그대로다.
-async function openEditor(i) {
-  const it = _items[i];
+async function openEditor(it, again) {
   const box = $("#kbbodybox");
   if (!it || !box) return;
   const who = (await store.account()) || "";
@@ -363,15 +389,15 @@ async function openEditor(i) {
     </div>`);
   const ta = $("#kbbody");
   if (ta) ta.focus();
-  $("#kbcancel").onclick = () => showDetail(i);
-  $("#kbsave").onclick = () => saveMine(i, $("#kbbody").value, $("#kbcheck").value);
+  $("#kbcancel").onclick = again;
+  $("#kbsave").onclick = () => saveMine(it, again, $("#kbbody").value, $("#kbcheck").value);
 }
 
 // ---------------------------------------------------------------- 내 정보(v1.32)
 //
 // 회사 자료 본문에 관리자가 {내 팩스|0504-…} 같은 자리를 넣어 두면, 여기 적은 값이 그 자리에 들어가 보인다
 // (직원마다 팩스번호가 달라 자료마다 따로 고치던 것을 한 번에). 내 구글 계정에 저장되어 PC 에도 똑같이 보인다.
-async function openMe(backTo = -1) {
+async function openMe(again = null) {
   const box = $("#kbdetail");
   const split = $("#kbsplit");
   if (!box) return;
@@ -391,7 +417,7 @@ async function openMe(backTo = -1) {
          <span class="s" id="kbmemsg" style="color:var(--sub)"></span></p>
     </div>`);
   const done = () => {
-    if (backTo >= 0) showDetail(backTo);
+    if (again) again();
     else { if (split) split.classList.remove("detail"); render(box, ""); }
   };
   $("#kbback").onclick = done;
@@ -417,8 +443,7 @@ async function openMe(backTo = -1) {
   };
 }
 
-async function saveMine(i, body, checklist = undefined) {
-  const it = _items[i];
+async function saveMine(it, again, body, checklist = undefined) {
   if (!it) return;
   const src = it._src || it;          // 내 정보를 채우기 전의 것(채운 글을 원본으로 삼으면 자리가 사라진다)
   const msg = $("#kbmsg");
@@ -426,7 +451,7 @@ async function saveMine(i, body, checklist = undefined) {
   const sameCheck = checklist === undefined || JSON.stringify(lines(checklist)) === JSON.stringify(lines(src.checklist));
   // 고친 것이 없으면 계정에 쓰지 않는다(v1.31.3) — 예전엔 그대로 [저장] 해도 '되돌림' 기록을 계정에 남겼다
   if (body !== null && kbedits.norm(body) === kbedits.norm(src.body) && sameCheck) {
-    showDetail(i);
+    again();
     toast("바뀐 내용이 없어요.");
     return;
   }
@@ -437,7 +462,7 @@ async function saveMine(i, body, checklist = undefined) {
     _edits = body === null ? await kbedits.revert(src) : await kbedits.save(src, body, sameCheck ? undefined : checklist);
     await store.put("data", "kbEdits", _edits);
     setItems();
-    showDetail(i);
+    again();
     toast(body === null ? "회사 자료로 되돌렸어요 — PC 에도 반영됩니다."
                         : "내 계정에 저장했어요 — PC 일정관리기·업무자료검색에도 반영됩니다.");
   } catch (e) {

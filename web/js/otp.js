@@ -11,9 +11,10 @@ export const TOP_ROWS = 12;
 export const POLL_MS = 4000;      // PC 와 같은 박자
 
 const KEY = "(?:인증|승인|확인|보안|OTP|otp|Otp|코드|code|Code|CODE|비밀번호)";
-const RE_KEY = new RegExp(KEY + "[^0-9\\n]{0,20}?(?<!\\d)(\\d{4,8})(?!\\d)");
+// ⚠️ 뒤돌아보기 (?<!…) 를 쓰지 않는다 — 아이폰 iOS 16.3 이하는 읽지 못해 앱 전체가 흰 화면이 된다(v1.83).
+const RE_KEY = new RegExp(KEY + "[^0-9\\n]{0,20}?(\\d{4,8})(?!\\d)");
 const RE_BRACKET = /[\[\(【<]\s*(\d{4,8})\s*[\]\)】>]/;
-const RE_SIX = /(?<![\d\-])(\d{6})(?![\d\-])/;
+const RE_SIX = /(?:^|[^\d\-])(\d{6})(?![\d\-])/;
 const RE_TAG = /\[([^\[\]\n]{1,24})\]/g;
 const NOT_SENDER = new Set(["web발신", "국외발신", "국제발신", "광고"]);
 const RE_DATE = /(\d{4})\s*[.\-/년]\s*(\d{1,2})\s*[.\-/월]\s*(\d{1,2})/;

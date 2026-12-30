@@ -23,6 +23,22 @@
 </head>
 <body>
 <div id="app"></div>
+<script>
+  // 앱이 뜨지 못하면(아주 옛 브라우저 · 받다 끊김) 흰 화면 대신 까닭과 할 일을 보여 준다(v1.83)
+  (function () {
+    function help() {
+      var a = document.getElementById("app");
+      if (!a || a.children.length) return;
+      a.innerHTML = '<div id="nostart" style="max-width:420px;margin:18vh auto 0;padding:0 24px;font:16px/1.7 sans-serif;text-align:center">'
+        + '<b style="font-size:19px">앱을 열지 못했어요</b><br>인터넷 연결을 확인하고 다시 열어 주세요.<br>'
+        + '계속 이러면 브라우저가 오래된 것입니다 — 아이폰은 [설정 → 일반 → 소프트웨어 업데이트], '
+        + '안드로이드는 크롬을 업데이트해 주세요.<br><br>'
+        + '<button onclick="location.reload()" style="font:inherit;padding:10px 22px;border-radius:12px;border:1px solid #bbb;background:#fff;color:#222">다시 열기</button></div>';
+    }
+    addEventListener("error", function () { setTimeout(help, 600); }, true);
+    setTimeout(help, 12000);
+  })();
+</script>
 <script type="module" src="./js/boot.js"></script>
 </body>
 </html>

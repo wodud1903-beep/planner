@@ -465,6 +465,9 @@ def main() -> int:
             [price, rate, truck, pay, free,
              commission.calc(price, rate, truck, pay, free)])
 
+    # 사람이 적은 지급율 · 수당율 칸 읽기(v1.83)
+    out["percent_of"] = [[s, commission.percent_of(s)] for s in
+                         ("70", "80%", " 5.5 ", "5.5 %", "80％", ".5", "7.", "5,5", "칠십", "", "%", "-3", "1e2", "70 80")]
     out["default_rates"] = {b: [[n, r, t] for n, r, t in commission.DEFAULT_RATES[b]]
                             for b in commission.BRANDS}
 

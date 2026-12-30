@@ -36,7 +36,7 @@ export function formulasOf(grid) {
 const escRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 export function refersTo(formula, title) {
   if (formula.includes(`'${title.replace(/'/g, "''")}'!`)) return true;
-  return new RegExp(`(?<![\\w가-힣.])${escRe(title)}!`).test(formula);
+  return new RegExp(`(?:^|[^\\w가-힣.])${escRe(title)}!`).test(formula);   // 뒤돌아보기는 옛 아이폰이 못 읽는다
 }
 /** 다른 탭이 참조하는 탭을 먼저 — 나머지는 원래 순서대로. */
 export function copyOrder(titles, forms) {

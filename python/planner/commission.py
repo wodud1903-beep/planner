@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import json
+import re
 
 from . import config
 
@@ -23,6 +24,8 @@ TRUCK_DIV = 1.1           # 화물차 공급가 환산
 CAR_DIV = 1.1572          # 승용차 공급가 환산
 WITHHOLD = 0.967          # 3.3% 원천공제
 DEF_PAY_RATE = 70.0       # 기본 지급율(%)
+ROUND_EPS = 1e-6          # 소수 오차로 정수 바로 아래에 걸린 금액을 올려 준다
+_PERCENT = re.compile(r"[0-9]+(\.[0-9]*)?|\.[0-9]+")
 
 # (차종, 수당율, 화물여부)
 DEFAULT_RATES: dict = {
@@ -127,4 +130,14 @@ def calc(price: float, rate_pct: float, is_truck: bool,
     div = TRUCK_DIV if is_truck else CAR_DIV
     val = (adj / div) * (float(rate_pct) / 100.0) \
         * (float(pay_rate_pct) / 100.0) * WITHHOLD
-    return int(val) if val > 0 else 0
+    # 정확히 정수로 떨어지는 값이 소수 오차로 1234.9999999998 이 되면 1원 적게 나왔다(v1.83)
+    return int(val + ROUND_EPS) if val > 0 else 0
+
+
+def percent_of(s) -> float | None:
+    """사람이 적은 % 칸 → 수. "80%" · "5.5" 는 읽고, "5,5" · "칠십" 처럼 못 읽으면 None(v1.83).
+    예전엔 못 읽으면 조용히 기본값(70%)이나 빈 줄로 넘어갔다. 웹 commission.js percentOf 와 같은 규칙."""
+    t = str(s if s is not None else "").replace("％", "%").strip()
+    if t.endswith("%"):
+        t = t[:-1].strip()
+    return float(t) if _PERCENT.fullmatch(t) else None

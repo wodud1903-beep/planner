@@ -1392,6 +1392,29 @@ if (mine("15")) {
      (await p11.locator("#csrc").textContent()).includes("공용 시트"),
      await p11.locator("#csrc").textContent());
 
+  // v1.83 — 결과 바로 아래 조건 한 줄 · 지급율 오타 · 면세 체크 되살리기
+  ok("결과 아래에 무엇으로 계산했는지 한 줄로", (await p11.locator("#crate").textContent())
+     === "GV80 · 지급율 100% · 수당율 4.1% (승용차)", await p11.locator("#crate").textContent());
+  await p11.fill("#cpay", "100%");
+  await p11.waitForTimeout(80);
+  ok('"100%" 처럼 % 를 붙여도 읽는다', (await p11.locator("#cres").textContent())
+     === "₩ " + Math.trunc(want100).toLocaleString("ko-KR"));
+  await p11.fill("#cpay", "5,5");
+  await p11.waitForTimeout(80);
+  ok('"5,5" 는 조용히 70% 로 계산하지 않고 알린다', (await p11.locator("#cres").textContent()) === "₩ 0"
+     && (await p11.locator("#crate").textContent()).includes("숫자로만")
+     && (await p11.locator("#cpay").getAttribute("aria-invalid")) === "true" && await p11.locator("#ccopy").isDisabled());
+  await p11.fill("#cpay", "70");
+  await p11.check("#cfree");
+  await p11.goto(s.url + "#/about");
+  await p11.waitForSelector("#pushcard");
+  await p11.goto(s.url + "#/calc");
+  await p11.waitForSelector("#ccars button.carrow");
+  ok("다른 탭에 다녀와도 면세 체크 · 고른 차종 · 금액이 그대로", await p11.locator("#cfree").isChecked()
+     && (await p11.locator("#cres").textContent()) === "₩ 1,298,641"
+     && (await p11.locator('#ccars button[aria-pressed="true"] .t').textContent()) === "GV80",
+     await p11.locator("#cres").textContent());
+
   await p11.click("#creset");
   await p11.waitForTimeout(200);
   ok("초기화하면 0 으로 돌아온다", (await p11.locator("#cres").textContent()) === "₩ 0");
@@ -2266,6 +2289,7 @@ if (mine("25")) {
       return r.fulfill({ json: { publicKey: "BOrK3xQ2b0Rj1oP5Q0Z5w7oGQm9-0Ck5c4uEo2f9k0sXqxvQe4aKq3x8M3pYd0gq1Y2Wc9q7h6d5n4m3l2k1j0i" } });
     }
     if (u.endsWith("/test")) return r.fulfill({ json: { ok: true, title: "☀️ 오늘 브리핑", body: "일정 1" } });
+    if (u.endsWith("/subscribe")) return r.fulfill({ json: { ok: true, email: "me@example.com" } });
     return r.fulfill({ json: { ok: true } });
   });
   await cP.route("**/accounts.google.com/**", (r) => r.abort());
@@ -2285,6 +2309,7 @@ if (mine("25")) {
   ok("[지금 한 번 받아 보기] 는 서버에 보내 달라고 한다", calls.some((c) => c[0] === "test"
      && JSON.parse(c[2]).endpoint.endsWith("/TEST")));
   ok("보냈다고 알려 준다", (await pP.locator("#pushmsg").textContent()).includes("보냈어요"));
+  ok("이 폰이 누구 계정의 알림을 받는지 보인다", (await pP.locator("#pushwho").textContent()).includes("me@example.com"));
   await pP.click("#pushoff");
   await pP.waitForSelector("#pushon", { timeout: 6000 });
   ok("[알림 끄기] — 서버 기록도 지운다", calls.some((c) => c[0] === "unsubscribe"));
@@ -3720,6 +3745,144 @@ if (mine("35")) {
   await p.waitForTimeout(600);
   ok("떼면(detach) 멈춘다", JSON.stringify(await p.evaluate(() => [window.T.db.gets, window.T.db.months])) === JSON.stringify(q1));
   await c.close();
+}
+
+if (mine("36")) {
+  console.log("\n[36] v1.83 — 로그아웃하면 알림도 끈다 · 쓰는 중엔 새 판을 미룬다 · 자료를 번호로 기억하지 않는다 · 옛 아이폰");
+  // (1) 옛 아이폰(iOS 16.3 이하)이 못 읽는 뒤돌아보기 정규식이 한 줄이라도 있으면 앱 전체가 흰 화면이 된다
+  const { readdirSync } = await import("node:fs");
+  const js = [];
+  (function walk(d) { for (const f of readdirSync(d, { withFileTypes: true })) {
+    if (f.isDirectory()) walk(join(d, f.name)); else if (/\.(js|html)$/.test(f.name)) js.push(join(d, f.name)); } })(join(WEB, "js"));
+  js.push(join(WEB, "sw.js"), join(WEB, "index.html"));
+  const code = (f) => readFileSync(f, "utf-8").split("\n").filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l)).join("\n");
+  const bad = js.filter((f) => /\(\?<[!=]/.test(code(f)));
+  ok("뒤돌아보기 정규식을 쓰는 파일이 없다", js.length > 30 && !bad.length, bad.join(", "));
+
+  const c = await browser.newContext({ viewport: { width: 412, height: 900 }, permissions: ["notifications"] });
+  await c.addInitScript(() => {
+    let sub = localStorage.getItem("t.sub") ? true : null;
+    const obj = () => ({ endpoint: "https://fcm.googleapis.com/fcm/send/T36",
+      toJSON() { return { endpoint: this.endpoint, keys: { p256dh: "P", auth: "A" } }; },
+      async unsubscribe() { sub = null; localStorage.removeItem("t.sub"); return true; } });
+    Object.defineProperty(ServiceWorkerRegistration.prototype, "pushManager", { get: () => ({
+      async getSubscription() { return sub ? obj() : null; }, async subscribe() { sub = true; return obj(); } }) });
+  });
+  let mail = "old@example.com", out36 = false;
+  const calls = [];
+  await c.route("**/api/auth/token", (r) => (out36 ? r.fulfill({ status: 401, json: { error: "signin" } })
+    : r.fulfill({ json: { access_token: "srv", expires_in: 3600, email: mail, missing: [] } })));
+  await c.route("**/api/auth/logout", (r) => { calls.push(["logout"]); out36 = true; return r.fulfill({ json: { ok: true } }); });
+  await c.route("**/api/push/**", (r) => {
+    calls.push([r.request().url().split("/api/push/")[1], r.request().postData() || "", mail]);
+    return r.fulfill({ json: { ok: true, email: mail } });
+  });
+  await c.route(/googleapis\.com/, (r) => r.abort());
+  await c.route("**/accounts.google.com/**", (r) => r.abort());
+  const p = await page(c);
+  await p.goto(s.url + "#/about", { waitUntil: "networkidle" });
+  await p.evaluate(() => localStorage.setItem("t.sub", "1"));
+  await p.reload({ waitUntil: "networkidle" });
+  await p.waitForFunction(() => localStorage.getItem("planner.push.owner") === "old@example.com", null, { timeout: 6000 }).catch(() => {});
+  const subs = () => calls.filter((x) => x[0] === "subscribe").length;
+  ok("알림을 켜 둔 폰은 열 때 서버에 알리고 누구 것인지 적어 둔다", subs() === 1, JSON.stringify(calls));
+  mail = "new@example.com";
+  await p.reload({ waitUntil: "networkidle" });
+  await p.waitForFunction(() => localStorage.getItem("planner.push.owner") === "new@example.com", null, { timeout: 6000 }).catch(() => {});
+  ok("같은 날이라도 계정이 바뀌면 바로 새 계정 것으로", subs() >= 2 && calls.at(-1)[2] === "new@example.com", JSON.stringify(calls));
+  await p.reload({ waitUntil: "networkidle" });
+  const n = subs();
+  await p.waitForTimeout(400);
+  ok("같은 계정이면 하루 한 번만", subs() === n);
+
+  // (2) 자료검색 — 보는 사이 · 고치는 사이 목록이 바뀌어도 그 자료 그대로
+  const setKb = (titles) => p.evaluate(async (ts) => {
+    const store = await import("./js/store.js"), kb = await import("./js/ui/kb.js");
+    await store.put("data", "kb", ts.map((t) => ({ title: t, category: "기타", finance: "", body: t + " 본문", checklist: [], files: [] })));
+    await kb.load({ refresh: false });
+  }, titles);
+  await setKb(["가 자료", "나 자료", "다 자료"]);
+  await p.goto(s.url + "#/kb/1");
+  await p.waitForSelector("#kbback");
+  ok("둘째 자료를 연다", (await p.locator("#kbdetail h2").textContent()) === "나 자료");
+  await setKb(["새 자료", "가 자료", "나 자료", "다 자료"]);
+  ok("위에 자료가 하나 생겨도 보던 자료 그대로(주소만 새 번호로)", (await p.locator("#kbdetail h2").textContent()) === "나 자료"
+     && (await p.evaluate(() => location.hash)) === "#/kb/2"
+     && (await p.locator('#kblist button[aria-current="true"] .t').textContent()) === "나 자료", await p.evaluate(() => location.hash));
+  await p.click("#kbedit");
+  await p.fill("#kbbody", "고치던 글");
+  await setKb(["새 자료", "나 자료", "다 자료"]);
+  ok("고치는 중에는 쓰던 글이 남는다", (await p.inputValue("#kbbody")) === "고치던 글");
+  await p.click("#kbcancel");
+  ok("[취소] 하면 고치던 그 자료로(번호가 바뀌었어도)", (await p.locator("#kbdetail h2").textContent()) === "나 자료"
+     && (await p.evaluate(() => location.hash)) === "#/kb/1");
+  await setKb(["새 자료", "다 자료"]);
+  ok("보던 자료가 없어지면 목록으로(다른 자료를 대신 열지 않는다)", (await p.evaluate(() => location.hash)) === "#/kb"
+     && (await p.locator("#kbdetail h2").textContent()).includes("골라 주세요"), await p.locator("#kbdetail").textContent());
+
+  // (3) 수당계산기 — 표가 바뀌어도 고른 차종 그대로
+  await p.goto(s.url + "#/calc");
+  await p.waitForSelector("#ccars button.carrow");
+  await p.locator("#ccars button.carrow", { hasText: "GV80" }).click();
+  await p.evaluate(async () => {
+    const store = await import("./js/store.js"), calc = await import("./js/ui/calc.js");
+    await store.put("data", "rates", { rates: { hyundai: [["새 차", 9, false], ["GV80", 4.1, false]], kia: [["K5", 6, false]] } });
+    await calc.load({ refresh: false });
+  });
+  ok("수당율 표가 바뀌어도 고른 차종 그대로", (await p.locator("#crate").textContent()).startsWith("GV80")
+     && (await p.locator('#ccars button[aria-pressed="true"] .t').textContent()) === "GV80", await p.locator("#crate").textContent());
+
+  // (4) 로그아웃 — 이 기기의 알림도 끈다
+  await p.goto(s.url + "#/about");
+  await p.waitForSelector("#pushwho");
+  let asked = "";
+  p.once("dialog", (d) => { asked = d.message(); d.accept(); });
+  await p.click("#signout");
+  await p.waitForFunction(() => !localStorage.getItem("t.sub"), null, { timeout: 6000 }).catch(() => {});
+  await p.waitForTimeout(500);
+  const names = calls.map((x) => x[0]);
+  ok("로그아웃하면 이 기기 알림도 끈다(서버 기록까지) — 미리 알려 준다", names.includes("unsubscribe")
+     && names.indexOf("unsubscribe") < names.indexOf("logout") && asked.includes("알림도 함께"), names.join(",") + " | " + asked);
+  await c.close();
+
+  // (5) 쓰는 중이면 새 판을 미룬다 — 카톡에 다녀와도(화면이 다시 보여도)
+  const port = PORT + 30;
+  let sv = await serve(WEB, { port, build: "A" });
+  const c2 = await browser.newContext();
+  await c2.route(/googleapis\.com|accounts\.google\.com/, (r) => r.abort());
+  const p2 = await page(c2);
+  await p2.goto(sv.url + "#/calc", { waitUntil: "networkidle" });
+  await p2.waitForFunction(() => navigator.serviceWorker.controller, null, { timeout: 8000 });
+  await p2.reload({ waitUntil: "networkidle" });      // 처음 온 방문은 새로고침하지 않는다 — 두 번째부터 본다
+  await p2.waitForSelector("#cprice");
+  await p2.locator("#cprice").pressSequentially("5000");
+  await p2.evaluate(() => { window.__mark = 1; });
+  await sv.close();
+  sv = await serve(WEB, { port, build: "B" });
+  const back = () => p2.evaluate(async () => {
+    document.dispatchEvent(new Event("visibilitychange"));
+    await (await navigator.serviceWorker.getRegistration()).update();
+  });
+  await back();
+  await p2.waitForFunction(async () => !!(await navigator.serviceWorker.getRegistration()).waiting, null, { timeout: 8000 });
+  await p2.waitForTimeout(700);
+  ok("적던 것이 있으면 새 판이 와도 화면을 다시 불러오지 않는다", (await p2.evaluate(() => window.__mark)) === 1
+     && (await p2.inputValue("#cprice")) === "5,000");
+  await p2.fill("#cprice", "");
+  await p2.evaluate(() => document.dispatchEvent(new Event("visibilitychange"))).catch(() => {});
+  ok("다 쓴 뒤 다시 돌아오면 새 판으로 바꾼다", await p2.waitForFunction(() => !window.__mark, null, { timeout: 8000 }).then(() => true, () => false));
+  await c2.close();
+  await sv.close();
+
+  // (6) 앱이 못 뜨면 흰 화면 대신 안내
+  const c3 = await browser.newContext({ serviceWorkers: "block" });
+  await c3.route("**/js/boot.js", (r) => r.fulfill({ contentType: "text/javascript", body: "const x = /(?<bad/;" }));
+  const p3 = await c3.newPage();
+  await p3.goto(s.url, { waitUntil: "load" });
+  await p3.waitForSelector("#nostart", { timeout: 5000 }).catch(() => {});
+  ok("앱 글이 안 읽히는 브라우저면 까닭과 할 일을 보여 준다", (await p3.locator("#nostart").count()) === 1
+     && (await p3.locator("#nostart").textContent()).includes("업데이트"));
+  await c3.close();
 }
 
 lap("");

@@ -507,6 +507,116 @@ r = res();
 await cron(cronReq(), r);
 ok("주간 보고를 보낸 뒤에도 아침 브리핑은 따로 간다", r.json().sent === 1);
 
+console.log("\n[8-3] v1.83 — 화면과 같은 시트 · 못 읽음 알림 · 사용 제한 · 여러 폰 함께 · 보냄 기록");
+{
+  const M = require(join(ROOT, "api", "_members.js"));     // 알림 서버가 쓰는 바로 그것(새로 읽지 않는다)
+  const roles = { admins: {}, blocked: {} };
+  M._test.setStore({ async get(k) { return k === "_roles" ? roles : null; }, async put() {}, async list() { return []; } });
+  const base = globalThis.fetch;
+  let F = {}, sheetFail = false, cfgFail = "", slow = 0;
+  const seen = [];
+  globalThis.fetch = async (url, init = {}) => {
+    const u = decodeURIComponent(String(url));
+    const m = u.match(/name='([^']+)'/);
+    if (u.includes("spaces=appDataFolder") && m) {
+      if (cfgFail === m[1]) return { ok: false, status: 500, headers: new Map(), json: async () => ({}), text: async () => "" };
+      return J({ files: F[m[1]] ? [{ id: "X-" + m[1] }] : [] });
+    }
+    const f = u.match(/\/files\/X-([^?]+)\?alt=media/);
+    if (f) return T(JSON.stringify(F[f[1]]));
+    if (u.includes("values:batchGet")) {
+      seen.push(u.match(/spreadsheets\/([^/]+)\//)[1] + "|" + u.match(/ranges='([^']+)'/)[1]);
+      if (sheetFail) return { ok: false, status: 500, headers: new Map(), json: async () => ({}), text: async () => "" };
+      if (slow) await new Promise((ok2) => setTimeout(ok2, slow));
+    }
+    return base(url, init);
+  };
+  const pcf = (id, at) => ({ updatedAt: at, times: { "plan_cfg.json": at }, files: { "plan_cfg.json": JSON.stringify({ sheetId: id, sheetName: "피시탭" }) } });
+  const web = (id, at) => ({ sheetId: id, sheetTab: "웹탭", updatedAt: at });
+  F = { "planner_web.json": web("OLD", "2026-10-01T00:00:00Z"), "planner_sync.json": pcf("NEW", "2026-10-30T00:00:00Z") };
+  let b = await PU.buildBrief("at", CLOCK);
+  ok("시트를 PC 에서 나중에 바꿨으면 그 시트로(예전엔 웹앱 파일이 늘 먼저)", seen.at(-1) === "NEW|피시탭", seen.at(-1));
+  F["account_settings.json"] = { v: 1, sheet: { id: "ACCT", tab: "계정탭" } };
+  b = await PU.buildBrief("at", CLOCK);
+  ok("계정 설정 파일이 언제나 먼저 — 웹에서만 정한 계정도", seen.at(-1) === "ACCT|계정탭", seen.at(-1));
+  ok("다 읽었으면 '못 읽음' 줄이 없다", !b.body.includes("못 읽음"), b.body);
+  sheetFail = true;
+  b = await PU.buildBrief("at", CLOCK);
+  ok("고객 시트를 못 읽었으면 그렇다고 알린다", b.body.includes("⚠️ 고객 시트 못 읽음") && !b.body.includes("출고 0"), b.body);
+  sheetFail = false;
+  F = { "planner_sync.json": pcf("NEW", "2026-10-30T00:00:00Z") };
+  cfgFail = "planner_sync.json";
+  b = await PU.buildBrief("at", CLOCK);
+  ok("설정을 못 읽은 것도 '시트를 안 정함' 으로 보지 않는다", b.body.includes("고객 시트 못 읽음"), b.body);
+  let threw = false;
+  try { await PU.buildWeekly("at", CLOCK); } catch (e) { threw = true; }
+  ok("주간 보고는 설정을 못 읽으면 보내지 않고 다음 예약 작업에 다시", threw);
+  cfgFail = "";
+  F = {};
+  b = await PU.buildBrief("at", CLOCK);
+  ok("시트를 정하지 않은 계정에는 '못 읽음' 을 붙이지 않는다", !b.body.includes("못 읽음"), b.body);
+
+  // 구독 — '보냄' 기록 · 계정 바뀜 · 사용 제한
+  mem.clear();
+  r = res();
+  await subscribe({ ...req({ method: "POST", cookie: sessCookie }), body: { subscription: SUB } }, r);
+  const who = mem.get(id).rec.email;
+  ok("구독하면 누구 계정의 알림인지 답한다", r.json().email === who && who.length > 3, r.json().email);
+  mem.get(id).rec.last = "2026-11-06"; mem.get(id).rec.lastWeekly = "2026-11-02";
+  r = res();
+  await subscribe({ ...req({ method: "POST", cookie: sessCookie }), body: { subscription: SUB } }, r);
+  ok("앱을 다시 열어 새로 알려도 '보냄' 기록이 남는다(주간 보고 두 번 방지)",
+     mem.get(id).rec.last === "2026-11-06" && mem.get(id).rec.lastWeekly === "2026-11-02");
+  mem.get(id).rec.email = "before@example.com";
+  r = res();
+  await subscribe({ ...req({ method: "POST", cookie: sessCookie }), body: { subscription: SUB } }, r);
+  ok("폰의 계정이 바뀌면 새 계정 것으로(보냄 기록은 새로)", mem.get(id).rec.email === who && !mem.get(id).rec.last);
+  roles.blocked[who.toLowerCase()] = { at: "x" };
+  PU._setClock(() => new Date("2026-11-09T00:10:00Z"));
+  const n0 = pushed.length;
+  r = res();
+  await cron(cronReq(), r);
+  ok("사용 제한된 계정에는 보내지 않는다(기록은 남겨 풀면 다시)", r.json().sent === 0 && pushed.length === n0 && mem.has(id)
+     && !mem.get(id).rec.last, JSON.stringify(r.json()));
+  r = res();
+  await tst({ ...req({ method: "POST", cookie: sessCookie }), body: { endpoint: SUB.endpoint } }, r);
+  ok("[지금 받아 보기] 도 막는다(403)", r.statusCode === 403 && pushed.length === n0);
+  r = res();
+  await subscribe({ ...req({ method: "POST", cookie: sessCookie }), body: { subscription: SUB } }, r);
+  ok("새로 켜는 것도 막고 남은 기록을 지운다", r.statusCode === 403 && !mem.has(id));
+  roles.blocked = {};
+
+  // 여러 폰 — 함께 보낸다
+  for (let i = 0; i < 14; i++) {
+    mem.set("many" + i, { rec: { sub: SUB, rt: "rt-1", email: `p${i}@example.com`, last: "" }, etag: "m" + i });
+  }
+  F = { "account_settings.json": { v: 1, sheet: { id: "S", tab: "미출고차량" } } };
+  slow = 120;
+  const t0 = Date.now();
+  r = res();
+  await cron(cronReq(), r);
+  const took = Date.now() - t0;
+  ok("폰 14대 — 모두 한 번씩, 몇 대씩 함께(한 대씩이면 1.7초)", r.json().sent === 14 && took < 1200, took + "ms " + JSON.stringify(r.json()));
+  // 한 폰이 너무 오래 걸리면 그 폰만 다음으로
+  for (const k of [...mem.keys()]) mem.delete(k);
+  mem.set("late", { rec: { sub: SUB, rt: "rt-1", email: "l@example.com", last: "" }, etag: "z" });
+  cron._itemMs(60);
+  const n1 = pushed.length;
+  r = res();
+  await cron(cronReq(), r);
+  await new Promise((ok2) => setTimeout(ok2, 300));
+  ok("오래 걸리는 폰은 멈추고 다음 예약 작업에(뒤늦게 보내지도 않는다)", r.json().failed === 1 && pushed.length === n1
+     && !mem.get("late").rec.last, JSON.stringify(r.json()));
+  cron._itemMs(15000);
+  slow = 0;
+  mem.clear();
+  globalThis.fetch = base;
+  M._test.setStore(null);
+  const vj = JSON.parse(readFileSync(join(ROOT, "vercel.json"), "utf-8"));
+  ok("배포 건너뛰기 — 지난 배포 이후 전체를 본다(여러 커밋을 한 번에 올려도)",
+     vj.ignoreCommand.includes("${VERCEL_GIT_PREVIOUS_SHA:-HEAD^}") && vj.ignoreCommand.length <= 256);
+}
+
 console.log("\n[업데이트 우회 길] 저장소가 비공개가 돼도 PC 가 새 판을 받는다(api/update.js — v1.32)");
 {
   const TOKEN = "t-" + randomBytes(8).toString("hex");

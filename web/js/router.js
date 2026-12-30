@@ -9,6 +9,15 @@ export function go(path) {
   location.hash = path;
 }
 
+/** 화면을 다시 그리지 않고 주소만 바꾼다 — 목록이 바뀌어 같은 자료의 번호가 달라졌을 때(v1.83). */
+export function replace(path) {
+  history.replaceState(null, "", "#" + path);
+  for (const [pat] of routes) {
+    const m = path.match(pat);
+    if (m) { _cur = { path, m }; return; }
+  }
+}
+
 export function handle() {
   const path = location.hash.slice(1) || "/agenda";   // 주소만 치면 일정
   for (const [pat, fn] of routes) {

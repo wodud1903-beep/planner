@@ -18,7 +18,7 @@ const RATES_TAB = "수당율";
 let _rates = cm.DEFAULT_RATES;
 let _fromSheet = false;
 let _brand = "hyundai";
-let _pick = -1;            // 고른 차종 (지금 브랜드 안에서의 번호)
+let _pick = "";            // 고른 차종의 열쇠(keyOf) — 줄 번호로 기억하면 표가 바뀔 때 다른 차종이 된다(v1.83)
 let _price = "";
 let _pay = String(cm.DEF_PAY_RATE | 0);
 let _free = false;
@@ -28,7 +28,7 @@ let _q = "";
 export async function load({ refresh = true } = {}) {
   const c = await store.get("data", "rates");
   if (c && c.rates) { _rates = c.rates; _fromSheet = true; repaint(); }
-  else if (!refresh) { _rates = cm.DEFAULT_RATES; _fromSheet = false; _pick = -1; repaint(); }
+  else if (!refresh) { _rates = cm.DEFAULT_RATES; _fromSheet = false; _pick = ""; repaint(); }
   if (!refresh) return;
   try {
     const rows = await sheets.values(RATES_SHEET_ID, RATES_TAB, "A1:D");
@@ -57,7 +57,12 @@ export async function load({ refresh = true } = {}) {
 }
 
 const items = () => (_rates && _rates[_brand]) || [];
-const picked = () => (_pick >= 0 && _pick < items().length) ? items()[_pick] : null;
+/** 차종의 열쇠 — 이름(같은 이름이 둘이면 몇 번째인지). */
+const keyOf = (all, i) => `${all[i][0]}#${all.slice(0, i).filter((x) => x[0] === all[i][0]).length}`;
+const picked = () => { const all = items(); return all.find((_x, i) => keyOf(all, i) === _pick) || null; };
+/** 지급율 — 비었으면 기본 70, 못 읽는 글이면 null. */
+const payRate = () => (String(_pay || "").trim() ? cm.percentOf(_pay) : cm.DEF_PAY_RATE);
+const pct = (v) => String(+Number(v).toFixed(4));
 
 export async function screen() {
   markTab("/calc");
@@ -102,9 +107,10 @@ export async function screen() {
       <p class="empty" id="cerr"></p>
     </div>`);
 
+  $("#cfree").checked = _free;         // 다른 탭에 다녀와도 켜 둔 그대로 — 예전엔 꺼져 보이는데 계산은 면세였다(v1.83)
   for (const b of $$("#cbrand button")) {
     b.onclick = () => {
-      _brand = b.dataset.b; _pick = -1;
+      _brand = b.dataset.b; _pick = "";
       store.ui({ calcBrand: _brand });
       for (const x of $$("#cbrand button")) {
         x.setAttribute("aria-pressed", String(x.dataset.b === _brand));
@@ -131,7 +137,7 @@ export async function screen() {
   $("#cfree").addEventListener("change", (e) => { _free = e.target.checked; recalc(); });
   $("#ccopy").onclick = copy;
   $("#creset").onclick = () => {
-    _price = ""; _pay = String(cm.DEF_PAY_RATE | 0); _free = false; _pick = -1; _q = "";
+    _price = ""; _pay = String(cm.DEF_PAY_RATE | 0); _free = false; _pick = ""; _q = "";
     $("#cprice").value = ""; $("#cpay").value = _pay;
     $("#cfree").checked = false; $("#ccar").value = "";
     repaint();
@@ -167,13 +173,13 @@ function paintCars() {
     .filter(([it]) => !q || hangul.matches(it[0], q));
   if (!rows.length) { render(el, html`<li class="empty">그런 차종이 없습니다.</li>`); return; }
   render(el, rows.map(([[name, rate, truck], i]) =>
-    html`<li><button class="row carrow" data-i="${i}"
-        aria-pressed="${String(i === _pick)}">
+    html`<li><button class="row carrow" data-k="${keyOf(all, i)}"
+        aria-pressed="${String(keyOf(all, i) === _pick)}">
         <span class="t">${name}</span>
         <span class="s">${String(rate)}% · ${truck ? "화물차" : "승용차"}</span>
       </button></li>`).join(""));
   for (const b of $$("#ccars button")) {
-    b.onclick = () => { _pick = Number(b.dataset.i); paintCars(); recalc(); };
+    b.onclick = () => { _pick = b.dataset.k; paintCars(); recalc(); };
   }
 }
 
@@ -186,29 +192,33 @@ function num(s, def = 0) {
 function recalc() {
   const res = $("#cres");
   if (!res) return;
-  const it = picked();
-  const rate = it ? it[1] : 0;
-  const truck = it ? it[2] : false;
-  const won = cm.calc(num(_price), rate, truck, num(_pay, cm.DEF_PAY_RATE), _free);
+  const it = picked(), pay = payRate();
+  const bad = pay === null;
+  const won = cm.calc(num(_price), it ? it[1] : 0, it ? it[2] : false, bad ? 0 : pay, _free);
   res.textContent = "₩ " + won.toLocaleString("ko-KR");
+  $("#cpay").classList.toggle("badin", bad);
+  $("#cpay").setAttribute("aria-invalid", String(bad));
+  $("#ccopy").disabled = bad;
+  // 무엇으로 계산한 금액인가 — 금액 바로 아래 한 줄(v1.83)
   const r = $("#crate");
   if (r) {
-    r.textContent = it
-      ? `${it[0]} · 수당율 ${it[1]}% · ${truck ? "화물차" : "승용차"} 기준`
-      + (_free ? " · 면세" : "")
+    r.classList.toggle("bad", bad);
+    r.textContent = bad ? "지급율은 숫자로만 적어 주세요 (예: 70 · 5.5)"
+      : it ? [it[0], `지급율 ${pct(pay)}%`, _free ? "면세" : "", `수당율 ${it[1]}% (${it[2] ? "화물차" : "승용차"})`]
+        .filter(Boolean).join(" · ")
       : "차종을 골라 주세요";
   }
 }
 
 function copy() {
-  const it = picked();
-  const won = cm.calc(num(_price), it ? it[1] : 0, it ? it[2] : false,
-                      num(_pay, cm.DEF_PAY_RATE), _free);
+  const it = picked(), pay = payRate();
+  if (pay === null) return;
+  const won = cm.calc(num(_price), it ? it[1] : 0, it ? it[2] : false, pay, _free);
   const text = [
     it ? `${cm.BRAND_NAMES[_brand]} ${it[0]}` : cm.BRAND_NAMES[_brand],
     `차량가 ${fmt.fmtMoney(_price) || "0"}원`,
     it ? `수당율 ${it[1]}% (${it[2] ? "화물차" : "승용차"})` : "",
-    `지급율 ${num(_pay, cm.DEF_PAY_RATE)}%`,
+    `지급율 ${pct(pay)}%`,
     _free ? "면세 차량" : "",
     `최종 지급수수료 ${won.toLocaleString("ko-KR")}원`,
   ].filter(Boolean).join("\n");

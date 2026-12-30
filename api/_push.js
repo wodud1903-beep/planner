@@ -107,31 +107,27 @@ async function appdataFile(token, name) {
   try { return typeof txt === "string" ? JSON.parse(txt) : txt; } catch (e) { return null; }
 }
 
-/** 이 계정의 설정 — 웹앱 파일 먼저, 없으면 PC 묶음의 plan_cfg.json.
- *  PC 묶음에서 안내멘트 '보냄' 기록(ment_copied.json)·만기 재계약 기록(renewals.json)도 꺼낸다. */
+/** 이 계정의 설정 — 어느 시트를 볼지는 화면(web/js/appdata.js pickSettings)과 **같은 순서**로 고른다(v1.83):
+ *  계정 설정 파일(account_settings.json) → 웹앱 파일 · PC 묶음 가운데 나중에 고친 쪽. 예전엔 웹앱 파일이 늘 먼저라
+ *  PC 에서 시트를 바꾼 계정은 옛 시트로 브리핑을 받았다.
+ *  PC 묶음에서 안내멘트 '보냄' 기록(ment_copied.json)·만기 재계약 기록(renewals.json)도 꺼낸다.
+ *  unread: 설정 파일을 하나라도 못 읽었다(없는 것과 다르다 — 시트를 '안 정함' 으로 보지 않는다). */
 async function settings(token) {
-  const out = { sheetId: "", tab: "미출고차량", newsDoc: DEF_NEWS_DOC, sent: new Set(), renew: {} };
-  try {
-    const web = await appdataFile(token, "planner_web.json");
-    if (web && web.sheetId) { out.sheetId = web.sheetId; out.tab = web.sheetTab || out.tab; }
-  } catch (e) { /* 없으면 PC 것 */ }
-  try {
-    const pc = await appdataFile(token, "planner_sync.json");
-    const files = (pc && pc.files) || {};
-    const cfg = files["plan_cfg.json"] ? JSON.parse(files["plan_cfg.json"]) : null;
-    if (cfg) {
-      if (!out.sheetId && cfg.sheetId) { out.sheetId = cfg.sheetId; out.tab = cfg.sheetName || out.tab; }
-      if (typeof cfg.newsDoc === "string") out.newsDoc = docIdFrom(cfg.newsDoc);
-    }
-    try {
-      const sent = JSON.parse(files["ment_copied.json"] || "[]");
-      if (Array.isArray(sent)) out.sent = new Set(sent.map(String));
-    } catch (e) { /* 없으면 아무도 안 보낸 것으로 */ }
-    try {
-      const rn = JSON.parse(files["renewals.json"] || "{}");
-      if (rn && typeof rn === "object" && !Array.isArray(rn)) out.renew = rn;
-    } catch (e) { /* 없으면 정리한 것 없음 */ }
-  } catch (e) { /* 기본값으로 */ }
+  const out = { sheetId: "", tab: "미출고차량", newsDoc: DEF_NEWS_DOC, sent: new Set(), renew: {}, unread: false };
+  const read = (name) => appdataFile(token, name).catch(() => { out.unread = true; return null; });
+  const [acct, web, pc] = await Promise.all(
+    ["account_settings.json", "planner_web.json", "planner_sync.json"].map(read));
+  const A = await import("../web/js/appdata.js");
+  const got = A.pickSettings(web, pc, acct);
+  if (got && got.sheetId) { out.sheetId = got.sheetId; out.tab = got.sheetTab || out.tab; }
+  const files = (pc && pc.files) || {};
+  const json = (name, def) => { try { return JSON.parse(files[name] || def); } catch (e) { return JSON.parse(def); } };
+  const cfg = json("plan_cfg.json", "{}");
+  if (cfg && typeof cfg.newsDoc === "string") out.newsDoc = docIdFrom(cfg.newsDoc);
+  const sent = json("ment_copied.json", "[]");               // 없으면 아무도 안 보낸 것으로
+  if (Array.isArray(sent)) out.sent = new Set(sent.map(String));
+  const rn = json("renewals.json", "{}");                    // 없으면 정리한 것 없음
+  if (rn && typeof rn === "object" && !Array.isArray(rn)) out.renew = rn;
   return out;
 }
 
@@ -238,7 +234,7 @@ function titlesFrom(text) {
 const WD = ["일", "월", "화", "수", "목", "금", "토"];
 const cut = (x, n) => (x.length > n ? x.slice(0, n - 1) + "…" : x);
 
-function compose(t, { events, tasks, sheet, news }) {
+function compose(t, { events, tasks, sheet, news, unread = [] }) {
   const lines = [];
   const head = [];
   if (events) head.push(`일정 ${events.length}`);
@@ -265,6 +261,8 @@ function compose(t, { events, tasks, sheet, news }) {
   if (news && news.length) {
     lines.push(`📰 [${news[0].tone}] ${cut(news[0].title, 30)}` + (news.length > 1 ? ` 외 ${news.length - 1}` : ""));
   }
+  // 못 읽은 것은 '없음' 처럼 보이지 않게 그렇다고 알린다(v1.83)
+  if (unread.length) lines.push(`⚠️ ${unread.join(" · ")} 못 읽음 — 앱에서 확인해 주세요`);
   if (!lines.length || (lines.length === 1 && head.length)) lines.push("오늘은 일정·할일이 없어요. 좋은 하루 보내세요!");
   return {
     title: `☀️ ${t.mo}/${t.d}(${WD[t.wd]}) 오늘 브리핑`,
@@ -277,14 +275,17 @@ function compose(t, { events, tasks, sheet, news }) {
 /** 갱신 토큰으로 오늘 브리핑을 만든다. 칸마다 따로 — 하나가 탈나도 나머지는 보낸다. */
 async function buildBrief(accessToken, now = new Date()) {
   const t = kst(now);
-  const safe = (p) => p.catch(() => null);
+  const unread = [];
+  const safe = (p, name = "") => p.catch(() => { if (name) unread.push(name); return null; });
   const set = await settings(accessToken).catch(() => ({ sheetId: "", tab: "", newsDoc: DEF_NEWS_DOC,
-                                                         sent: new Set(), renew: {} }));
+                                                         sent: new Set(), renew: {}, unread: true }));
+  if (!set.sheetId && set.unread) unread.push("고객 시트");
   const [events, tasks, sheet, news] = await Promise.all([
-    safe(todayEvents(accessToken, t)), safe(dueTasks(accessToken, t)),
-    safe(sheetToday(accessToken, set, t)), safe(newsTitles(accessToken, set.newsDoc, t)),
+    safe(todayEvents(accessToken, t), "일정"), safe(dueTasks(accessToken, t), "할일"),
+    safe(sheetToday(accessToken, set, t), "고객 시트"), safe(newsTitles(accessToken, set.newsDoc, t)),
   ]);
-  return compose(t, { events, tasks, sheet, news });
+  unread.sort((a, b) => a.length - b.length);
+  return compose(t, { events, tasks, sheet, news, unread });
 }
 
 // ---------------------------------------------------------------- 금요일 주간 보고(v1.26)
@@ -319,7 +320,9 @@ function composeWeekly(t, secs) {
 
 async function buildWeekly(accessToken, now = new Date()) {
   const t = kst(now);
-  const set = await settings(accessToken).catch(() => ({ sheetId: "", tab: "" }));
+  const set = await settings(accessToken);
+  // 못 읽은 것을 '시트를 안 정함' 으로 알리지 않는다 — 다음 예약 작업이 다시 해 보게 실패로 둔다
+  if (!set.sheetId && set.unread) throw new Error("settings");
   if (!set.sheetId) {
     return composeWeekly(t, { week: weekKey(now), lines: ["고객 시트를 아직 정하지 않아 주간 실적을 셀 수 없어요."] });
   }

@@ -102,6 +102,19 @@ for (const [price, rate, truck, pay, free, want] of V.commission_calc) {
      CM.calc(price, rate, truck, pay, free), want);
 }
 console.log(`  ${V.commission_calc.length}개 대조`);
+for (const [s, want] of V.percent_of) eq(`percentOf(${JSON.stringify(s)})`, CM.percentOf(s), want);
+eq("정수로 떨어지는 금액이 소수 오차로 1원 적지 않다", CM.calc(89100000, 4.1, true, 100, false), 3211407);
+
+console.log("\n[8-1] v1.83 — 오후에도 PC 와 같은 날수 · 오늘 만기 고객이 빠지지 않는다");
+{
+  const mk = (row, o) => ({ row, uid: "", total: "", values: { status: "출고", customer: "가상" + row, model: "차", ...o } });
+  const rows = [mk(2, { status: "발주", contract_date: "2026. 11. 2" }),
+                mk(3, { terms: "36개월", contract_date: "2023. 11. 1", deliver_date: "2023. 11. 12" })];
+  const am = new Date(2026, 10, 12), pm = new Date(2026, 10, 12, 17, 40);
+  eq("주간 요약 — 아침과 오후가 같다", WK.sections(rows, pm), WK.sections(rows, am));
+  eq("보드 카드 — 아침과 오후가 같다", rows.map((r) => BD.card(r, pm)), rows.map((r) => BD.card(r, am)));
+  eq("오늘 만기 고객이 있다", JSON.stringify(WK.sections(rows, pm)).includes("가상3"), true);
+}
 
 console.log("\n[9] 공유 수당율 표 풀기 (sheets.read_rates)");
 for (const [rows, want] of V.parse_rates) {
