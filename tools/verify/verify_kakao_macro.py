@@ -1066,8 +1066,8 @@ ok("발송 기록 화면이 그 줄에서 이름을 읽는다", p19 is not None 
 ok("화면 설명이 옛 '중복 발송 막기(일)' 를 말하지 않는다",
    "중복 발송 막기(일)' 만 봅니다" not in (_ROOT / "python" / "planner" / "kakao_macro_view.py")
    .read_text(encoding="utf-8"))
-ok("수정 로그 맨 위가 이 판", km.CHANGE_LOG[0][1].startswith("일정관리기 v1.79.1")
-   and "반복 발송" in km.CHANGE_LOG[0][2][0], km.CHANGE_LOG[0])
+ok("수정 로그 맨 위가 이 판", km.CHANGE_LOG[0][1].startswith("일정관리기 v1.84.0")
+   and "마지막으로 보낸 사람" in km.CHANGE_LOG[0][2][0], km.CHANGE_LOG[0])
 
 print()
 print(f"{len(FAIL)}건 실패" if FAIL else "전부 통과", flush=True)

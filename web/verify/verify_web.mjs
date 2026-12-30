@@ -3747,6 +3747,29 @@ if (mine("35")) {
   await c.close();
 }
 
+if (mine("38")) {
+  console.log("\n[38] v1.84 — 인터넷이 끊기면 한글로(브라우저의 'Failed to fetch' 를 그대로 보이지 않는다)");
+  const c = await browser.newContext({ viewport: { width: 390, height: 800 } });
+  await c.route("**/accounts.google.com/**", (r) => r.abort());
+  const p = await page(c);
+  await p.goto(s2.url + "#/agenda");
+  await p.waitForFunction(() => window.fetch.readable === true);
+  await c.route("**/zz-none", (r) => r.abort());
+  const say = () => p.evaluate(() => fetch("/zz-none").then(() => "됨", (e) => `${e.name}|${e.offline}|${e.message}`));
+  const a = await say();
+  ok("연결 오류 → 한글 안내", a.startsWith("TypeError|true|인터넷 연결이 끊기거나") && !/fetch/i.test(a), a);
+  await c.setOffline(true);
+  const b = await say();
+  ok("인터넷이 아예 없으면 '인터넷에 연결되지 않았습니다'", b === "TypeError|true|인터넷에 연결되지 않았습니다.", b);
+  await c.setOffline(false);
+  const d = await p.evaluate(() => { const k = new AbortController(); const r = fetch("./js/net.js", { signal: k.signal }); k.abort();
+    return r.then(() => "됨", (e) => e.name); });
+  ok("스스로 멈춘 것(중단)은 그대로", d === "AbortError", d);
+  const e = await p.evaluate(() => fetch("./js/net.js").then((r) => r.ok));
+  ok("되는 요청은 그대로", e === true);
+  await c.close();
+}
+
 if (mine("37")) {
   console.log("\n[37] v1.84 — 직원 정산: 같은 곳을 두 곳에서 고쳤을 때 · 넘어갈 때 저장 실패 · 지운 줄 글");
   const c = await browser.newContext({ viewport: { width: 1500, height: 1000 }, timezoneId: "Asia/Seoul" });

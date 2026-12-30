@@ -416,22 +416,22 @@ st.ENABLED = _sys.platform == "win32"
 
 print("[6] 회원 목록 — 직원 정산 칸 · 권한 주기")
 from planner import members, members_dialog as md  # noqa: E402
-ok("'직원 정산' 칸은 맨 끝(다른 칸 자리 그대로)", md.COLS[-1] == "직원 정산" and md.COLS[1] == "접속")
+ok("다른 칸 자리 그대로 · 새 칸은 끝에만", md.COLS[1] == "접속" and md.COLS[8:] == ["직원 정산", "마지막 접속"])
 ROWS = [{"email": "hong@example.com", "apps": {"planner": {"last": "2026-12-14T01:00:00Z", "ver": "1.69.0"}}},
         {"email": "kim@example.com", "apps": {"kb": {"last": "2026-12-14T01:00:00Z"}}}]
 members.fetch = lambda auth, get=None: ROWS
 members.online = lambda auth, post=None: {}
 fg = Fake(boss)
 d = md.MembersDialog(Auth(), None, settle_session=fg)
-ok("이어진 계정에 이름 · 직급", pump(lambda: d.tbl.rowCount() == 2 and d.tbl.item(0, len(md.COLS) - 1) is not None)
-   and d.tbl.item(0, len(md.COLS) - 1).text() == "홍길동 주임" and d.tbl.item(1, len(md.COLS) - 1).text() == "")
+ok("이어진 계정에 이름 · 직급", pump(lambda: d.tbl.rowCount() == 2 and d.tbl.item(0, md.COLS.index("직원 정산")) is not None)
+   and d.tbl.item(0, md.COLS.index("직원 정산")).text() == "홍길동 주임" and d.tbl.item(1, md.COLS.index("직원 정산")).text() == "")
 d.tbl.selectRow(1)
 ok("줄을 고르면 [정산 권한…]", d.btn_settle.isEnabled())
 d2 = md.MembersDialog(Auth(), None)
 pump(lambda: d2.tbl.rowCount() == 2)
 d2.tbl.selectRow(1)
 ok("정산 세션이 없으면 [정산 권한…] 못 누른다 · 칸은 빈다", not d2.btn_settle.isEnabled()
-   and d2.tbl.item(1, len(md.COLS) - 1).text() == "")
+   and d2.tbl.item(1, md.COLS.index("직원 정산")).text() == "")
 
 g = sv.GrantDialog(fg, "Kim@Example.com")
 ok("권한 창 — 직원 목록 · 지금 권한 없음", pump(lambda: g.cb_emp.count() == 4) and "권한 없음" in g.lbl_now.text())

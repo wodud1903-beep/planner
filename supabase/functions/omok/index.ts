@@ -2,6 +2,8 @@
 //
 // Supabase 'jaeyoung2' 프로젝트의 Edge Function(omok). 배포: Supabase MCP deploy_edge_function(verify_jwt=false —
 // 이 함수가 구글 토큰으로 스스로 사람을 확인한다). 이 파일이 원본이다(저장소의 supabase/functions/omok).
+// 올릴 때는 옮겨 적지 않고(v1.84) 밀어 둔 커밋의 이 파일을 가리키는 한 줄만 올린다 — 올리는 순간 통째로 묶인다:
+//   import "https://raw.githubusercontent.com/wodud1903-beep/planner/<커밋>/supabase/functions/omok/index.ts";
 //
 //   POST {action, ...}   머리: x-google-token: <일정관리기의 구글 접근 토큰>
 //     hello                → {email, inbox, rooms}      inbox = 내 초대함 실시간 채널(이메일을 서버 열쇠로 잠근 이름)

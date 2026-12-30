@@ -195,9 +195,9 @@ class Auth:
 
 
 d = md.MembersDialog(Auth(), None, settle_session=fs)
-ok("회원 목록 '직원 정산' 칸 — 팀 · 이름 · 관리자", pump(lambda: d.tbl.rowCount() == 1 and d.tbl.item(0, len(md.COLS) - 1)
-                                                is not None) and d.tbl.item(0, len(md.COLS) - 1).text()
-   == "1팀 박팀장 차장 · 관리자", d.tbl.item(0, len(md.COLS) - 1).text() if d.tbl.item(0, len(md.COLS) - 1) else None)
+ok("회원 목록 '직원 정산' 칸 — 팀 · 이름 · 관리자", pump(lambda: d.tbl.rowCount() == 1 and d.tbl.item(0, md.COLS.index("직원 정산"))
+                                                is not None) and d.tbl.item(0, md.COLS.index("직원 정산")).text()
+   == "1팀 박팀장 차장 · 관리자", d.tbl.item(0, md.COLS.index("직원 정산")).text() if d.tbl.item(0, md.COLS.index("직원 정산")) else None)
 
 print("[6] 서버 SQL")
 sql = (_ROOT / "supabase/sql/st_team.sql").read_text(encoding="utf-8")
