@@ -11,8 +11,9 @@
   · 위(밀어치기) / 아래(끌어치기) — 수구가 처음 공에 맞은 뒤 친 방향으로 더 나가거나 되돌아온다
     (두껍게 맞을수록 크다 · 멀리 굴러가며 조금씩 약해진다).
   · 오른쪽 / 왼쪽(회전) — 쿠션에 맞을 때 그쪽으로 더 꺾인다(쿠션마다 · 굴러가며 약해진다).
-쏜 사람 PC 가 셈한 끝 자리 · 맞힌 공을 서버에 보내고(bil_shot), 상대 PC 는 같은 셈으로 움직임을 그린다.
-서버 rules.ts(bilInit · bilScore)와 같은 값 — 검사가 대조한다.
+쏜 사람 PC 는 바로 움직임을 보여 주고, 서버(rules.ts bilSim — v1.84)가 **같은 셈**으로 끝 자리 · 맞힌 공을 정한다.
+상대 PC 도 같은 셈으로 움직임을 그린다. ⚠️ 세 곳의 셈 순서 · 상수는 한 글자도 다르면 안 된다(길이는 _len ·
+회전이 약해지는 정도는 SIDE_FAC · FOLLOW_FAC 상수 — 자바스크립트와 마지막 자리까지 같게. 검사 verify_v184_games 가 대조).
 """
 
 from __future__ import annotations
@@ -41,7 +42,14 @@ SIDE_KEEP = 0.6           # 쿠션에 한 번 맞을 때마다 회전이 이만�
 SIDE_FADE = 0.25          # 굴러가며 1초에 약해지는 정도(지수)
 FOLLOW_K = 0.65           # 밀어치기 · 끌어치기 1 이면 맞기 전 빠르기 × 두께의 이만큼을 친 방향(+) · 반대(−)로
 FOLLOW_FADE = 0.45
+SIDE_FAC = 0.9989588756797245      # exp(-SIDE_FADE × DT) — 한 걸음에 남는 회전. 서버와 같은 수를 쓰게 셈하지 않고 적는다
+FOLLOW_FAC = 0.998126756714382    # exp(-FOLLOW_FADE × DT)
 NAMES = {0: "흰 공", 1: "노란 공", 2: "빨간 공", 3: "빨간 공"}
+
+
+def _len(x: float, y: float) -> float:
+    """길이 — 서버(자바스크립트)와 마지막 자리까지 같은 셈."""
+    return math.sqrt(x * x + y * y)
 
 
 def initial_balls() -> list:
@@ -158,7 +166,7 @@ def _walls(s: dict, v: list, spin=None) -> None:
 
 def _follow(v0: tuple, v: list, nx: float, ny: float, fol: float) -> None:
     """밀어치기(+) · 끌어치기(−) — 맞기 전 빠르기 v0 · 두께(cos) 만큼 친 방향으로 더한다. n = 수구 → 맞은 공."""
-    sp = math.hypot(v0[0], v0[1])
+    sp = _len(v0[0], v0[1])
     if sp <= 0 or not fol:
         return
     cos = max(0.0, min(1.0, (v0[0] * nx + v0[1] * ny) / sp))
@@ -179,7 +187,6 @@ def simulate(balls: list, cue_id: int, vx: float, vy: float, frames: bool = True
     sx, sy = clamp_spin(*spin)
     side = [sx]                                   # 회전 — 쿠션에서 쓴다
     fol = sy                                      # 밀어치기 · 끌어치기 — 처음 공에 맞을 때 한 번
-    side_fac, fol_fac = math.exp(-SIDE_FADE * DT), math.exp(-FOLLOW_FADE * DT)
     for k in range(int(MAX_SEC / DT)):
         for s in st:
             v = vel[s["id"]]
@@ -212,12 +219,12 @@ def simulate(balls: list, cue_id: int, vx: float, vy: float, frames: bool = True
                 a["y"] -= ny * push
                 b["x"] += nx * push
                 b["y"] += ny * push
-        side[0] *= side_fac
-        fol *= fol_fac
+        side[0] *= SIDE_FAC
+        fol *= FOLLOW_FAC
         moving = False
         for s in st:
             v = vel[s["id"]]
-            sp = math.hypot(v[0], v[1])
+            sp = _len(v[0], v[1])
             if sp <= dec:
                 v[0] = v[1] = 0.0
             else:

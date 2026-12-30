@@ -137,6 +137,27 @@ def bye(auth, app: str, wait: float = 3.0) -> None:
     t.join(wait)
 
 
+def bye_async(auth, app: str) -> bool:
+    """로그아웃하기 바로 전에(v1.84) — 회원 목록에 10분 동안 '접속 중' 으로 남지 않게. 화면을 붙잡지 않는다.
+
+    ⚠️ 토큰을 지우기 **전에** 부른다 — 누구의 '나감' 인지는 지금 토큰으로만 알 수 있어 미리 꺼내 둔다."""
+    if not ENABLED or auth is None:
+        return False
+    try:
+        tok = str(getattr(auth, "access_token", "") or "") or _bearer(auth)
+    except Exception:
+        tok = ""
+    if not tok:
+        return False
+
+    class _Was:                                   # 지워지기 전의 토큰만 들고 있는다
+        @staticmethod
+        def _headers():
+            return {"Authorization": "Bearer " + tok}
+    threading.Thread(target=ping, args=(_Was, app, "", True), daemon=True).start()
+    return True
+
+
 def online(auth, post=None) -> dict:
     """지점장 — 지금 접속 중인 사람 {이메일: {"planner", "kb"}}. 못 받으면 MembersError."""
     try:

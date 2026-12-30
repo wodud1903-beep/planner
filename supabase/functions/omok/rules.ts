@@ -1,5 +1,5 @@
-// 숨은 게임 규칙(v1.58) — 오목 쌍삼 금지 · 알까기 처음 배치와 한 수 검사. index.ts 가 불러 쓴다.
-// PC 쪽 같은 셈: python/planner/omok.py(forbidden_33) · python/planner/alkkagi.py(initial_stones) —
+// 숨은 게임 규칙(v1.58) — 오목 쌍삼 금지 · 알까기 · 당구 배치와 한 수 셈(물리). index.ts 가 불러 쓴다.
+// PC 쪽 같은 셈: python/planner/omok.py(forbidden_33) · python/planner/alkkagi.py(initial_stones · simulate) · carom.py(simulate) —
 // 검사(verify_omok)가 같은 판들을 두 쪽에 돌려 답이 같은지 본다.
 
 export const SIZE = 15;
@@ -98,28 +98,84 @@ export function alkInit(): Stone[] {
   return out;
 }
 
-/** 한 번 튕긴 결과 검사 — 쏜 사람 PC 가 셈한 끝 자리를 받는다(같은 돌 · 떨어진 돌은 다시 살지 않음).
- *  맞으면 새 돌 목록, 아니면 null. */
-export function alkCheck(old: Stone[], mine: string, stone: number, vx: number, vy: number,
-  result: unknown): Stone[] | null {
+/** 길이 — PC 와 마지막 자리까지 같은 셈(Math.hypot 은 끝자리가 다를 수 있다). */
+const len = (x: number, y: number) => Math.sqrt(x * x + y * y);
+const r1 = (v: number) => Math.round(v * 10) / 10;
+
+// 물리(v1.84 — 서버가 직접 셈한다). ⚠️ PC alkkagi.simulate 와 상수 · 셈 순서가 한 글자도 다르면 안 된다.
+const ALK_BOARD = 1000, ALK_DECEL = 700, ALK_REST = 0.9, ALK_RECOIL = 0.8, ALK_RECOIL_V = 900, ALK_SEC = 12;
+const DT = 1.0 / 240.0;
+
+function alkCollide(va: number[], vb: number[], nx: number, ny: number) {
+  const rel = (va[0] - vb[0]) * nx + (va[1] - vb[1]) * ny;
+  if (rel <= 0) return;
+  let ma = 1.0, mb = 1.0;
+  const heavy = 1.0 + ALK_RECOIL * Math.min(1.0, rel / ALK_RECOIL_V);
+  if (vb[0] === 0 && vb[1] === 0) mb = heavy;
+  else if (va[0] === 0 && va[1] === 0) ma = heavy;
+  const imp = (1 + ALK_REST) * rel / (1.0 / ma + 1.0 / mb);
+  va[0] -= imp / ma * nx;
+  va[1] -= imp / ma * ny;
+  vb[0] += imp / mb * nx;
+  vb[1] += imp / mb * ny;
+}
+
+/** 튕기기 → 끝 자리(PC alkkagi.simulate 와 같은 셈). */
+export function alkSim(stones: Stone[], shot: number, vx: number, vy: number): Stone[] {
+  const st = stones.map((s) => ({ ...s, x: Number(s.x), y: Number(s.y) }));
+  const vel = new Map<number, number[]>(st.map((s) => [s.id, s.id === shot ? [vx, vy] : [0, 0]]));
+  const steps = Math.trunc(ALK_SEC / DT), dec = ALK_DECEL * DT;
+  for (let k = 0; k < steps; k++) {
+    const live = st.filter((s) => s.a);
+    for (const s of live) {
+      const v = vel.get(s.id)!;
+      s.x += v[0] * DT;
+      s.y += v[1] * DT;
+    }
+    for (let i = 0; i < live.length; i++) {
+      const a = live[i];
+      for (let j = i + 1; j < live.length; j++) {
+        const b = live[j];
+        const dx = b.x - a.x, dy = b.y - a.y, d2 = dx * dx + dy * dy;
+        if (d2 >= (2 * ALK_R) * (2 * ALK_R) || d2 === 0) continue;
+        const d = Math.sqrt(d2), nx = dx / d, ny = dy / d;
+        alkCollide(vel.get(a.id)!, vel.get(b.id)!, nx, ny);
+        const push = (2 * ALK_R - d) / 2;
+        a.x -= nx * push;
+        a.y -= ny * push;
+        b.x += nx * push;
+        b.y += ny * push;
+      }
+    }
+    let moving = false;
+    for (const s of live) {
+      const v = vel.get(s.id)!, sp = len(v[0], v[1]);
+      if (sp <= dec) {
+        v[0] = v[1] = 0;
+      } else {
+        const f = (sp - dec) / sp;
+        v[0] *= f;
+        v[1] *= f;
+        moving = true;
+      }
+      if (!(s.x >= 0 && s.x <= ALK_BOARD && s.y >= 0 && s.y <= ALK_BOARD)) {
+        s.a = false;
+        v[0] = v[1] = 0;
+      }
+    }
+    if (!moving) break;
+  }
+  return st.map((s) => ({ id: s.id, c: s.c, x: r1(s.x), y: r1(s.y), a: s.a === true })).sort((p, q) => p.id - q.id);
+}
+
+/** 한 번 튕기기 — 내 돌 · 세기를 보고 서버가 셈한다(v1.84 — 쏜 사람이 보낸 끝 자리는 믿지 않는다). 못 치면 null. */
+export function alkShot(old: Stone[], mine: string, stone: number, vx: number, vy: number): Stone[] | null {
   const s = old.find((t) => t.id === stone);
   if (!s || s.c !== mine || !s.a) return null;
-  if (!Number.isFinite(vx) || !Number.isFinite(vy) || Math.hypot(vx, vy) > ALK_MAXV * 1.01 ||
-    Math.hypot(vx, vy) < 1) return null;
-  if (!Array.isArray(result) || result.length !== old.length) return null;
-  const by = new Map<number, Stone>(old.map((t) => [t.id, t]));
-  const out: Stone[] = [];
-  const seen = new Set<number>();
-  for (const r of result as Record<string, unknown>[]) {
-    const id = Number(r?.id), x = Number(r?.x), y = Number(r?.y), a = r?.a === true;
-    const o = by.get(id);
-    if (!o || seen.has(id) || !Number.isFinite(x) || !Number.isFinite(y)) return null;
-    if (x < -300 || x > 1300 || y < -300 || y > 1300) return null;
-    if (a && !o.a) return null;                    // 떨어진 돌이 살아나지 않는다
-    seen.add(id);
-    out.push({ id, c: o.c, x: Math.round(x * 10) / 10, y: Math.round(y * 10) / 10, a });
-  }
-  return out.sort((p, q) => p.id - q.id);
+  if (!Number.isFinite(vx) || !Number.isFinite(vy)) return null;
+  const sp = len(vx, vy);
+  if (sp > ALK_MAXV * 1.01 || sp < 1) return null;
+  return alkSim(old, stone, vx, vy);
 }
 
 export const alive = (st: Stone[], c: string) => st.filter((t) => t.a && t.c === c).length;
@@ -164,31 +220,146 @@ export function bilJudge(hits: number[], mine: string): { kind: string; pts: num
   return { kind: "miss", pts: 0 };
 }
 
-/** 한 번 친 결과 검사 — 끝 자리(테이블 안) · 맞힌 공(수구 아닌 공, 겹침 없이). 맞으면 {balls, hits}, 아니면 null. */
-export function bilCheck(old: Ball[], mine: string, vx: number, vy: number, result: unknown, hits: unknown):
+// 물리(v1.84 — 서버가 직접 셈한다). ⚠️ PC carom.simulate 와 상수 · 셈 순서가 한 글자도 다르면 안 된다.
+const BIL_DECEL = 200, BIL_REST = 0.95, BIL_CUSHION = 0.75, BIL_SEC = 20, BIL_SIDE_K = 0.55, BIL_SIDE_KEEP = 0.6,
+  BIL_FOLLOW_K = 0.65;
+export const BIL_SIDE_FAC = 0.9989588756797245, BIL_FOLLOW_FAC = 0.998126756714382;      // PC carom.SIDE_FAC · FOLLOW_FAC
+
+function bilCollide(va: number[], vb: number[], nx: number, ny: number): boolean {
+  const rel = (va[0] - vb[0]) * nx + (va[1] - vb[1]) * ny;
+  if (rel <= 0) return false;
+  const imp = (1 + BIL_REST) / 2 * rel;
+  va[0] -= imp * nx;
+  va[1] -= imp * ny;
+  vb[0] += imp * nx;
+  vb[1] += imp * ny;
+  return true;
+}
+
+function cushion(v: number[], nx: number, ny: number, spin: number[] | null) {
+  const vn = v[0] * nx + v[1] * ny;
+  if (vn >= 0) return;
+  v[0] = (v[0] - 2 * vn * nx) * BIL_CUSHION;
+  v[1] = (v[1] - 2 * vn * ny) * BIL_CUSHION;
+  if (spin && spin[0]) {
+    const k = BIL_SIDE_K * spin[0] * (-vn) * BIL_CUSHION;
+    v[0] += k * ny;
+    v[1] -= k * nx;
+    spin[0] *= BIL_SIDE_KEEP;
+  }
+}
+
+function walls(s: { x: number; y: number }, v: number[], spin: number[] | null) {
+  const R = BIL_R, W = BIL_W, H = BIL_H;
+  if (s.x < R) {
+    s.x = R + (R - s.x);
+    cushion(v, 1, 0, spin);
+  } else if (s.x > W - R) {
+    s.x = (W - R) - (s.x - (W - R));
+    cushion(v, -1, 0, spin);
+  }
+  if (s.y < R) {
+    s.y = R + (R - s.y);
+    cushion(v, 0, 1, spin);
+  } else if (s.y > H - R) {
+    s.y = (H - R) - (s.y - (H - R));
+    cushion(v, 0, -1, spin);
+  }
+}
+
+/** 치기 → {balls 끝 자리, hits 수구가 맞힌 공(차례대로)} — PC carom.simulate 와 같은 셈. */
+export function bilSim(balls: Ball[], cue: number, vx: number, vy: number, spin: number[]):
+  { balls: Ball[]; hits: number[] } {
+  const R = BIL_R;
+  const st = balls.map((s) => ({ ...s, x: Number(s.x), y: Number(s.y), a: true })).sort((p, q) => p.id - q.id);
+  const vel = new Map<number, number[]>(st.map((s) => [s.id, s.id === cue ? [vx, vy] : [0, 0]]));
+  const hits: number[] = [];
+  const dec = BIL_DECEL * DT;
+  const [sx, sy] = bilSpin(spin);
+  const side = [sx];
+  let fol = sy;
+  const steps = Math.trunc(BIL_SEC / DT);
+  for (let k = 0; k < steps; k++) {
+    for (const s of st) {
+      const v = vel.get(s.id)!;
+      s.x += v[0] * DT;
+      s.y += v[1] * DT;
+      walls(s, v, s.id === cue ? side : null);
+    }
+    for (let i = 0; i < st.length; i++) {
+      const a = st[i];
+      for (let j = i + 1; j < st.length; j++) {
+        const b = st[j];
+        const dx = b.x - a.x, dy = b.y - a.y, d2 = dx * dx + dy * dy;
+        if (d2 >= (2 * R) * (2 * R) || d2 === 0) continue;
+        const d = Math.sqrt(d2), nx = dx / d, ny = dy / d;
+        const cv = vel.get(cue);
+        const v0 = (a.id === cue || b.id === cue) && fol && cv ? [cv[0], cv[1]] : null;
+        if (bilCollide(vel.get(a.id)!, vel.get(b.id)!, nx, ny)) {
+          if (v0 && cv) {
+            const sgn = a.id === cue ? 1 : -1;
+            const fx = nx * sgn, fy = ny * sgn, sp = len(v0[0], v0[1]);
+            if (sp > 0 && fol) {
+              const cos = Math.max(0, Math.min(1, (v0[0] * fx + v0[1] * fy) / sp));
+              const kk = BIL_FOLLOW_K * fol * cos;
+              cv[0] += kk * v0[0];
+              cv[1] += kk * v0[1];
+            }
+            fol = 0;
+          }
+          if (a.id === cue && !hits.includes(b.id)) hits.push(b.id);
+          else if (b.id === cue && !hits.includes(a.id)) hits.push(a.id);
+        }
+        const push = (2 * R - d) / 2;
+        a.x -= nx * push;
+        a.y -= ny * push;
+        b.x += nx * push;
+        b.y += ny * push;
+      }
+    }
+    side[0] *= BIL_SIDE_FAC;
+    fol *= BIL_FOLLOW_FAC;
+    let moving = false;
+    for (const s of st) {
+      const v = vel.get(s.id)!, sp = len(v[0], v[1]);
+      if (sp <= dec) {
+        v[0] = v[1] = 0;
+      } else {
+        const f = (sp - dec) / sp;
+        v[0] *= f;
+        v[1] *= f;
+        moving = true;
+      }
+      s.x = Math.min(Math.max(s.x, R), BIL_W - R);
+      s.y = Math.min(Math.max(s.y, R), BIL_H - R);
+    }
+    if (!moving) break;
+  }
+  return { balls: st.map((s) => ({ id: s.id, c: s.c, x: r1(s.x), y: r1(s.y), a: true })), hits };
+}
+
+/** 한 번 치기 — 세기를 보고 서버가 셈한다(v1.84 — 친 사람이 보낸 끝 자리 · 맞힌 공은 믿지 않는다). 못 치면 null. */
+export function bilShot(old: Ball[], mine: string, vx: number, vy: number, spin: unknown):
   { balls: Ball[]; hits: number[] } | null {
   const cue = BIL_CUE[mine];
-  if (cue === undefined) return null;
-  if (!Number.isFinite(vx) || !Number.isFinite(vy)) return null;
-  const sp = Math.hypot(vx, vy);
+  if (cue === undefined || !Number.isFinite(vx) || !Number.isFinite(vy)) return null;
+  const sp = len(vx, vy);
   if (sp < 1 || sp > BIL_MAXV) return null;
-  if (!Array.isArray(result) || result.length !== 4 || !Array.isArray(hits) || hits.length > 3) return null;
-  const by = new Map<number, Ball>(old.map((t) => [t.id, t]));
-  const out: Ball[] = [];
-  const seen = new Set<number>();
-  for (const r of result as Record<string, unknown>[]) {
-    const id = Number(r?.id), x = Number(r?.x), y = Number(r?.y);
-    const o = by.get(id);
-    if (!o || seen.has(id) || !Number.isFinite(x) || !Number.isFinite(y)) return null;
-    if (x < BIL_R - 2 || x > BIL_W - BIL_R + 2 || y < BIL_R - 2 || y > BIL_H - BIL_R + 2) return null;
-    seen.add(id);
-    out.push({ id, c: o.c, x: Math.round(x * 10) / 10, y: Math.round(y * 10) / 10, a: true });
-  }
-  const hs: number[] = [];
-  for (const h of hits as unknown[]) {
-    const n = Number(h);
-    if (!Number.isInteger(n) || n < 0 || n > 3 || n === cue || hs.includes(n)) return null;
-    hs.push(n);
-  }
-  return { balls: out.sort((p, q) => p.id - q.id), hits: hs };
+  return bilSim(old, cue, vx, vy, bilSpin(spin));
+}
+
+// ---------------------------------------------------------------------------
+// 두는 중에 방을 나가면(v1.84) — 기권과 같이 상대 승으로 적는다. PC omok.leave_loses 와 같다.
+// ---------------------------------------------------------------------------
+export const LEAVE_IDLE_H = 24;            // 상대 차례인데 이만큼 두지 않은 판은 나가도 진 것이 아니다
+
+/** 지금 이 사람이 나가면 진 것으로 적나 — 두는 중 · 한 수라도 둔 판 · 상대가 하루 넘게 안 두고 있는 판이 아닐 때. */
+// deno-lint-ignore no-explicit-any
+export function leaveLoses(r: Record<string, any>, me: string, now: number): boolean {
+  if (r.status !== "playing" || !r.guest) return false;
+  const n = (r.game || "omok") === "omok" ? (r.moves || []).length : Number(r.state?.seq || 0);
+  if (!n) return false;
+  const mine = me === r.black ? "b" : "w";
+  const idle = now - Date.parse(String(r.updated_at || ""));
+  return !(r.turn !== mine && idle > LEAVE_IDLE_H * 3600e3);
 }

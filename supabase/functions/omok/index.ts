@@ -18,10 +18,10 @@
 //     record = {wins: {이메일: 승 수, ...}, draws} 를 붙인다(두 사람 사이 · 같은 게임의 모든 판).
 //   게임(v1.58): 방마다 game = 'omok' | 'alkkagi'. create {invite, game}.
 //     오목 — 쌍삼(3·3) 금지(흑백 모두 · 다섯이 되는 수는 괜찮다) → error 'double_three'.
-//     알까기 — alk_shot {room, stone, vx, vy, result:[{id,x,y,a}]} : 쏜 사람 PC 가 물리를 셈해 끝 자리를 보낸다.
-//       서버는 차례 · 내 돌 · 세기 · 떨어진 돌이 살아나지 않음을 보고 저장(state = {stones, shot, seq}).
-//       상대 PC 는 shot(처음 자리 · 세기)으로 같은 움직임을 그리고 끝에 stones 로 맞춘다.
-//     당구 4구(v1.61) — bil_shot {room, vx, vy, result:[{id,x,y}], hits:[맞힌 공 id]} : 같은 방식(쏜 사람 PC 가 셈).
+//     알까기 — alk_shot {room, stone, vx, vy} : 서버가 물리를 셈해 끝 자리를 정한다(v1.84 — 예전엔 쏜 사람 PC 가 셈한
+//       result 를 믿었다. 옛 판이 보내는 result 는 보지 않는다). 저장 state = {stones, shot, seq}.
+//       두 PC 는 shot(처음 자리 · 세기)으로 같은 움직임을 그리고 끝에 stones 로 맞춘다.
+//     당구 4구(v1.61) — bil_shot {room, vx, vy, spin} : 같은 방식(v1.84 — result · hits 는 보지 않는다).
 //       state = {balls, score:{b,w}, shot, seq, last:{by, kind, pts}}. 득점(빨강 둘)이면 차례 유지, 파울(상대 수구) −1,
 //       BIL_TARGET 점 먼저 내면 승. spin:[sx, sy](v1.62 당점)을 shot 에 같이 둔다 — 상대 PC 가 같은 회전으로 다시 그린다.
 //   닉네임(v1.63): nick_set {nick} → {nick}(빈 글이면 지움 · 다른 사람이 쓰면 'nick_taken' · 못 쓰는 글 'nick_bad')
@@ -30,6 +30,7 @@
 //   채팅(v1.64): chat_send {room, text} → {message} · chat_list {room} → {room, chat:[…최근 100]}
 //     message = {room, id, from, text, at} — 두 사람만(상대가 들어온 방). 방 채널 · 상대 초대함으로 'chat' 을 보낸다.
 //   방 나가기(v1.64): leave 는 방을 지운다(채팅도 함께 — omok_chat 이 방에 딸려 지워진다). 전적(omok_results)은 남는다.
+//     두는 중에 나가면 상대 승으로 적는다(v1.84 — rules.ts leaveLoses). 닫힘 알림의 winner 로 상대도 안다.
 //   실시간: 판이 바뀌면 방 채널(omok-room-<방 id>)과 상대 초대함으로 'room' 을 보낸다(Realtime 브로드캐스트).
 //   승리 사진: 비공개 저장소(Storage 'omok' 통 · win.jpg — 공개 저장소에는 넣지 않는다)를 이 함수만 읽어 준다.
 //   방 id(무작위 uuid)와 초대함 이름은 이 함수가 확인한 사람에게만 알려 준다. 표는 RLS 로 막아 이 함수만 읽고 쓴다.
@@ -38,8 +39,8 @@
 //     online                → {online:[{email, app, seen_at}]}   지점장만 · ONLINE_MIN 분 안에 알린 것.
 import { createClient } from "npm:@supabase/supabase-js@2";
 import {
-  alive, alkCheck, alkInit, BIL_CUE, BIL_TARGET, bilCheck, bilInit, bilJudge, bilSpin, cleanChat, cleanNick, doubleThree,
-  five, SIZE,
+  alive, alkInit, alkShot, BIL_CUE, BIL_TARGET, bilInit, bilJudge, bilShot, bilSpin, cleanChat, cleanNick, doubleThree,
+  five, leaveLoses, SIZE,
 } from "./rules.ts";
 
 const SB_URL = Deno.env.get("SUPABASE_URL")!;
@@ -344,9 +345,11 @@ Deno.serve(async (req) => {
   if (act === "leave") {
     // 방을 지운다(v1.64) — 채팅도 함께 지워진다. 두 사람 · 초대받은 사람에게 '닫힘' 을 알린다.
     if (!isPlayer) return json({ error: "not_yours" }, 403);
+    const winner = leaveLoses(r, me, Date.now()) ? (me === r.host ? r.guest : r.host) : null;      // 지고 있을 때 나가 패배를 없애지 못하게
+    if (winner) await finish({ ...r, winner });
     const { error } = await db.from("omok_rooms").delete().eq("id", r.id);
     if (error) return json({ error: "leave" }, 500);
-    await announce({ ...r, status: "closed", invited: [], updated_at: new Date().toISOString() }, r.invited || []);
+    await announce({ ...r, status: "closed", invited: [], winner, updated_at: new Date().toISOString() }, r.invited || []);
     return json({ ok: true });
   }
 
@@ -404,7 +407,7 @@ Deno.serve(async (req) => {
     if (c !== r.turn) return json({ error: "turn" }, 409);
     const st = (r.state && Array.isArray(r.state.stones)) ? r.state.stones : alkInit();
     const vx = Number(b.vx), vy = Number(b.vy), stone = Number(b.stone);
-    const after = alkCheck(st, c, stone, vx, vy, b.result);
+    const after = alkShot(st, c, stone, vx, vy);
     if (!after) return json({ error: "shot" }, 400);
     const o = c === "b" ? "w" : "b";
     const mineLeft = alive(after, c), oppLeft = alive(after, o);
@@ -429,7 +432,7 @@ Deno.serve(async (req) => {
     const st0 = r.state || fresh("carom");
     const balls = Array.isArray(st0.balls) && st0.balls.length === 4 ? st0.balls : bilInit();
     const vx = Number(b.vx), vy = Number(b.vy);
-    const chk = bilCheck(balls, c, vx, vy, b.result, b.hits);
+    const chk = bilShot(balls, c, vx, vy, b.spin);
     if (!chk) return json({ error: "shot" }, 400);
     const j = bilJudge(chk.hits, c);
     const score = { b: Number(st0.score?.b || 0), w: Number(st0.score?.w || 0) };

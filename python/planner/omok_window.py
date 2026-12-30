@@ -4,6 +4,7 @@
   · [새 방 만들기] → 초대할 가입자 이메일(여러 명은 쉼표) → 초대받은 사람 목록에 바로 뜬다(실시간).
   · 초대받은 사람이 [들어가기] 하면 흑백을 무작위로 정해 시작 — 흑이 먼저, 다섯(이상) 먼저 놓으면 이긴다.
   · 돌을 놓으면 서버가 확인해 두 사람에게 바로 보낸다. 실시간 연결이 끊긴 동안에는 3초마다 판을 다시 받는다.
+    연결돼 있어도 상대 차례가 길어지면 STATE_SEC 마다 한 번 다시 받는다(알림 하나가 빠져 서로 기다리지 않게, v1.84).
 판 색은 desk_palette(앱 테마와 따로 — 어느 테마에서도 같은 나무 판).
 """
 
@@ -488,6 +489,7 @@ class InvitePopup(QWidget):
 class OmokWindow(QWidget):
     POLL_MS = 3000          # 실시간이 끊긴 동안 판 다시 받기
     HERE_MS = 10000         # '보고 있음' 신호
+    STATE_SEC = 25          # 상대 차례 · 상대를 기다리는 동안 — 이만큼 소식이 없으면 판을 다시 받는다(v1.84)
 
     def __init__(self, hub: omok.Hub, parent=None, ask_invite=None):
         super().__init__(parent)
@@ -518,9 +520,13 @@ class OmokWindow(QWidget):
         self._here.timeout.connect(self._here_tick)
         # 승리 화면(v1.53) — 판이 끝나는 순간 두 사람 모두에게
         self._status_seen = {rid: r.get("status") for rid, r in hub.rooms.items()}
-        self._alk_seq: dict = {}                 # 알까기 방마다 본 판 번호(seq) — 새로 친 것만 움직여 보여 준다
+        # 알까기 · 당구 — 방마다 본 데까지(omok.stamp = 몇 판째 · 몇 번째 수). 새로 친 것만 움직여 보여 준다
+        self._alk_seq: dict = {}
         self._pending_win = None
-        self._alk_local: dict = {}               # 내가 친 결과(서버가 돌려줄 때까지 판에 그대로)
+        self._alk_local: dict = {}               # 내가 친 결과(서버가 돌려줄 때까지 판에 그대로) — 방마다 (stamp, 끝 자리)
+        self._want_refresh = False               # [새로고침] 을 눌러 묻는 중 — 실패하면 그때만 알린다
+        self._board_room = ""                    # 지금 판에 그려진 방 — 바뀌면 앞 방의 움직임 · 겨누던 것을 멈춘다
+        self._fresh: dict = {}                   # 방마다 마지막으로 소식을 받은(물어본) 때
         self._picked_game = "omok"
         self.fx = WinOverlay(self)
         hub.trophy_ready.connect(lambda: self.fx.set_photo(omok.cached_trophy()))
@@ -550,7 +556,7 @@ class OmokWindow(QWidget):
         self.btn_nick.clicked.connect(self.on_nick)
         top.addWidget(self.btn_nick)
         self.btn_refresh = QPushButton("새로고침")
-        self.btn_refresh.clicked.connect(self.hub.refresh)
+        self.btn_refresh.clicked.connect(self.on_refresh)
         top.addWidget(self.btn_refresh)
         lv.addLayout(top)
         self.btn_new = QPushButton("＋ 새 방 만들기")
@@ -788,6 +794,12 @@ class OmokWindow(QWidget):
     def _show_room(self):
         r = self.room()
         me = self.hub.me
+        rid0 = r["id"] if r else ""
+        if rid0 != self._board_room:
+            self._board_room = rid0
+            self._pending_win = None
+            for bd in (self.alk, self.car):
+                bd.stop()
         for b in (self.btn_accept, self.btn_decline, self.btn_invite, self.btn_leave,
                   self.btn_resign, self.btn_rematch):
             b.setVisible(False)
@@ -847,10 +859,11 @@ class OmokWindow(QWidget):
         if alk:
             bd = self._pboard(game)
             self.stack.setCurrentWidget(bd)
-            self._alk_seq.setdefault(r["id"], self._seq(r))
+            now = omok.stamp(r)
+            self._alk_seq[r["id"]] = max(now, self._alk_seq.get(r["id"]) or now)      # 보여 준 데까지는 다시 움직이지 않는다
             stones = self._stones(game, r)
             local = self._alk_local.get(r["id"])
-            if local and self._seq(r) < local[0]:
+            if local and now < local[0]:
                 stones, can = local[1], False           # 내가 친 결과 — 서버가 돌려줄 때까지 이것을 보여 준다
             else:
                 self._alk_local.pop(r["id"], None)
@@ -960,24 +973,18 @@ class OmokWindow(QWidget):
             return
         self.lbl_conn.setText("  실시간 연결됨" if self.hub.link.connected else "  다시 연결하는 중… (판은 3초마다 새로 받습니다)")
 
-    @staticmethod
-    def _seq(r: dict) -> int:
-        st = (r or {}).get("state") or {}
-        try:
-            return int(st.get("seq", 0) or 0) if isinstance(st, dict) else 0
-        except Exception:
-            return 0
-
     def _on_room(self, r):
         rid = r.get("id") or ""
         was = self._status_seen.get(rid)
         self._status_seen[rid] = r.get("status")
-        if rid == self.current and game_of(r) in PHYS:
+        self._fresh[rid] = self.hub._clock()
+        if game_of(r) in PHYS:
             game = game_of(r)
             bd = self._pboard(game)
-            seq, seen = self._seq(r), self._alk_seq.get(rid)
+            seq, seen = omok.stamp(r), self._alk_seq.get(rid)
             shot = (r.get("state") or {}).get("shot") or {}
-            if seen is not None and seq > seen and isinstance(shot, dict) and shot.get("from"):
+            if (rid == self.current and self._board_room == rid and seen is not None and seq > seen
+                    and isinstance(shot, dict) and shot.get("from")):
                 # 상대가 쳤다 — 같은 셈으로 움직임을 그리고 끝에 서버 자리로 맞춘다
                 try:
                     sp = shot.get("spin") if isinstance(shot.get("spin"), list) and len(shot["spin"]) == 2 else (0, 0)
@@ -987,7 +994,8 @@ class OmokWindow(QWidget):
                     frames = []
                 bd.stones = [dict(s) for s in shot["from"]]
                 bd.play(frames, self._stones(game, r), shot.get("id"))
-            self._alk_seq[rid] = max(seq, seen or 0)
+            if rid == self.current or seen is not None:
+                self._alk_seq[rid] = max(seq, seen or seq)       # 안 보고 있던 방의 수는 돌아왔을 때 끝 자리로만 보인다
         if (rid == self.current and was == "playing" and r.get("status") == "done"
                 and r.get("winner") not in (None, "", "draw")):
             if game_of(r) in PHYS and self._pboard(game_of(r)).animating:
@@ -997,7 +1005,9 @@ class OmokWindow(QWidget):
         if r.get("id") == self.current:
             if r.get("status") == "closed":
                 self.current = ""
-                self.lbl_err.setText("방이 닫혔습니다(상대가 나갔거나 다른 사람이 먼저 들어왔습니다).")
+                won = was == "playing" and r.get("winner") == self.hub.me and bool(self.hub.me)
+                self.lbl_err.setText("상대가 방을 나갔습니다 — 내가 이긴 것으로 적었습니다(전적 1승)." if won else
+                                     "방이 닫혔습니다(상대가 나갔거나 다른 사람이 먼저 들어왔습니다).")
             self._show_room()
 
     def _pboard(self, game: str):
@@ -1023,14 +1033,17 @@ class OmokWindow(QWidget):
             return
         stones = self._stones(game, r)
         spin = cm.clamp_spin(*self.car.spin) if game == "carom" else (0.0, 0.0)
+        vx, vy = round(vx, 3), round(vy, 3)               # 보내는 수와 같은 수로 셈한다 — 끝에 공이 튀지 않게(v1.84)
         frames, final, hits = self._sim(game, stones, sid, vx, vy, spin=spin)
-        self._alk_seq[r["id"]] = self._seq(r) + 1          # 서버가 돌려줄 같은 판 — 다시 그리지 않게
-        self._alk_local[r["id"]] = (self._seq(r) + 1, final)
+        rnd, n = omok.stamp(r)
+        self._alk_seq[r["id"]] = (rnd, n + 1)              # 서버가 돌려줄 같은 판 — 다시 그리지 않게
+        self._alk_local[r["id"]] = ((rnd, n + 1), final)
         self._pboard(game).play(frames, final, sid)
+        # result · hits 는 서버가 보지 않는다(v1.84 — 서버가 같은 셈으로 정한다)
         if game == "carom":
-            self._room_act("bil_shot", vx=round(vx, 3), vy=round(vy, 3), result=final, hits=hits, spin=list(spin))
+            self._room_act("bil_shot", vx=vx, vy=vy, result=final, hits=hits, spin=list(spin))
         else:
-            self._room_act("alk_shot", stone=sid, vx=round(vx, 3), vy=round(vy, 3), result=final)
+            self._room_act("alk_shot", stone=sid, vx=vx, vy=vy, result=final)
 
     def _alk_done(self):
         self._show_room()
@@ -1060,23 +1073,37 @@ class OmokWindow(QWidget):
 
     def _on_ready(self):
         self.lbl_me.setText(f"나: {self.hub.me}")
+        self._want_refresh = False
+        if "저절로 다시 연결" in self.lbl_err.text():
+            self.lbl_err.setText("")
         self._chat_asked.clear()                 # 다시 연결됐다 — 그사이 온 채팅을 다시 받는다
         self._fill_list()
 
     def _on_failed(self, tag, err, code):
-        if tag == "act:move":
+        rid = self.hub.fail_room or self.current          # 시킨 방 — 답이 오기 전에 다른 방으로 옮겼을 수 있다(v1.84)
+        if tag == "act:move" and rid == self.current:
             self.board.pending = None
             self.board.update()
-        if tag in ("act:alk_shot", "act:bil_shot") and self.current:
-            self._alk_seq.pop(self.current, None)          # 서버 판으로 다시 맞춘다
-            self._alk_local.pop(self.current, None)
-            self.hub.act("state", room=self.current)
-        if code in ("conflict", "turn", "taken_cell", "not_playing", "double_three") and self.current:
-            self.hub.act("state", room=self.current)
-        if code in ("no_room", "not_yours") and self.current:
-            self.hub.drop(self.current)
+        ask = code in ("conflict", "turn", "taken_cell", "not_playing", "double_three")
+        if tag in ("act:alk_shot", "act:bil_shot") and rid:
+            self._alk_seq.pop(rid, None)                   # 서버 판으로 다시 맞춘다 — 그 방에서 다시 칠 수 있게
+            self._alk_local.pop(rid, None)
+            ask = code not in ("no_room", "not_yours")
+            if rid == self.current:
+                self._show_room()
+        if ask and rid:
+            self.hub.act("state", room=rid)
+        if code in ("no_room", "not_yours") and rid:
+            self.hub.drop(rid)
+        if tag == "hello":
+            quiet, self._want_refresh = bool(self.hub.me) and not self._want_refresh, False
+            if not quiet:
+                self.lbl_err.setText("⚠ " + err + " 잠시 뒤 저절로 다시 연결합니다.")
+            return
         if tag == "act:state" and not code:
             return                          # 끊긴 동안 다시 받기 실패 — 조용히 다음 번에
+        if rid and rid != self.current and tag.startswith("act:"):
+            return                          # 지금 보고 있는 방의 일이 아니다
         self.lbl_err.setText("⚠ " + err)
 
     # ---- 단추
@@ -1095,6 +1122,10 @@ class OmokWindow(QWidget):
             self.hub.set_nick(text)
         except omok.OmokError as e:
             self.lbl_err.setText("⚠ " + str(e))
+
+    def on_refresh(self):
+        self._want_refresh = True
+        self.hub.refresh()
 
     def _room_act(self, action: str, **kw):
         if self.current:
@@ -1136,7 +1167,10 @@ class OmokWindow(QWidget):
         r = self.room()
         if not r:
             return
-        warn = ("두는 중인 판입니다. 방을 나가면 판이 끝나고, " if r.get("status") == "playing" else "")
+        warn = ""
+        if r.get("status") == "playing":
+            warn = ("두는 중인 판입니다. 지금 나가면 기권한 것과 같아 전적에 1패로 남고, " if omok.leave_loses(r, self.hub.me)
+                    else "두는 중인 판입니다. 방을 나가면 판이 끝나고(전적에는 남지 않습니다), ")
         if r.get("guest") or r.get("status") == "playing":
             if not self._confirm(warn + "이 방과 채팅이 지워집니다(상대 화면에서도). 나갈까요?"):
                 return
@@ -1156,8 +1190,13 @@ class OmokWindow(QWidget):
     # ---- 시계
     def _poll_tick(self):
         r = self.room()
-        if r and r.get("status") in ("playing", "waiting") and not self.hub.link.connected and self.hub.me:
-            self.hub.act("state", room=r["id"])
+        if r and r.get("status") in ("playing", "waiting") and self.hub.me:
+            now = self.hub._clock()
+            mine = r.get("status") == "playing" and r.get("turn") == omok.my_color(r, self.hub.me)
+            late = not mine and now - self._fresh.setdefault(r["id"], now) >= self.STATE_SEC
+            if late or not self.hub.link.connected:
+                self._fresh[r["id"]] = now
+                self.hub.act("state", room=r["id"])
         self._paint_online()
 
     def _here_tick(self):
