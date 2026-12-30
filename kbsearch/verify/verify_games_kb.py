@@ -35,7 +35,7 @@ PL = _pl.Path(os.environ.get("PLANNER_SRC") or (_ROOT / "python" / "planner"))  
 
 print("[1] 일정관리기와 같은 게임 파일(글자 하나 다르지 않다)")
 for f in ("omok.py", "omok_window.py", "alkkagi.py", "alkkagi_board.py", "carom.py", "carom_board.py",
-          "desk_palette.py"):
+          "table_board.py", "reversi.py", "darts.py", "yut.py", "pairs.py", "desk_palette.py"):
     a, b = (KB / f).read_text(encoding="utf-8"), (PL / f).read_text(encoding="utf-8")
     ok(f"{f} — 일정관리기와 같다", a == b)
 pc = (PL / "config.py").read_text(encoding="utf-8")
@@ -89,7 +89,8 @@ for _ in range(3):
     QTest.mouseClick(w.lbl_title, Qt.LeftButton, Qt.NoModifier, QPoint(8, 8))
 app.processEvents()
 ok("세 번 누르면 게임 창(오목 · 알까기)", getattr(w, "_omok_win", None) is not None and w._omok_win.isVisible()
-   and w._omok_win.windowTitle() == "오목 · 알까기")
+   and w._omok_win.windowTitle() == "미니게임"
+   and set(w._omok_win.table) == {"reversi", "darts", "yut", "pairs"})
 hub = w._omok_hub
 inv = {"id": "kr1", "host": "pl@example.com", "guest": None, "invited": ["kb@example.com"], "status": "waiting",
        "moves": [], "game": "alkkagi", "updated_at": "2026-12-10T05:00:00Z", "topic": "omok-room-kr1"}

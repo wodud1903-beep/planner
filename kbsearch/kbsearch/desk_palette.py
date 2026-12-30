@@ -146,3 +146,23 @@ BIL_WHITE = "#FBFBF7"
 BIL_YELLOW = "#F5C518"
 BIL_RED = "#D7263D"
 BIL_BALL_EDGE = "#3A3A3A"
+
+# 판 놀이 넷(v1.85) — 리버시 · 다트 · 윷놀이 · 같은 그림 찾기. 두 사람 색(먼저 하는 사람 = 빨강 · 나중 = 파랑)은 셋이 같이 쓴다
+SIDE_RED = "#D83A3A"
+SIDE_BLUE = "#2B6CD4"
+REV_CLOTH = "#1F7A55"
+REV_LINE = "#0E4731"
+DART_DARK = "#1D1D20"
+DART_LIGHT = "#EFE4C8"
+DART_RED = "#CF352E"
+DART_GREEN = "#1F8A4E"
+DART_WIRE = "#A9A9AD"
+DART_RIM = "#101013"
+YUT_BOARD = "#F4E6C6"
+YUT_LINE = "#7A5A2E"
+YUT_ROUND = "#8E5E31"          # 윷가락 등(둥근 쪽)
+YUT_FLAT = "#F3DFB6"           # 윷가락 배(납작한 쪽)
+CARD_BACK = "#3F569E"
+CARD_BACK_LINE = "#8FA3E0"
+CARD_FACE = "#FFFDF7"
+CARD_EDGE = "#BDB7A6"

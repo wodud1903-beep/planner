@@ -23,6 +23,11 @@ from . import config
 
 SIZE = 15
 OPACITY_MIN = 30          # 오목 창 투명도 — 가장 옅게(%)
+# 게임 이름 — 방을 만들 때 이 차례로 보인다. 서버 index.ts GAMES · 표 omok_rooms 의 game 제약과 같아야 한다
+GAMES = (("omok", "오목"), ("alkkagi", "알까기"), ("carom", "당구 4구"),
+         ("reversi", "리버시"), ("darts", "다트"), ("yut", "윷놀이"), ("pairs", "같은 그림 찾기"))      # 뒤 넷은 v1.85
+GAME_NAME = dict(GAMES)
+
 NETWORK_ERRORS = {
     "auth": "구글 로그인을 확인하지 못했습니다 — 일정관리기에서 다시 로그인해 주세요.",
     "turn": "상대 차례입니다.",
@@ -41,6 +46,14 @@ NETWORK_ERRORS = {
     "trophy": "승리 사진을 받지 못했습니다.",
     "double_three": "쌍삼(3·3)은 둘 수 없습니다.",
     "shot": "알까기 결과를 서버가 받아 주지 않았습니다 — 판을 다시 불러옵니다.",
+    "cell": "판 밖입니다 — 다시 눌러 주세요.",
+    "no_flip": "뒤집을 돌이 없는 자리입니다.",
+    "aim": "던진 자리를 알 수 없습니다 — 다시 던져 주세요.",
+    "yut_move": "먼저 나온 윷으로 말을 움직여 주세요.",
+    "yut_throw": "먼저 윷을 던져 주세요.",
+    "yut_pick": "그 말은 움직일 수 없습니다.",
+    "card_taken": "이미 뒤집힌 카드입니다.",
+    "game": "서버가 아직 모르는 게임입니다 — 잠시 뒤 다시 해 주세요.",
     "nick_taken": "다른 사람이 쓰는 닉네임입니다 — 다른 이름을 골라 주세요.",
     "nick_bad": "닉네임은 12자까지, '@' · '<' · '>' 없이 써 주세요.",
     "nick": "닉네임을 저장하지 못했습니다.",
@@ -233,6 +246,17 @@ def progress(room: dict) -> int:
         return int(st.get("seq", 0) or 0) if isinstance(st, dict) else 0
     except Exception:
         return 0
+
+
+def last_by(room: dict) -> str:
+    """방금 한 사람 'b' · 'w' (모르면 "") — 한 번 더 하는 게임에서 내가 한 것을 '상대가 두었다' 고 알리지 않게(v1.85)."""
+    st = (room or {}).get("state")
+    last = st.get("last") if isinstance(st, dict) else None
+    return str(last.get("by") or "") if isinstance(last, dict) else ""
+
+
+def game_name(room: dict) -> str:
+    return GAME_NAME.get((room or {}).get("game") or "omok", GAME_NAME["omok"])
 
 
 def stamp(room: dict) -> tuple:
@@ -888,7 +912,7 @@ class Hub(QObject):
                 self.invited.emit(room)
             mine = my_color(room, self.me)
             if (room.get("status") == "playing" and mine and room.get("turn") == mine
-                    and progress(room) and (old is None or stamp(old) != stamp(room))):
+                    and progress(room) and last_by(room) != mine and (old is None or stamp(old) != stamp(room))):
                 self.my_turn.emit(room)
         self.room_changed.emit(room)             # 움직임부터(이름을 다시 그리면 창이 이 수를 '이미 본 것' 으로 안다)
         if named:
