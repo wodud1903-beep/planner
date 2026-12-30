@@ -531,7 +531,9 @@ src = inspect.getsource(MainWindow)
 ok("동기화가 끝나면 설정 · 문구도 맞춘다", "self.tab_macro.sync()" in inspect.getsource(MainWindow._on_synced))
 ok("끌 때 A1Auto 처럼(클립보드 · 기록 · 로그)", "self.tab_macro.shutdown()" in inspect.getsource(MainWindow._shutdown))
 ok("테마를 바꾸면 따라간다", "self.tab_macro.apply_theme()" in inspect.getsource(MainWindow.apply_theme))
-ok("매크로가 도는 중에는 자동 업데이트를 미룬다", "self.tab_macro.busy()" in inspect.getsource(MainWindow._try_pending_update))
+ok("매크로가 도는 중에는 자동 업데이트를 미룬다", "self.tab_macro.busy()" in inspect.getsource(MainWindow._restart_blocked)
+   and all("self._restart_blocked()" in inspect.getsource(f) for f in
+           (MainWindow._try_pending_update, MainWindow._on_update_checked, MainWindow._on_upd_gate)))
 otp.claim = lambda it, now=None: True
 shown = []
 otp_popup.show = lambda it, copied=False: shown.append(copied)
