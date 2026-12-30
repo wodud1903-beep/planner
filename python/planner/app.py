@@ -44,6 +44,25 @@ def _activate_existing():
     return reply
 
 
+def _run_mark():
+    return config.base_dir() / "running.txt"
+
+
+def _mark_running() -> None:
+    """지금 도는 판을 적어 둔다(v1.82) — 창을 만드는 몇 초 동안은 두 번째 실행의 물음에 대답하지 못한다."""
+    try:
+        config.atomic_write(_run_mark(), config.APP_VERSION)
+    except Exception:
+        pass
+
+
+def _running_version() -> str:
+    try:
+        return _run_mark().read_text(encoding="utf-8").strip()
+    except Exception:
+        return ""
+
+
 def _take_over_after_update(reply) -> bool:
     """방금 업데이트로 깔린 새 판인데 옛 판이 아직 남아 있으면 그것을 끝내고 이어서 뜬다.
 
@@ -55,6 +74,8 @@ def _take_over_after_update(reply) -> bool:
     """
     if not updater.is_frozen() or not updater.just_installed():
         return False
+    if not reply and updater._parse_ver(_running_version()) >= updater._parse_ver(config.APP_VERSION):
+        return False                    # 새 판이 이미 켜지는 중이라 아직 대답을 못 할 뿐 — 끄지 않는다(v1.82)
     if reply and updater._parse_ver(reply) >= updater._parse_ver(config.APP_VERSION):
         return False
     return updater.kill_other_instances() > 0
@@ -147,12 +168,13 @@ def main() -> int:
     app.aboutToQuit.connect(crashlog.clean_exit)
     app.aboutToQuit.connect(crashlog.remove_qt_handler)   # 정리 중 문구가 파이썬을 안 부르게
     # 윈도를 끌 때(앱을 켜 둔 채)도 정상 종료다 — 다음에 '비정상' 이라고 묻지 않게
-    app.commitDataRequest.connect(crashlog.clean_exit)
+    app.commitDataRequest.connect(crashlog.session_ending)
 
     # 이전 비정상 종료로 남은 소켓 잔재 정리 후 서버로 대기
     QLocalServer.removeServer(_SINGLE_KEY)
     _server = QLocalServer()
     _server.listen(_SINGLE_KEY)
+    _mark_running()
 
     # 트레이로 최소화해도 프로세스가 살아있게
     app.setQuitOnLastWindowClosed(False)

@@ -17,7 +17,7 @@ const PRECACHE = [
   "./", "./index.html", "./manifest.webmanifest", "./CHANGELOG.md",
   "./home.html", "./privacy.html", "./terms.html",
   "./css/app.css",
-  "./js/boot.js", "./js/config.js", "./js/store.js", "./js/auth.js",
+  "./js/boot.js", "./js/net.js", "./js/config.js", "./js/store.js", "./js/auth.js",
   "./js/sheets.js", "./js/sheetmaker.js", "./js/hangul.js", "./js/fmt.js", "./js/kb.js",
   "./js/customers.js", "./js/drive.js", "./js/commission.js", "./js/gcal.js", "./js/appdata.js",
   "./js/weekly.js",

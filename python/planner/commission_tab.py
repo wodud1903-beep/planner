@@ -85,6 +85,11 @@ class _BrandPage(QWidget):
         self.lbl_need = QLabel("")
         self.lbl_need.setAlignment(Qt.AlignRight)
         v.addWidget(self.lbl_need)
+        # 무엇으로 계산한 금액인가 — "쏘나타 / HEV · 지급율 70% · 면세 · 수당율 6% (승용차)" (v1.83)
+        self.lbl_cond = QLabel("")
+        self.lbl_cond.setAlignment(Qt.AlignRight)
+        self.lbl_cond.setWordWrap(True)
+        v.addWidget(self.lbl_cond)
 
         row2 = QHBoxLayout()
         self.btn_copy = QPushButton("결과 복사")
@@ -146,8 +151,24 @@ class _BrandPage(QWidget):
         except Exception:
             return default
 
+    def pay_rate(self) -> float | None:
+        """지급율. 비었으면 기본 70, 못 읽는 글이면 None(예전엔 조용히 70 으로 계산했다)."""
+        t = self.ed_pay.text().strip()
+        return commission.percent_of(t) if t else commission.DEF_PAY_RATE
+
+    def cond_text(self) -> str:
+        """지금 금액을 낸 조건 한 줄(계산할 수 없으면 빈 글)."""
+        if self.need_text():
+            return ""
+        return " · ".join(x for x in (
+            self.cmb_car.currentText(), f"지급율 {self.pay_rate():g}%",
+            "면세" if self.chk_tax.isChecked() else "",
+            f"수당율 {self._rate:g}% ({'화물차' if self._truck else '승용차'})") if x)
+
     def need_text(self) -> str:
         """계산에 아직 모자란 것 — 없으면 빈 글."""
+        if self.pay_rate() is None:
+            return "지급율은 숫자로만 적어 주세요 (예: 70 · 5.5)"
         no_car = not getattr(self, "_rate", 0.0)
         no_price = self._num(self.ed_price) <= 0
         if no_car and no_price:
@@ -160,14 +181,21 @@ class _BrandPage(QWidget):
 
     def recalc(self):
         price = self._num(self.ed_price)
-        pay = self._num(self.ed_pay, commission.DEF_PAY_RATE)
+        pay = self.pay_rate()
+        bad = pay is None
+        if self.ed_pay.property("bad") != bad:       # 못 읽는 지급율이면 칸을 빨갛게
+            self.ed_pay.setProperty("bad", bad)
+            self.ed_pay.setStyleSheet(f"border:2px solid {theme.c('status_bad')};" if bad else "")
         won = commission.calc(price, getattr(self, "_rate", 0.0),
                               getattr(self, "_truck", False),
-                              pay, self.chk_tax.isChecked())
+                              0.0 if bad else pay, self.chk_tax.isChecked())
+        self.lbl_cap.setText("최종 지급수수료")      # 값이 바뀌었다 — '(복사했습니다)' 는 앞 금액 이야기다
         self.lbl_result.setText(f"₩ {won:,}")
         self._value = won
         need = self.need_text()
         self.lbl_need.setText(need)
+        self.lbl_need.setVisible(bool(need))
+        self.lbl_cond.setText(self.cond_text())
         self.btn_copy.setEnabled(not need)
         self._paint_result(bool(need))
 
@@ -193,6 +221,7 @@ class _BrandPage(QWidget):
         self.lbl_cap.setStyleSheet(f"color:{theme.c('subtext')};")
         if hasattr(self, "lbl_need"):
             self.lbl_need.setStyleSheet(f"color:{theme.c('subtext')};")
+            self.lbl_cond.setStyleSheet(f"color:{theme.c('subtext')};")
 
 
 class CommissionTab(QWidget):

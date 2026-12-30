@@ -74,6 +74,8 @@ const days = (a, b) => Math.round((a - b) / 86400000);
  *  weekOnly — 그 주의 출고·계약만(대시보드의 다음 주 카드 — 진행 중·만기는 주와 상관없다) */
 export function sections(rows, today, expiryMonths = EXPIRY_MONTHS,
                          { word = "이번 주", weekOnly = false } = {}) {
+  // 날짜만 견준다 — 지금 시각이 섞이면 오후에 '10일째' 가 '11일째' 가 되고 오늘 만기인 고객이 빠진다(v1.83)
+  today = new Date(today.getFullYear(), today.getMonth(), today.getDate());
   const [mon, sun] = weekRange(today);
   rows = (rows || []).filter(live);
   const secs = [];

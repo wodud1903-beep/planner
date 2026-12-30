@@ -73,17 +73,35 @@ class _BrandTable(QWidget):
         if r >= 0:
             self.tbl.removeRow(r)
 
+    def problem(self) -> str:
+        """저장하면 빠질 줄이 있으면 그 까닭(그 칸을 고르고 빨갛게) — 없으면 "". (v1.83)
+
+        예전엔 "5,5" 같은 오타가 있는 줄을 말없이 빼고 저장해, 그 차종이 계산기와 공용 시트에서 사라졌다."""
+        for r in range(self.tbl.rowCount()):
+            cells = [(self.tbl.item(r, c).text() if self.tbl.item(r, c) else "").strip() for c in (0, 1)]
+            name, raw = cells
+            if not name and not raw:
+                continue
+            col = 0 if not name else 1
+            if name and (commission.percent_of(raw) or 0) > 0:
+                continue
+            self.tbl.setCurrentCell(r, col)
+            self.tbl.scrollToItem(self.tbl.item(r, col) or self.tbl.item(r, 0))
+            if not name:
+                return f"{r + 1}번째 줄에 차종 이름이 없습니다."
+            return f"'{name}' 의 수당율 \"{raw}\" 을(를) 읽을 수 없습니다.\n숫자로만 적어 주세요 (예: 5.5)."
+        return ""
+
     def items(self) -> list:
-        """(차종, 수당율, 화물여부) 목록. 이름이 없거나 숫자가 아니면 건너뛴다."""
+        """(차종, 수당율, 화물여부) 목록. 빈 줄은 건너뛴다(못 읽는 줄은 problem 이 저장 전에 막는다)."""
         out = []
         for r in range(self.tbl.rowCount()):
             name = (self.tbl.item(r, 0).text() if self.tbl.item(r, 0) else "").strip()
             if not name:
                 continue
             raw = (self.tbl.item(r, 1).text() if self.tbl.item(r, 1) else "").strip()
-            try:
-                rate = float(raw.replace("%", "").strip())
-            except Exception:
+            rate = commission.percent_of(raw)
+            if rate is None:
                 continue
             truck = (self.tbl.item(r, 2) is not None
                      and self.tbl.item(r, 2).checkState() == Qt.Checked)
@@ -149,6 +167,12 @@ class RateDialog(QDialog):
             pg.set_items(d.get(b, []))
 
     def _ok(self):
+        for b, pg in self.pages.items():
+            why = pg.problem()
+            if why:
+                self.tabs.setCurrentWidget(pg)
+                QMessageBox.warning(self, config.APP_NAME, f"[{commission.BRAND_NAMES[b]}] {why}\n\n아직 저장하지 않았습니다.")
+                return
         rates = {b: pg.items() for b, pg in self.pages.items()}
         empty = [commission.BRAND_NAMES[b] for b, v in rates.items() if not v]
         if empty:

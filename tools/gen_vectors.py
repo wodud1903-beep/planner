@@ -33,7 +33,7 @@ for name in ("planner.google_client", "planner.net"):
         mod.ReadOnlySheet = Exception
         sys.modules[name] = mod
 
-from planner import board, commission, hangul, promo, sheets, weekly  # noqa: E402
+from planner import board, commission, hangul, otp, promo, sheets, weekly  # noqa: E402
 
 # 수입차 프로모션(v1.34.2) — 웹(web/js/promo.js)이 PC 와 같게 해석·검색하는지
 PROMO_QUERIES = [("", ""), ("", "bmw"), ("e300", ""), ("E 300", ""), ("x5", ""), ("q5 스포트백", ""),
@@ -121,6 +121,17 @@ def _promo_track_vectors():
     put(v4, 5, 18, "7,500,000")          # 아우디 Q5 — 현금 할인
     steps = [(v0, at(2026, 11, 3, 10)), (v1, at(2026, 11, 20)), (v1, at(2026, 11, 21)),
              (v3, at(2026, 12, 1)), (v4, at(2026, 12, 15))]
+    # v1.84 — 해가 바뀔 때 제목의 달만 먼저 고치고(v5) 다음 날 값이 들어온다(v6): 표시 없음 → 그 달 안에서 바뀌면(v7) 표시
+    v5 = copy.deepcopy(v4)
+    repl(v5, [1, 2], "12월", "1월")
+    repl(v5, [2], "12/15", "01/02")
+    v6 = copy.deepcopy(v5)
+    for r in range(4, len(v6)):
+        if len(v6[r]) > 2 and str(v6[r][2]).replace(",", "").isdigit():
+            put(v6, r, 2, "88,000,000")
+    v7 = copy.deepcopy(v6)
+    put(v7, 4, 4, "1,900,000")
+    steps += [(v5, at(2027, 1, 2)), (v6, at(2027, 1, 3)), (v7, at(2027, 1, 10))]
     out, hist = [], {}
     for v, now in steps:
         hist, marks = promo.track(hist, promo.parse(v, merges), now)
@@ -154,6 +165,9 @@ HANGUL_CASES = [
                     "신 전자약저", "약정", "정자", "저", "샤"]),
     ("쏘나타 디 엣지", ["ㅅ", "쏘나", "소", "쏘나ㅌ", "엣ㅈ", "에"]),
     ("현대 아이오닉5", ["아이오니", "닉", "니", "5ㄱ"]),
+    # 글자 + 초성(v1.84)
+    ("김상현", ["김ㅅㅎ", "ㄱ상ㅎ", "김ㅅ현", "박ㅅㅎ", "김ㅎ", "김ㅆㅎ"]),
+    ("더 뉴 쏘나타", ["뉴ㅅㄴㅌ", "더뉴ㅆ", "뉴ㅅ타", "쏘ㄴ타", "K5ㄱ"]),
 ]
 
 MONEY_CASES = [
@@ -465,6 +479,16 @@ def main() -> int:
             [price, rate, truck, pay, free,
              commission.calc(price, rate, truck, pay, free)])
 
+    # 인증번호 · 보낸 곳(v1.84) — 지어낸 문자
+    out["otp"] = [[s, otp.extract_code(s), otp.sender_of(s)] for s in (
+        "[Web발신]\n[가상캐피탈] 본인확인 인증번호[989365]를 입력해주세요", "G-482913 is your Google verification code.",
+        "G-482913이(가) 인증 코드입니다.", "WhatsApp 코드: 482-913", "인증번호 482 913 입니다", "[Web발신] 인증번호 [482913]",
+        "[Web발신] [482913] 인증번호입니다", "[인증번호] 4821 입력", "가입 확인 문의 1588-1234", "승인 50000원 가상마트",
+        "승인 500000원 가상마트", "확인 2026-12-30 까지", "확인 2026년 1월", "[가상카드] 승인번호 12345678 결제",
+        "고객센터 1588-2114 인증번호 334455 입니다", "고객님 010-1234-5678 로 연락 주세요", "확인 031-853-1234", "482913", "")]
+    # 사람이 적은 지급율 · 수당율 칸 읽기(v1.83)
+    out["percent_of"] = [[s, commission.percent_of(s)] for s in
+                         ("70", "80%", " 5.5 ", "5.5 %", "80％", ".5", "7.", "5,5", "칠십", "", "%", "-3", "1e2", "70 80")]
     out["default_rates"] = {b: [[n, r, t] for n, r, t in commission.DEFAULT_RATES[b]]
                             for b in commission.BRANDS}
 

@@ -231,6 +231,30 @@ def clean_exit(*_a) -> None:
         pass
 
 
+def session_ending(*_a) -> None:
+    """윈도를 끄려 한다(commitDataRequest). 정상 종료로 적되, 끄기를 [취소] 해 앱이 계속 돌면 다시 지켜본다.
+
+    예전엔 취소한 뒤로 멈춤 감시가 꺼진 채였고, 그 뒤에 앱이 죽어도 '정상 종료' 로 남았다(v1.82).
+    """
+    clean_exit()
+    try:
+        from PySide6.QtCore import QTimer
+        QTimer.singleShot(RESUME_AFTER_MS, resume)
+    except Exception:
+        pass
+
+
+def resume() -> None:
+    """아직 돌고 있다 — running 표시와 멈춤 감시를 되살린다."""
+    if not _watch_stop.is_set():
+        return
+    try:
+        config.atomic_write(_mark_path(), f"{os.getpid()} {config.APP_VERSION} {_now()}")
+    except Exception:
+        pass
+    start_watchdog(None)                # 화면 박동(1초 타이머)은 그대로 돌고 있다
+
+
 def _excepthook(tp, val, tb):
     write("파이썬 오류", "".join(traceback.format_exception(tp, val, tb)))
     try:
@@ -264,6 +288,7 @@ def beat() -> None:
 
 _win_mem = None                 # (구조체, 함수, 프로세스) — 처음 한 번만 만든다
 _mem_last = 0                   # 화면 스레드가 마지막으로 잰 값(윈도)
+RESUME_AFTER_MS = 90 * 1000     # 윈도 끄기를 취소했나 — 이만큼 지나도 돌고 있으면
 MEM_SAMPLE_BEATS = 30           # 1초 박동 30번(30초)에 한 번 잰다
 
 

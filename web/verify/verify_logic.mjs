@@ -16,6 +16,7 @@ import * as SH from "../js/sheets.js";
 import * as PR from "../js/promo.js";
 import * as MT from "../js/ment.js";
 import * as ST from "../js/settle.js";
+import * as OT from "../js/otp.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const V = JSON.parse(readFileSync(join(here, "vectors.json"), "utf-8"));
@@ -102,6 +103,30 @@ for (const [price, rate, truck, pay, free, want] of V.commission_calc) {
      CM.calc(price, rate, truck, pay, free), want);
 }
 console.log(`  ${V.commission_calc.length}개 대조`);
+for (const [s, want] of V.percent_of) eq(`percentOf(${JSON.stringify(s)})`, CM.percentOf(s), want);
+eq("정수로 떨어지는 금액이 소수 오차로 1원 적지 않다", CM.calc(89100000, 4.1, true, 100, false), 3211407);
+
+console.log("\n[8-2] v1.84 — 문자에서 인증번호 · 보낸 곳 (otp.extract_code · sender_of)");
+for (const [s, code, who] of V.otp) {
+  eq(`extractCode(${JSON.stringify(s)})`, OT.extractCode(s), code);
+  eq(`senderOf(${JSON.stringify(s)})`, OT.senderOf(s), who);
+}
+{
+  const rows = OT.rowsOf([["2026. 12. 30", "", "인증번호 111111"], ["2026. 12. 30", "", "인증번호 222222"],
+                          ["2026. 12. 30", "", "인증번호 333333"], ["2026. 12. 30", "", "인증번호 444444"]]);
+  eq("자정 직후 — 맨 위 셋까지는 어제 문자도", OT.itemsOf(rows, "2026-12-31", "2026-12-30").map((x) => x.code), ["111111", "222222", "333333"]);
+  eq("그 밖엔 어제 것은 옛 문자", OT.itemsOf(rows, "2026-12-31").length, 0);
+}
+console.log("\n[8-1] v1.83 — 오후에도 PC 와 같은 날수 · 오늘 만기 고객이 빠지지 않는다");
+{
+  const mk = (row, o) => ({ row, uid: "", total: "", values: { status: "출고", customer: "가상" + row, model: "차", ...o } });
+  const rows = [mk(2, { status: "발주", contract_date: "2026. 11. 2" }),
+                mk(3, { terms: "36개월", contract_date: "2023. 11. 1", deliver_date: "2023. 11. 12" })];
+  const am = new Date(2026, 10, 12), pm = new Date(2026, 10, 12, 17, 40);
+  eq("주간 요약 — 아침과 오후가 같다", WK.sections(rows, pm), WK.sections(rows, am));
+  eq("보드 카드 — 아침과 오후가 같다", rows.map((r) => BD.card(r, pm)), rows.map((r) => BD.card(r, am)));
+  eq("오늘 만기 고객이 있다", JSON.stringify(WK.sections(rows, pm)).includes("가상3"), true);
+}
 
 console.log("\n[9] 공유 수당율 표 풀기 (sheets.read_rates)");
 for (const [rows, want] of V.parse_rates) {
@@ -277,6 +302,18 @@ console.log("\n[멘트] 폰 멘트 · 명함(v1.37) — PC 멘트복사와 같�
   eq("공유할 명함 파일 이름", [MT.cardName("에이원오토"), MT.cardName("A/B:C"), MT.cardName("")],
      ["명함_에이원오토.png", "명함_A B C.png", "명함_채널.png"]);
   console.log(`  ${V.bizcard_keys.length + 9}개 대조`);
+}
+
+console.log("\n[고객 메모 — v1.82] (PC customer_history 와 같은 규칙)");
+{
+  const NT = await import("../js/notes.js");
+  const m = (time, at) => ({ date: "2026-12-30", time, text: "부재중", ...(at ? { at } : {}) });
+  const a = m("10:00", "2026-12-30T01:00:00.000Z"), b = m("10:00", "2026-12-30T01:00:05.000Z");
+  const del = (n) => ({ date: n.date, text: n.text, time: n.time, del: 1, ...(n.at ? { of: n.at } : {}) });
+  eq("같은 날 같은 글 둘 중 지운 것만 빠진다", NT.visible([a, b, del(a)]), [b]);
+  eq("둘 다 지우면", NT.visible([a, b, del(a), del(b)]), []);
+  eq("옛 메모 · 옛 표식(날짜 · 글만)", NT.visible([m("09:00"), { date: "2026-12-30", text: "부재중", del: 1 }]), []);
+  eq("옛 표식은 새 메모를 지우지 않는다", NT.visible([a, { date: "2026-12-30", text: "부재중", del: 1 }]), [a]);
 }
 
 console.log("\n[고객관리 시트 만들기 — v1.47] (PC sheet_maker 와 같은 순서)");

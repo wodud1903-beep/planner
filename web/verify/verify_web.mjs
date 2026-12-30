@@ -1392,6 +1392,29 @@ if (mine("15")) {
      (await p11.locator("#csrc").textContent()).includes("공용 시트"),
      await p11.locator("#csrc").textContent());
 
+  // v1.83 — 결과 바로 아래 조건 한 줄 · 지급율 오타 · 면세 체크 되살리기
+  ok("결과 아래에 무엇으로 계산했는지 한 줄로", (await p11.locator("#crate").textContent())
+     === "GV80 · 지급율 100% · 수당율 4.1% (승용차)", await p11.locator("#crate").textContent());
+  await p11.fill("#cpay", "100%");
+  await p11.waitForTimeout(80);
+  ok('"100%" 처럼 % 를 붙여도 읽는다', (await p11.locator("#cres").textContent())
+     === "₩ " + Math.trunc(want100).toLocaleString("ko-KR"));
+  await p11.fill("#cpay", "5,5");
+  await p11.waitForTimeout(80);
+  ok('"5,5" 는 조용히 70% 로 계산하지 않고 알린다', (await p11.locator("#cres").textContent()) === "₩ 0"
+     && (await p11.locator("#crate").textContent()).includes("숫자로만")
+     && (await p11.locator("#cpay").getAttribute("aria-invalid")) === "true" && await p11.locator("#ccopy").isDisabled());
+  await p11.fill("#cpay", "70");
+  await p11.check("#cfree");
+  await p11.goto(s.url + "#/about");
+  await p11.waitForSelector("#pushcard");
+  await p11.goto(s.url + "#/calc");
+  await p11.waitForSelector("#ccars button.carrow");
+  ok("다른 탭에 다녀와도 면세 체크 · 고른 차종 · 금액이 그대로", await p11.locator("#cfree").isChecked()
+     && (await p11.locator("#cres").textContent()) === "₩ 1,298,641"
+     && (await p11.locator('#ccars button[aria-pressed="true"] .t').textContent()) === "GV80",
+     await p11.locator("#cres").textContent());
+
   await p11.click("#creset");
   await p11.waitForTimeout(200);
   ok("초기화하면 0 으로 돌아온다", (await p11.locator("#cres").textContent()) === "₩ 0");
@@ -2266,6 +2289,7 @@ if (mine("25")) {
       return r.fulfill({ json: { publicKey: "BOrK3xQ2b0Rj1oP5Q0Z5w7oGQm9-0Ck5c4uEo2f9k0sXqxvQe4aKq3x8M3pYd0gq1Y2Wc9q7h6d5n4m3l2k1j0i" } });
     }
     if (u.endsWith("/test")) return r.fulfill({ json: { ok: true, title: "☀️ 오늘 브리핑", body: "일정 1" } });
+    if (u.endsWith("/subscribe")) return r.fulfill({ json: { ok: true, email: "me@example.com" } });
     return r.fulfill({ json: { ok: true } });
   });
   await cP.route("**/accounts.google.com/**", (r) => r.abort());
@@ -2285,6 +2309,7 @@ if (mine("25")) {
   ok("[지금 한 번 받아 보기] 는 서버에 보내 달라고 한다", calls.some((c) => c[0] === "test"
      && JSON.parse(c[2]).endpoint.endsWith("/TEST")));
   ok("보냈다고 알려 준다", (await pP.locator("#pushmsg").textContent()).includes("보냈어요"));
+  ok("이 폰이 누구 계정의 알림을 받는지 보인다", (await pP.locator("#pushwho").textContent()).includes("me@example.com"));
   await pP.click("#pushoff");
   await pP.waitForSelector("#pushon", { timeout: 6000 });
   ok("[알림 끄기] — 서버 기록도 지운다", calls.some((c) => c[0] === "unsubscribe"));
@@ -3459,19 +3484,19 @@ if (mine("34")) {
   await pS.evaluate(() => dispatchEvent(new Event("pagehide")));
   for (let i = 0; i < 20 && logS.filter((x) => x[0] === "st_save_settlement").length === nClose; i++) await pS.waitForTimeout(100);
   ok("화면을 닫으면 바로 저장", logS.filter((x) => x[0] === "st_save_settlement").at(-1)[4].memo === "닫기 전 메모");
-  // [저장] — 묻지 않고 바로 저장 + 제출완료(v1.79.0)
+  // [저장] — 묻지 않고 바로 저장 + 저장완료(v1.79.0)
   const asked = [];
   pS.on("dialog", (d) => { asked.push(d.message()); d.accept(); });
   await pS.waitForTimeout(300);
   await pS.locator(".stl button[data-k=save]").click();
   for (let i = 0; i < 20 && !logS.some((x) => x[0] === "st_save_settlement" && x[4].status === "submitted"); i++) await pS.waitForTimeout(100);
   const sub = logS.filter((x) => x[0] === "st_save_settlement" && x[4].status === "submitted");
-  ok("[저장] → 묻지 않고 바로 submitted(제출완료) · 상태만 보낸다", sub.length === 1 && !asked.length
+  ok("[저장] → 묻지 않고 바로 submitted(저장완료) · 상태만 보낸다", sub.length === 1 && !asked.length
      && JSON.stringify(sub[0][4]) === '{"status":"submitted"}', JSON.stringify([asked, sub.map((x) => x[4])]));
   await pS.waitForTimeout(300);
-  ok("저장했다는 글 · 제출완료 표시 · 안내", (await pS.locator('[data-c="state"]').innerText()).includes("관리자 화면에 바로")
-     && (await pS.locator('.stl [data-c="badge"]').innerText()).trim() === "제출완료"
-     && (await pS.locator(".stl .stl-notice").innerText()).includes("저장(제출)한 정산서"),
+  ok("저장했다는 글 · 저장완료 표시 · 안내", (await pS.locator('[data-c="state"]').innerText()).includes("관리자 화면에 바로")
+     && (await pS.locator('.stl [data-c="badge"]').innerText()).trim() === "저장완료"
+     && (await pS.locator(".stl .stl-notice").innerText()).includes("저장한 정산서"),
      await pS.locator('[data-c="state"]').innerText());
   ok("[저장] 은 제출한 뒤에도 그대로 · 화면의 값도 그대로", await pS.locator(".stl button[data-k=save]").count() === 1
      && (await pS.locator(".stl textarea[data-f=memo]").inputValue()) === "닫기 전 메모");
@@ -3585,20 +3610,20 @@ if (mine("35")) {
      && /자동 새로고침 · \d\d:\d\d:\d\d/.test(await p.locator('#va [data-c="live"]').innerText()),
      await p.locator('#va [data-c="live"]').innerText());
 
-  // [저장] — 묻지 않고 바로 · 제출완료 · 관리자에게 바로
+  // [저장] — 묻지 않고 바로 · 저장완료 · 관리자에게 바로
   await p.locator("#vs button[data-k=save]").click();
   await wait(() => window.T.db.saved.some((x) => x[2].status === "submitted"));
   sv = await saved();
-  ok("[저장] — 묻지 않고 바로 · 상태(제출완료)만 보낸다", JSON.stringify(sv.at(-1)[2]) === '{"status":"submitted"}'
+  ok("[저장] — 묻지 않고 바로 · 상태(저장완료)만 보낸다", JSON.stringify(sv.at(-1)[2]) === '{"status":"submitted"}'
      && (await p.evaluate(() => window.confirmed.length)) === 0, JSON.stringify(sv.at(-1)[2]));
-  ok("저장했다는 글 · 제출완료 · 안내 · [저장] 은 그대로",
+  ok("저장했다는 글 · 저장완료 · 안내 · [저장] 은 그대로",
      await wait(() => document.querySelector('#vs [data-c="state"]').innerText.includes("관리자 화면에 바로"))
-     && (await p.locator('#vs [data-c="badge"]').innerText()).trim() === "제출완료"
-     && (await p.locator("#vs .stl-notice").innerText()).includes("저장(제출)한 정산서")
+     && (await p.locator('#vs [data-c="badge"]').innerText()).trim() === "저장완료"
+     && (await p.locator("#vs .stl-notice").innerText()).includes("저장한 정산서")
      && await p.locator("#vs button[data-k=save]").count() === 1, await p.locator('#vs [data-c="state"]').innerText());
   ok("저장한 뒤에도 쓴 값은 그대로", (await p.locator('#vs input[data-r="0"][data-f="customer"]').inputValue()) === "가나상사"
      && (await p.locator('#vs input[data-r="0"][data-f="fee"]').inputValue()) === "1,000,000");
-  ok("관리자 현황 — 바로 '제출완료' 로", await wait(() => document.querySelector("#va tr[data-eid=e1]").innerText.includes("제출완료")),
+  ok("관리자 현황 — 바로 '저장완료' 로", await wait(() => document.querySelector("#va tr[data-eid=e1]").innerText.includes("저장완료")),
      await sumRow("e1"));
   const t1 = (await sheet("e1")).s.updated_at;
   await p.locator("#vs button[data-k=save]").click();
@@ -3670,7 +3695,7 @@ if (mine("35")) {
   ok("받아 와도 늘려 둔 줄 수는 그대로", await wait(() => document.querySelector("#vs input[data-f=promo_amount]").value === "70,000")
      && await p.locator("#vs tr[data-r]").count() === 10);
 
-  // 관리자 — 다른 직원 것은 상태를 건드리지 않는다 · 내 정산서는 [저장] → 제출완료
+  // 관리자 — 다른 직원 것은 상태를 건드리지 않는다 · 내 정산서는 [저장] → 저장완료
   n0 = (await saved()).length;
   await p.locator("#va button[data-k=save]").click();
   await p.waitForTimeout(300);
@@ -3686,7 +3711,7 @@ if (mine("35")) {
   await p.waitForFunction(() => /박팀장/.test(document.querySelector("#va").innerText) && document.querySelector('#va input[data-r="0"]'));
   await p.locator('#va input[data-r="0"][data-f="customer"]').fill("팀장 고객");
   await p.locator("#va button[data-k=save]").click();
-  ok("관리자(팀장) 본인 정산서 — [저장] 하면 제출완료(예전엔 단추가 없어 늘 작성중)",
+  ok("관리자(팀장) 본인 정산서 — [저장] 하면 저장완료(예전엔 단추가 없어 늘 작성중)",
      await wait(([k]) => window.T.db.sheets[k] && window.T.db.sheets[k].s.status === "submitted", ["a1" + month])
      && (await sheet("a1")).items[0].customer === "팀장 고객");
 
@@ -3720,6 +3745,302 @@ if (mine("35")) {
   await p.waitForTimeout(600);
   ok("떼면(detach) 멈춘다", JSON.stringify(await p.evaluate(() => [window.T.db.gets, window.T.db.months])) === JSON.stringify(q1));
   await c.close();
+}
+
+if (mine("38")) {
+  console.log("\n[38] v1.84 — 인터넷이 끊기면 한글로(브라우저의 'Failed to fetch' 를 그대로 보이지 않는다)");
+  const c = await browser.newContext({ viewport: { width: 390, height: 800 } });
+  await c.route("**/accounts.google.com/**", (r) => r.abort());
+  const p = await page(c);
+  await p.goto(s2.url + "#/agenda");
+  await p.waitForFunction(() => window.fetch.readable === true);
+  await c.route("**/zz-none", (r) => r.abort());
+  const say = () => p.evaluate(() => fetch("/zz-none").then(() => "됨", (e) => `${e.name}|${e.offline}|${e.message}`));
+  const a = await say();
+  ok("연결 오류 → 한글 안내", a.startsWith("TypeError|true|인터넷 연결이 끊기거나") && !/fetch/i.test(a), a);
+  await c.setOffline(true);
+  const b = await say();
+  ok("인터넷이 아예 없으면 '인터넷에 연결되지 않았습니다'", b === "TypeError|true|인터넷에 연결되지 않았습니다.", b);
+  await c.setOffline(false);
+  const d = await p.evaluate(() => { const k = new AbortController(); const r = fetch("./js/net.js", { signal: k.signal }); k.abort();
+    return r.then(() => "됨", (e) => e.name); });
+  ok("스스로 멈춘 것(중단)은 그대로", d === "AbortError", d);
+  const e = await p.evaluate(() => fetch("./js/net.js").then((r) => r.ok));
+  ok("되는 요청은 그대로", e === true);
+  await c.close();
+}
+
+if (mine("37")) {
+  console.log("\n[37] v1.84 — 직원 정산: 같은 곳을 두 곳에서 고쳤을 때 · 넘어갈 때 저장 실패 · 지운 줄 글");
+  const c = await browser.newContext({ viewport: { width: 1500, height: 1000 }, timezoneId: "Asia/Seoul" });
+  await c.route("**/accounts.google.com/**", (r) => r.abort());
+  const p = await page(c);
+  await p.goto(s2.url + "#/agenda");
+  const month = await p.evaluate(async () => {
+    const m = await import("./js/settle.js");
+    const emp = (id, name, rank, role = "staff") => ({ id, name, rank, role, rate: 0.5, desk_fee: 400000, active: true, team: 1 });
+    const db = { n: 0, down: false, lost: false, saved: [], sheets: {},
+                 emps: { a1: emp("a1", "박팀장", "차장", "admin"), e1: emp("e1", "홍길동", "주임"), e2: emp("e2", "김민수", "과장") } };
+    const copy = (x) => JSON.parse(JSON.stringify(x));
+    const raw = (eid, mo) => { const sh = db.sheets[eid + mo];
+      return copy({ employee: db.emps[eid], settlement: sh ? sh.s : null, items: sh ? sh.items : [] }); };
+    const marks = (eid, mo) => { const d = m.shape(raw(eid, mo)); return Object.fromEntries(m.PARTS.map((k) => [k, JSON.stringify(d[k])])); };
+    const bundle = (eid, mo) => ({ ...raw(eid, mo), marks: marks(eid, mo) });
+    const write = (admin, eid, mo, d) => {                 // st_conflict.sql 처럼
+      const was = marks(eid, mo), old = db.sheets[eid + mo] ? copy(db.sheets[eid + mo]) : null, e = db.emps[eid];
+      const sh = db.sheets[eid + mo] || (db.sheets[eid + mo] = { items: [], s: { status: "draft", rate: e.rate,
+        desk_fee: e.desk_fee, promo_level: "미달성", promo_amount: 0, card_payment: "미결제", memo: "" } });
+      for (const k of ["promo_level", "promo_amount", "card_payment", "memo", ...(admin ? ["rate", "desk_fee"] : [])]) if (k in d) sh.s[k] = d[k];
+      if (d.status) sh.s.status = d.status;
+      if ("items" in d) sh.items = copy(d.items);
+      const fin = marks(eid, mo);
+      const bad = Object.keys(d.base || {}).filter((k) => d.base[k] !== was[k] && fin[k] !== was[k]);
+      if (bad.length) {
+        if (old) db.sheets[eid + mo] = old; else delete db.sheets[eid + mo];
+        const err = new m.SettleError("conflict"); err.parts = m.PARTS.filter((k) => bad.includes(k)); throw err;
+      }
+      sh.s.updated_at = new Date(Date.UTC(2026, 11, 30, 5, 0, ++db.n)).toISOString();
+      if (db.lost) { db.lost = false; throw new m.SettleError("net"); }
+      return bundle(eid, mo);
+    };
+    const api = (id) => ({
+      me: db.emps[id], isAdmin: db.emps[id].role === "admin",
+      login: async () => db.emps[id], reset() {}, check: async () => true,
+      get: async (eid, mo) => { if (db.down) throw new m.SettleError("net"); return bundle(eid || id, mo); },
+      adminMonth: async (mo) => { if (db.down) throw new m.SettleError("net"); return ["a1", "e1", "e2"].map((x) => bundle(x, mo)); },
+      save: async (eid, mo, d) => { db.saved.push([id, eid, copy(d)]); if (db.down) throw new m.SettleError("net");
+        await new Promise((r) => setTimeout(r, db.slow || 0));
+        return write(db.emps[id].role === "admin", eid || id, mo, d); },
+    });
+    const box = document.createElement("div");
+    box.style.cssText = "position:absolute;left:0;top:0;z-index:99999;width:1450px;min-height:100vh;background:#fff;color:#111";
+    box.innerHTML = '<button id="away">밖</button><div id="va" style="width:1400px"></div>';
+    document.body.appendChild(box);
+    window.T = { m, db, write, boss: m.mount(document.getElementById("va"), { api: api("a1"), autosaveMs: 80, pollMs: 0 }) };
+    window.confirmed = []; window.answer = false;
+    window.confirm = (t) => { window.confirmed.push(t); return window.answer; };
+    return m.thisMonth();
+  });
+  const wait = async (fn, arg, ms = 4000) => p.waitForFunction(fn, arg, { timeout: ms }).then(() => true, () => false);
+  const sheet = (eid) => p.evaluate(([e, mo]) => window.T.db.sheets[e + mo], [eid, month]);
+  const cus = (r) => p.locator(`#va input[data-r="${r}"][data-f="customer"]`);
+  const row = (x) => ({ db_route: "", finance: "", product: "", customer: x, car_model: "", car_price: 0, fee: 0, supplies: 0, payback: 0, deduction: 0 });
+  const other = (d) => p.evaluate(([mo, x]) => { window.T.write(true, "e1", mo, x); }, [month, d]);
+  await p.waitForSelector("#va tr[data-eid=e1]");
+  await p.locator("#va tr[data-eid=e1]").click();
+  await p.waitForSelector('#va input[data-r="0"][data-f="customer"]');
+  await cus(0).fill("가나상사");
+  await wait(([k]) => window.T.db.sheets[k], ["e1" + month]);
+  ok("처음 저장 — 본 표(base)를 고친 부분만 같이 보낸다", JSON.stringify(Object.keys((await p.evaluate(() => window.T.db.saved))[0][2].base)) === '["items"]');
+  await cus(1).fill("다라");
+  ok("내가 잇달아 저장하는 것은 다투지 않는다", await wait(([k]) => window.T.db.sheets[k].items.length === 2, ["e1" + month])
+     && await p.locator('#va [data-c="clash"]').isHidden());
+
+  await other({ items: [row("직원이 고침")] });
+  await other({ promo_amount: 5000 });
+  await p.locator("#va textarea[data-f=memo]").fill("내 메모");
+  await cus(2).fill("마바");
+  ok("다른 곳에서 같은 줄을 고쳤으면 저장하지 않고 묻는다", await wait(() => !document.querySelector('#va [data-c="clash"]').hidden)
+     && (await p.locator('#va [data-c="clash"] p').innerText()).includes("1번 줄(직원이 고침)")
+     && (await sheet("e1")).items[0].customer === "직원이 고침" && await cus(0).inputValue() === "가나상사",
+     await p.locator('#va [data-c="clash"] p').innerText());
+  let n = await p.evaluate(() => window.T.db.saved.length);
+  await cus(3).fill("사아");
+  await p.waitForTimeout(300);
+  await p.locator("#va button[data-k=sum]").click();
+  await p.waitForTimeout(200);
+  ok("고를 때까지 저장도 · 넘어가기도 멈춘다", await p.evaluate(() => window.T.db.saved.length) === n && await cus(3).inputValue() === "사아");
+  await p.locator('#va button[data-k="mine"]').click();
+  ok("[내 내용으로 저장] — 내 줄 · 메모 · 다른 곳의 프로모션은 그대로",
+     await wait(([k]) => window.T.db.sheets[k].items.length === 4, ["e1" + month]) && (await sheet("e1")).items[0].customer === "가나상사"
+     && (await sheet("e1")).s.memo === "내 메모" && (await sheet("e1")).s.promo_amount === 5000
+     && await p.locator('#va [data-c="clash"]').isHidden());
+  await other({ items: [row("또 고침")] });
+  await p.locator("#va textarea[data-f=memo]").fill("새 메모");
+  await cus(0).fill("내 것");
+  await wait(() => !document.querySelector('#va [data-c="clash"]').hidden);
+  await p.locator('#va button[data-k="theirs"]').click();
+  ok("[다른 곳 내용 불러오기] — 줄은 서버 것 · 겹치지 않은 내 메모는 저장된다",
+     await wait(([k]) => window.T.db.sheets[k].s.memo === "새 메모", ["e1" + month]) && await cus(0).inputValue() === "또 고침"
+     && (await sheet("e1")).items.length === 1 && await p.locator('#va [data-c="clash"]').isHidden());
+
+  // 답을 못 받은 내 저장
+  await p.evaluate(() => { window.T.db.lost = true; });
+  await p.locator("#va textarea[data-f=memo]").fill("답 없음");
+  await wait(() => document.querySelector('#va [data-c="state"]').innerText.includes("저장하지 못했습니다"));
+  await p.locator("#va textarea[data-f=memo]").fill("답 없음 더 씀");
+  ok("답을 못 받은 내 저장과는 다투지 않는다", await wait(([k]) => window.T.db.sheets[k].s.memo === "답 없음 더 씀", ["e1" + month])
+     && await p.locator('#va [data-c="clash"]').isHidden());
+
+  // 지운 줄 글 — 저장 중에도 · 저장된 뒤에도 보인다
+  await p.evaluate(() => { window.T.db.slow = 400; });
+  await cus(0).click();
+  await p.locator("#va button[data-k=del]").click();
+  const st1 = await p.locator('#va [data-c="state"]').innerText();
+  ok("줄을 지우면 '저장 중' 옆에도 되돌리는 법이 보인다", st1.includes("저장 중") && st1.includes("1번 행을 지웠습니다"), st1);
+  await wait(() => document.querySelector('#va [data-c="state"]').innerText.includes("자동 저장됨"));
+  ok("저장된 뒤에도 남아 있다", (await p.locator('#va [data-c="state"]').innerText()).includes("삭제 되돌리기"));
+  await p.locator("#va button[data-k=undo]").click();
+  await wait(([k]) => window.T.db.sheets[k].items.length === 1, ["e1" + month]);
+  ok("되돌리면 글도 사라진다", !(await p.locator('#va [data-c="state"]').innerText()).includes("지웠습니다"));
+  await p.evaluate(() => { window.T.db.slow = 0; });
+  await p.waitForTimeout(500);
+
+  // 넘어갈 때 저장 실패
+  await p.evaluate(() => { window.T.db.down = true; });
+  await cus(1).fill("마지막 줄");
+  await p.locator("#va button[data-k=next]").click();
+  ok("저장하지 못하면 넘어가지 않고 묻는다 · 고친 것은 그대로", await wait(() => window.confirmed.length === 1)
+     && (await p.evaluate(() => window.confirmed[0])).includes("넘어갈까요") && await cus(1).inputValue() === "마지막 줄"
+     && await p.evaluate((mo) => window.T.boss.state.month === mo, month));
+  await p.evaluate(() => { window.T.db.down = false; });
+  await p.locator("#va select[data-k=emp]").selectOption("e2");
+  ok("서버가 돌아오면 저장하고 넘어간다", await wait(() => window.T.boss.editor && window.T.boss.editor.eid === "e2")
+     && (await sheet("e1")).items.some((x) => x.customer === "마지막 줄") && await p.evaluate(() => window.confirmed.length) === 1);
+  await p.evaluate(() => { window.T.db.down = true; window.answer = true; });
+  await cus(0).fill("버릴 줄");
+  await p.locator("#va button[data-k=next]").click();
+  ok("버리고 넘어가겠다고 하면 넘어간다", await wait((mo) => window.T.boss.state.month !== mo, month));
+  await p.evaluate(() => { window.T.boss.detach(); });
+  await c.close();
+}
+
+if (mine("36")) {
+  console.log("\n[36] v1.83 — 로그아웃하면 알림도 끈다 · 쓰는 중엔 새 판을 미룬다 · 자료를 번호로 기억하지 않는다 · 옛 아이폰");
+  // (1) 옛 아이폰(iOS 16.3 이하)이 못 읽는 뒤돌아보기 정규식이 한 줄이라도 있으면 앱 전체가 흰 화면이 된다
+  const { readdirSync } = await import("node:fs");
+  const js = [];
+  (function walk(d) { for (const f of readdirSync(d, { withFileTypes: true })) {
+    if (f.isDirectory()) walk(join(d, f.name)); else if (/\.(js|html)$/.test(f.name)) js.push(join(d, f.name)); } })(join(WEB, "js"));
+  js.push(join(WEB, "sw.js"), join(WEB, "index.html"));
+  const code = (f) => readFileSync(f, "utf-8").split("\n").filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l)).join("\n");
+  const bad = js.filter((f) => /\(\?<[!=]/.test(code(f)));
+  ok("뒤돌아보기 정규식을 쓰는 파일이 없다", js.length > 30 && !bad.length, bad.join(", "));
+
+  const c = await browser.newContext({ viewport: { width: 412, height: 900 }, permissions: ["notifications"] });
+  await c.addInitScript(() => {
+    let sub = localStorage.getItem("t.sub") ? true : null;
+    const obj = () => ({ endpoint: "https://fcm.googleapis.com/fcm/send/T36",
+      toJSON() { return { endpoint: this.endpoint, keys: { p256dh: "P", auth: "A" } }; },
+      async unsubscribe() { sub = null; localStorage.removeItem("t.sub"); return true; } });
+    Object.defineProperty(ServiceWorkerRegistration.prototype, "pushManager", { get: () => ({
+      async getSubscription() { return sub ? obj() : null; }, async subscribe() { sub = true; return obj(); } }) });
+  });
+  let mail = "old@example.com", out36 = false;
+  const calls = [];
+  await c.route("**/api/auth/token", (r) => (out36 ? r.fulfill({ status: 401, json: { error: "signin" } })
+    : r.fulfill({ json: { access_token: "srv", expires_in: 3600, email: mail, missing: [] } })));
+  await c.route("**/api/auth/logout", (r) => { calls.push(["logout"]); out36 = true; return r.fulfill({ json: { ok: true } }); });
+  await c.route("**/api/push/**", (r) => {
+    calls.push([r.request().url().split("/api/push/")[1], r.request().postData() || "", mail]);
+    return r.fulfill({ json: { ok: true, email: mail } });
+  });
+  await c.route(/googleapis\.com/, (r) => r.abort());
+  await c.route("**/accounts.google.com/**", (r) => r.abort());
+  const p = await page(c);
+  await p.goto(s.url + "#/about", { waitUntil: "networkidle" });
+  await p.evaluate(() => localStorage.setItem("t.sub", "1"));
+  await p.reload({ waitUntil: "networkidle" });
+  await p.waitForFunction(() => localStorage.getItem("planner.push.owner") === "old@example.com", null, { timeout: 6000 }).catch(() => {});
+  const subs = () => calls.filter((x) => x[0] === "subscribe").length;
+  ok("알림을 켜 둔 폰은 열 때 서버에 알리고 누구 것인지 적어 둔다", subs() === 1, JSON.stringify(calls));
+  mail = "new@example.com";
+  await p.reload({ waitUntil: "networkidle" });
+  await p.waitForFunction(() => localStorage.getItem("planner.push.owner") === "new@example.com", null, { timeout: 6000 }).catch(() => {});
+  ok("같은 날이라도 계정이 바뀌면 바로 새 계정 것으로", subs() >= 2 && calls.at(-1)[2] === "new@example.com", JSON.stringify(calls));
+  await p.reload({ waitUntil: "networkidle" });
+  const n = subs();
+  await p.waitForTimeout(400);
+  ok("같은 계정이면 하루 한 번만", subs() === n);
+
+  // (2) 자료검색 — 보는 사이 · 고치는 사이 목록이 바뀌어도 그 자료 그대로
+  const setKb = (titles) => p.evaluate(async (ts) => {
+    const store = await import("./js/store.js"), kb = await import("./js/ui/kb.js");
+    await store.put("data", "kb", ts.map((t) => ({ title: t, category: "기타", finance: "", body: t + " 본문", checklist: [], files: [] })));
+    await kb.load({ refresh: false });
+  }, titles);
+  await setKb(["가 자료", "나 자료", "다 자료"]);
+  await p.goto(s.url + "#/kb/1");
+  await p.waitForSelector("#kbback");
+  ok("둘째 자료를 연다", (await p.locator("#kbdetail h2").textContent()) === "나 자료");
+  await setKb(["새 자료", "가 자료", "나 자료", "다 자료"]);
+  ok("위에 자료가 하나 생겨도 보던 자료 그대로(주소만 새 번호로)", (await p.locator("#kbdetail h2").textContent()) === "나 자료"
+     && (await p.evaluate(() => location.hash)) === "#/kb/2"
+     && (await p.locator('#kblist button[aria-current="true"] .t').textContent()) === "나 자료", await p.evaluate(() => location.hash));
+  await p.click("#kbedit");
+  await p.fill("#kbbody", "고치던 글");
+  await setKb(["새 자료", "나 자료", "다 자료"]);
+  ok("고치는 중에는 쓰던 글이 남는다", (await p.inputValue("#kbbody")) === "고치던 글");
+  await p.click("#kbcancel");
+  ok("[취소] 하면 고치던 그 자료로(번호가 바뀌었어도)", (await p.locator("#kbdetail h2").textContent()) === "나 자료"
+     && (await p.evaluate(() => location.hash)) === "#/kb/1");
+  await setKb(["새 자료", "다 자료"]);
+  ok("보던 자료가 없어지면 목록으로(다른 자료를 대신 열지 않는다)", (await p.evaluate(() => location.hash)) === "#/kb"
+     && (await p.locator("#kbdetail h2").textContent()).includes("골라 주세요"), await p.locator("#kbdetail").textContent());
+
+  // (3) 수당계산기 — 표가 바뀌어도 고른 차종 그대로
+  await p.goto(s.url + "#/calc");
+  await p.waitForSelector("#ccars button.carrow");
+  await p.locator("#ccars button.carrow", { hasText: "GV80" }).click();
+  await p.evaluate(async () => {
+    const store = await import("./js/store.js"), calc = await import("./js/ui/calc.js");
+    await store.put("data", "rates", { rates: { hyundai: [["새 차", 9, false], ["GV80", 4.1, false]], kia: [["K5", 6, false]] } });
+    await calc.load({ refresh: false });
+  });
+  ok("수당율 표가 바뀌어도 고른 차종 그대로", (await p.locator("#crate").textContent()).startsWith("GV80")
+     && (await p.locator('#ccars button[aria-pressed="true"] .t').textContent()) === "GV80", await p.locator("#crate").textContent());
+
+  // (4) 로그아웃 — 이 기기의 알림도 끈다
+  await p.goto(s.url + "#/about");
+  await p.waitForSelector("#pushwho");
+  let asked = "";
+  p.once("dialog", (d) => { asked = d.message(); d.accept(); });
+  await p.click("#signout");
+  await p.waitForFunction(() => !localStorage.getItem("t.sub"), null, { timeout: 6000 }).catch(() => {});
+  await p.waitForTimeout(500);
+  const names = calls.map((x) => x[0]);
+  ok("로그아웃하면 이 기기 알림도 끈다(서버 기록까지) — 미리 알려 준다", names.includes("unsubscribe")
+     && names.indexOf("unsubscribe") < names.indexOf("logout") && asked.includes("알림도 함께"), names.join(",") + " | " + asked);
+  await c.close();
+
+  // (5) 쓰는 중이면 새 판을 미룬다 — 카톡에 다녀와도(화면이 다시 보여도)
+  const port = PORT + 30;
+  let sv = await serve(WEB, { port, build: "A" });
+  const c2 = await browser.newContext();
+  await c2.route(/googleapis\.com|accounts\.google\.com/, (r) => r.abort());
+  const p2 = await page(c2);
+  await p2.goto(sv.url + "#/calc", { waitUntil: "networkidle" });
+  await p2.waitForFunction(() => navigator.serviceWorker.controller, null, { timeout: 8000 });
+  await p2.reload({ waitUntil: "networkidle" });      // 처음 온 방문은 새로고침하지 않는다 — 두 번째부터 본다
+  await p2.waitForSelector("#cprice");
+  await p2.locator("#cprice").pressSequentially("5000");
+  await p2.evaluate(() => { window.__mark = 1; });
+  await sv.close();
+  sv = await serve(WEB, { port, build: "B" });
+  const back = () => p2.evaluate(async () => {
+    document.dispatchEvent(new Event("visibilitychange"));
+    await (await navigator.serviceWorker.getRegistration()).update();
+  });
+  await back();
+  await p2.waitForFunction(async () => !!(await navigator.serviceWorker.getRegistration()).waiting, null, { timeout: 8000 });
+  await p2.waitForTimeout(700);
+  ok("적던 것이 있으면 새 판이 와도 화면을 다시 불러오지 않는다", (await p2.evaluate(() => window.__mark)) === 1
+     && (await p2.inputValue("#cprice")) === "5,000");
+  await p2.fill("#cprice", "");
+  await p2.evaluate(() => document.dispatchEvent(new Event("visibilitychange"))).catch(() => {});
+  ok("다 쓴 뒤 다시 돌아오면 새 판으로 바꾼다", await p2.waitForFunction(() => !window.__mark, null, { timeout: 8000 }).then(() => true, () => false));
+  await c2.close();
+  await sv.close();
+
+  // (6) 앱이 못 뜨면 흰 화면 대신 안내
+  const c3 = await browser.newContext({ serviceWorkers: "block" });
+  await c3.route("**/js/boot.js", (r) => r.fulfill({ contentType: "text/javascript", body: "const x = /(?<bad/;" }));
+  const p3 = await c3.newPage();
+  await p3.goto(s.url, { waitUntil: "load" });
+  await p3.waitForSelector("#nostart", { timeout: 5000 }).catch(() => {});
+  ok("앱 글이 안 읽히는 브라우저면 까닭과 할 일을 보여 준다", (await p3.locator("#nostart").count()) === 1
+     && (await p3.locator("#nostart").textContent()).includes("업데이트"));
+  await c3.close();
 }
 
 lap("");

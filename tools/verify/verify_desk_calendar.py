@@ -205,17 +205,21 @@ fl = w.windowFlags()
 ok("맨 아래 · 테두리 없음 · 작업 표시줄 없음",
    bool(fl & Qt.WindowStaysOnBottomHint) and bool(fl & Qt.FramelessWindowHint) and bool(fl & Qt.Tool))
 ok("바탕화면 고정(윈도) 함수", callable(dc._win_setup) and callable(dc._keep_bottom))
-w.cals = [{"id": "me", "name": "양주지점", "primary": True, "color": "#8B8BEA", "access": "owner"},
-          {"id": "hol", "name": "휴일", "primary": False, "color": "#1E9E64", "access": "reader"}]
-w.events = evs[:4]
-w.tasks = tasks
 w.grid.year, w.grid.month, w.grid.selected = 2026, 12, date(2026, 12, 2)
 w.resize(1300, 820)
 w.show()
+app.processEvents()
+ok("로그인 전 안내", "구글 로그인" in w.lbl_state.text())
+CALS = [{"id": "me", "name": "양주지점", "primary": True, "color": "#8B8BEA", "access": "owner"},
+        {"id": "hol", "name": "휴일", "primary": False, "color": "#1E9E64", "access": "reader"}]
+w.cals, w.events, w.tasks = list(CALS), evs[:4], tasks
+w.reload(force=True)
+ok("로그인이 풀렸으면 앞 계정의 일정 · 할일을 비운다(v1.81)", not (w.cals or w.events or w.tasks or w.items))
+w.auth.on = True                                   # 이제 로그인한 것으로(받기는 가짜라 실패 — 넣어 둔 것이 남는다)
+w.cals, w.events, w.tasks = list(CALS), evs[:4], tasks
 w._rebuild_items()
 app.processEvents()
 w.grid.repaint()
-ok("로그인 전 안내", "구글 로그인" in w.lbl_state.text())
 ok("달 이름", w.lbl_month.text() == "2026년 12월")
 ok("막대를 그렸다", len(w.grid._hits) >= 4, len(w.grid._hits))
 hit = w.grid._hits[0][0].center()

@@ -79,12 +79,23 @@ function tailHit(hay, tok) {
   return false;
 }
 
+// 글자와 초성을 섞어 친 것(v1.84 · hangul.py _mixed_hit) — "김ㅅㅎ" → 김상현.
+function mixedHit(hay, hayCho, tok) {
+  const kinds = [...tok].map((ch) => CHOSUNG.includes(ch));
+  if (kinds.every(Boolean) || !kinds.some(Boolean) || hay.length !== hayCho.length || kinds.length !== tok.length) return false;
+  const want = loose(chosung(tok));
+  for (let i = hayCho.indexOf(want); i >= 0; i = hayCho.indexOf(want, i + 1)) {   // 초성이 맞는 자리만 자세히
+    if (kinds.every((k, j) => k || hay[i + j] === tok[j])) return true;
+  }
+  return false;
+}
+
 function tokenHit(hay, hayCho, token) {
   const tok = squash(token);
   if (!tok) return true;
   if (hay.includes(tok)) return true;
   // 초성만 친 경우(ㄱㄴㄷ…) 또는 초성이 섞인 경우 — 초성 글자열에서 찾는다
-  if (hayCho.includes(loose(tok))) return true;
+  if (hayCho.includes(loose(tok)) || mixedHit(hay, hayCho, tok)) return true;
   // 끝 글자를 아직 치는 중일 수 있다("전자약저" → 전자약정)
   return tailHit(hay, tok);
 }

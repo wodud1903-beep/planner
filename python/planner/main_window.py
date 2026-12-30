@@ -233,6 +233,7 @@ class MainWindow(QMainWindow):
     sig_update = Signal(object, str, bool)  # (릴리스정보|None, 오류, 수동여부)
     sig_upd_progress = Signal(object, object)   # 업데이트 받는 중 (받은 바이트, 전체) — 진행 창(v1.27)
     sig_upd_stage = Signal(str)                 # 업데이트 단계 ("apply" = 다 받고 바꾸는 중)
+    sig_upd_gate = Signal(object)               # 다 받았다 — 지금 껐다 켜도 되나(threading.Event) — v1.82
     sig_news = Signal(object, str, bool)    # 오늘의 뉴스 (뉴스|None, 오류, 권한 모자람)
     sig_write_done = Signal(object, object, str)   # (_PendingOp, 실제결과|None, 오류)
     sig_sheet_rows = Signal(object, object, str)   # (행목록|None, 마지막행, 오류)
@@ -249,6 +250,7 @@ class MainWindow(QMainWindow):
     sig_sheet_rates = Signal(object)                 # 공유 수당율 표
     sig_sheet_kb = Signal(object)                    # 공유 업무자료 목록
     sig_sync_done = Signal(bool, str, bool)          # (바뀜, 오류, 수동여부)
+    sig_push_done = Signal(bool, str)                # 바뀐 것 올리기 끝(받아서 바뀜, 오류) — v1.82
     sig_sheet_deleted_fail = Signal(object, str)     # (되살릴 행, 오류)
 
     # 창을 이보다 좁히지는 못하게 한다. 고객관리 표의 열 폭 합(약 996)보다는
@@ -352,6 +354,13 @@ class MainWindow(QMainWindow):
         self.todo_dates: list[date | None] = []
         self.last_backup: date | None = None
         self.last_fetch = datetime.min
+        self._fetch_ok_at = None             # 일정을 마지막으로 제대로 받은 때(아침 자동 새로 받기 — v1.82)
+        self._morning_try = datetime.now()
+        self._later: dict = {}               # 고치는 창이 닫힌 뒤에 할 일(_when_free)
+        self._sync_ok_at = None              # 동기화가 마지막으로 된 때 · 잇달아 실패한 횟수(v1.82)
+        self._sync_fails = 0
+        self._sync_again = None              # 동기화 도는 중에 또 부탁받음 — 끝나면 한 번 더(None | 수동여부)
+        self._todo_old_open = False          # '지난 할일 N건 더 보기' 를 펼쳤나(v1.82)
         self._really_close = False
         self._range = "all"           # 빠른 필터 기본값: 전체 (week/next/all)
         self._dash_open_secs: set = set()   # 대시보드 카드에서 펼친 묶음('N건 더 보기')
@@ -446,12 +455,21 @@ class MainWindow(QMainWindow):
         self.sig_sheet_done.connect(self._on_sheet_done)
         self.sig_monthly.connect(self._on_monthly_written)
         self.sig_sync_done.connect(self._on_sync_done)
+        self.sig_push_done.connect(self._on_push_done)
+        self.sig_upd_gate.connect(self._on_upd_gate)
         self.sig_sheet_deleted_fail.connect(self._on_sheet_delete_fail)
 
         # 동기화 푸시 디바운스 타이머
         self._sync_timer = QTimer(self)
         self._sync_timer.setSingleShot(True)
         self._sync_timer.timeout.connect(self._do_sync_push)
+        # 창이 닫히길 기다리는 일(_when_free) · 실패한 동기화 다시 하기(1분 뒤)
+        self._later_timer = QTimer(self)
+        self._later_timer.setInterval(400)
+        self._later_timer.timeout.connect(self._run_later)
+        self._sync_retry = QTimer(self)
+        self._sync_retry.setSingleShot(True)
+        self._sync_retry.timeout.connect(lambda: self.sync_now_async(manual=False))
 
         # 주기 동기화 — 앱을 켜 둔 채 지내도 다른 PC 의 변경을 받는다.
         # 예전엔 켜는 순간에만 받아서, 하루 종일 띄워 두면 영영 못 봤다.
@@ -625,6 +643,15 @@ class MainWindow(QMainWindow):
             self._desk.turned_off.connect(lambda: self._desk_sync_ui(False))
         self._desk.turn_on()
 
+    def _calendars_clear(self):
+        """로그아웃 · 다른 계정(v1.81) — 바탕화면 캘린더 · 캘린더 창에 앞 계정의 일정을 남기지 않는다."""
+        for w in (self._desk, getattr(self, "_cal_win", None)):
+            if w is not None:
+                try:
+                    w.clear()
+                except Exception:
+                    pass
+
     def _desk_sync_ui(self, on: bool):
         """트레이 줄(✓) · 캘린더 창 단추를 지금 상태로 — 서로 다시 부르지 않게 신호를 막고."""
         if hasattr(self, "act_desk"):
@@ -783,6 +810,7 @@ class MainWindow(QMainWindow):
         if before != email:
             # 지난번 계정과 다르다(또는 처음) — 이 계정 폴더로 다시 읽는다.
             # 들고 있던 시트 줄은 다른 계정 시트의 것일 수 있다 → 비우고 새로 읽는다.
+            self._calendars_clear()
             if before:
                 self._reset_sheet_cache()
                 self._auto_load_started = False
@@ -800,14 +828,64 @@ class MainWindow(QMainWindow):
 
         # Drive 에서 최신본 받아오기(백그라운드) — 동기화 묶음 + 계정 설정 파일(v1.32.1, 웹·다른 PC 에서 정한 시트·폴더)
         def worker():
-            changed = False
+            changed, self._pull_err = False, ""
             try:
                 changed = sync.pull(self.gauth)
-            except Exception:
-                changed = False
+            except Exception as e:
+                self._pull_err = str(e)[:400] or "오류"
             self._acct_remote = account_settings.fetch(self.gauth)
             self.sig_synced.emit(changed)
         threading.Thread(target=worker, daemon=True).start()
+
+    # ---- 고치는 창이 열려 있으면 미루기(v1.82) ----
+    # 예전엔 설정 · 알람 · 할일 창을 열어 둔 사이 동기화가 끝나면 목록과 설정을 통째로 새로 읽어,
+    # 그 창이 붙들고 있던 것은 버려진 옛 것이 됐다 — [확인] 을 눌러도 저장되지 않았다.
+    _READ_ONLY_WINDOWS = ("StartupDialog", "NewsDialog", "ChangelogWindow", "ChangeLogDialog", "MembersDialog",
+                          "StatusDialog", "MonthlyDialog", "AttachViewer", "DocViewer", "HistoryDialog", "LockDialog",
+                          "QMessageBox")
+
+    def _editing_window(self) -> bool:
+        """무언가 고치는 창이 떠 있나(보기만 하는 창은 뺀다). 그 위에 물음 창이 떠 있어도 안다."""
+        return any(w.isModal() and w.isVisible() and type(w).__name__ not in self._READ_ONLY_WINDOWS
+                   for w in QApplication.topLevelWidgets())
+
+    def _when_free(self, name: str, fn) -> bool:
+        """고치는 창이 없으면 지금, 있으면 닫힌 뒤에(같은 이름은 한 번만) → 지금 했으면 True."""
+        if not self._editing_window() and not self._later:
+            fn()
+            return True
+        self._later[name] = fn
+        self._later_timer.start()
+        return False
+
+    def _run_later(self):
+        if self._editing_window():
+            return
+        self._later_timer.stop()
+        jobs, self._later = self._later, {}
+        for fn in jobs.values():
+            fn()
+
+    # ---- 동기화가 되고 있나(v1.82 · 제-3) ----
+    def _note_sync(self, err: str) -> None:
+        """동기화 결과를 적어 두고, 잇달아 실패하면 왼쪽 메뉴 계정 아래에 알린다."""
+        if not err:
+            self._sync_ok_at = datetime.now()
+            self._sync_fails = 0
+            self._sync_retry.stop()
+            self.sidebar.set_sync_note("")
+            self.lbl_account.setToolTip(f"마지막 동기화 {self._sync_ok_at:%H:%M}")
+            return
+        self._sync_fails += 1
+        if self._sync_fails == 1:
+            self._sync_retry.start(60 * 1000)      # 잠깐의 실패일 수 있다 — 1분 뒤 한 번 더 해 보고 알린다
+            return
+        at = self._sync_ok_at
+        when = ("아직 한 번도 안 됨" if at is None else
+                f"마지막 성공 {at:%H:%M}" if at.date() == date.today() else f"마지막 성공 {at:%m/%d %H:%M}")
+        self.sidebar.set_sync_note(f"동기화 안 됨 · {when}",
+                                   "다른 PC 와 주고받지 못하고 있습니다. 이 PC 에 저장은 되며, 10분마다 다시 해 봅니다.\n\n"
+                                   + err.splitlines()[0][:160])
 
     def sync_now_async(self, manual: bool = False):
         """받고 → 합쳐서 올린다. 주기 타이머와 [지금 동기화] 가 함께 쓴다."""
@@ -829,51 +907,100 @@ class MainWindow(QMainWindow):
                 self._start_account_sync()
             return
         if getattr(self, "_syncing", False):
-            return                      # 앞의 동기화가 아직 도는 중
+            self._sync_again = bool(manual or self._sync_again)
+            return                      # 앞의 동기화가 아직 도는 중 — 끝나면 한 번 더
         self._syncing = True
 
         def worker():
             changed, err = False, ""
             try:
                 changed = sync.sync_now(self.gauth)
+            except sync.PushFailed as e:     # 받기는 됐다 — 받은 것은 화면에 반영한다(v1.82)
+                changed, err = e.changed, str(e)[:400] or "올리지 못했습니다"
             except Exception as e:
                 err = str(e)[:400]           # 둘째 줄의 '무엇을 하면 되는지' 까지(v1.31.3)
             self._acct_remote = account_settings.fetch(self.gauth) if not err else None
             self.sig_sync_done.emit(changed, err, manual)
         threading.Thread(target=worker, daemon=True).start()
 
-    def _on_sync_done(self, changed: bool, err: str, manual: bool):
+    def _sync_finished(self) -> None:
         self._syncing = False
+        again, self._sync_again = self._sync_again, None
+        if again is not None:
+            QTimer.singleShot(0, lambda: self.sync_now_async(manual=again))
+
+    def _on_sync_done(self, changed: bool, err: str, manual: bool):
+        self._sync_finished()
+        self._note_sync(err)
+        now = True
         if changed:
-            self.reload_data()
-            # 아직 옛 판인 다른 PC 가 그사이 자동 규칙으로 만든 할일도 거둔다(v1.28)
-            QTimer.singleShot(0, self._cleanup_auto_rule_todos)
-            self.refresh_calendar()
-            self.refresh_todo()
-            self.refresh_alarm()
-        self._adopt_account_settings()       # 웹·다른 PC 에서 바꾼 시트·서류 폴더(v1.32.1)
+            now = self._when_free("remote", lambda: self._take_remote(tell=not manual))
+        self._when_free("account", self._adopt_account_settings)   # 웹·다른 PC 에서 바꾼 시트·서류 폴더(v1.32.1)
         if not manual:
-            if changed:
-                self.sig_toast.emit(config.APP_NAME,
-                                    "다른 PC의 변경사항을 받았습니다.")
             return
-        if err:
+        got = ("다른 PC의 변경사항을 받아 반영했습니다." if now else
+               "다른 PC의 변경사항을 받았습니다.\n열어 둔 창을 닫으면 화면에 반영합니다.")
+        if err and changed:
+            QMessageBox.warning(self, config.APP_NAME, got + "\n\n이 PC의 내용은 올리지 못했습니다:\n" + err)
+        elif err:
             QMessageBox.warning(self, config.APP_NAME, "동기화 실패:\n" + err)
         elif changed:
-            QMessageBox.information(self, config.APP_NAME,
-                                    "다른 PC의 변경사항을 받아 반영했습니다.")
+            QMessageBox.information(self, config.APP_NAME, got)
         else:
             QMessageBox.information(self, config.APP_NAME,
                                     "이미 최신입니다. 이 PC의 내용도 올렸습니다.")
 
+    # 다른 PC 에서 받은 설정이 바뀌었을 때 알려 줄 이름(v1.82 · 제-13) — 여기 없는 칸은 말하지 않는다
+    CFG_NAMES = {
+        "followMent": "출고 안내멘트", "renewMent": "재계약 안내멘트", "followMonths": "출고 후 안내",
+        "followOn": "출고 후 안내", "followTime": "출고 후 안내", "followKeyword": "출고 후 안내",
+        "expiryMonths": "만기 알림", "calReminderOn": "일정 미리 알림", "calReminderMin": "일정 미리 알림",
+        "weeklyOn": "주간 요약", "weeklyDay": "주간 요약", "sheetId": "고객관리 시트", "sheetName": "고객관리 시트",
+        "sheetOn": "고객관리 시트", "filesDir": "서류 폴더", "filesDriveFolder": "서류 폴더", "theme": "테마",
+        "newsDoc": "뉴스 문서", "branchCal": "지점 캘린더", "promoSheet": "프로모션 시트", "promoTab": "프로모션 시트",
+        "otpSheet": "인증문자 시트", "otpTab": "인증문자 시트", "monthlyOn": "월 마감", "sheetBackup": "시트 백업",
+        "autoFetch": "자동갱신", "deliverToCalendar": "출고 일정 등록", "followToCalendar": "출고 후 안내",
+    }
+
+    def _cfg_changes(self, before: dict) -> list:
+        """받기 전 설정과 지금이 다른 것의 이름들."""
+        now, out = self.settings.to_json(), []
+        for k, name in self.CFG_NAMES.items():
+            if before.get(k) != now.get(k) and name not in out:
+                out.append(name)
+        return out
+
+    def _take_remote(self, tell: bool = True):
+        """다른 PC 에서 받은 것을 화면에 반영한다."""
+        before = self.settings.to_json()
+        self.reload_data()
+        # 아직 옛 판인 다른 PC 가 그사이 자동 규칙으로 만든 할일도 거둔다(v1.28)
+        QTimer.singleShot(0, self._cleanup_auto_rule_todos)
+        self.refresh_calendar()
+        self.refresh_todo()
+        self.refresh_alarm()
+        names = self._cfg_changes(before)
+        if tell or names:
+            self.sig_toast.emit(config.APP_NAME, "다른 PC의 변경사항을 받았습니다."
+                                + (f"\n바뀐 설정: {' · '.join(names)}" if names else ""))
+        # 다른 곳에서 할일 · 일정을 만졌다는 뜻이다 — 구글 것도 새로 받는다(v1.82, 며칠 켜 둔 PC)
+        if self.gauth.is_connected() and (datetime.now() - self.last_fetch).total_seconds() >= 120:
+            self.fetch_all_async()
+
     def _on_synced(self, changed: bool):
         self._pulled_once = True        # 이제 팔로업을 검사해도 된다(아래 fetch_all → _run_followups)
-        if changed:
-            self.reload_data()
-            self.sig_toast.emit(config.APP_NAME, "다른 PC의 변경사항을 동기화했습니다.")
-        # 설정 창 안에서 로그인하며 고친 것(그 계정 폴더로 옮겨 담는다) → 구글 계정에 저장된 시트·서류 폴더
-        self._apply_carry()
-        self._adopt_account_settings()
+        self._note_sync(getattr(self, "_pull_err", ""))
+
+        def take():
+            if changed:
+                self.reload_data()
+                self.refresh_todo()          # 받은 할일 · 알람을 바로(구글 조회가 실패해도 보이게)
+                self.refresh_alarm()
+                self.sig_toast.emit(config.APP_NAME, "다른 PC의 변경사항을 동기화했습니다.")
+            # 설정 창 안에서 로그인하며 고친 것(그 계정 폴더로 옮겨 담는다) → 구글 계정에 저장된 시트·서류 폴더
+            self._apply_carry()
+            self._adopt_account_settings()
+        self._when_free("first", take)
         if hasattr(self, "bizcard"):
             # 명함 사진(채널마다) — 동기화로 채널 목록까지 받은 뒤에 맞춘다: 다른 PC 에서 바꾼 것 받기 · 못 올린 것 올리기
             self.bizcard.sync_async(self.gauth, [it.get("name", "") for it in getattr(self.tab_greet, "items", [])])
@@ -947,7 +1074,8 @@ class MainWindow(QMainWindow):
         got, _m.BROKEN[:] = list(_m.BROKEN), []
         if not got:
             return
-        names = {"todos.json": "할일", "pcalarms.json": "PC 알람", "taskalarms.json": "구글 할일 알람"}
+        names = {"todos.json": "할일", "pcalarms.json": "PC 알람", "taskalarms.json": "구글 할일 알람",
+                 "plan_cfg.json": "설정"}
         lines = []
         for name, when in got:
             what = names.get(name, name)
@@ -955,7 +1083,8 @@ class MainWindow(QMainWindow):
                 w = f"{when[:4]}-{when[4:6]}-{when[6:8]} {when[9:11]}:{when[11:13]}" if len(when) >= 13 else when
                 lines.append(f"· {what}: 파일이 깨져 {w} 백업으로 되살렸습니다.")
             else:
-                lines.append(f"· {what}: 파일이 깨졌는데 되살릴 백업이 없어 빈 목록으로 열었습니다.")
+                lines.append(f"· {what}: 파일이 깨졌는데 되살릴 백업이 없어 "
+                             + ("기본값으로 열었습니다." if name == "plan_cfg.json" else "빈 목록으로 열었습니다."))
         crashlog.note("깨진 목록 파일: " + ", ".join(n for n, _w in got))
         QMessageBox.warning(self, config.APP_NAME,
                             "\n".join(lines) + "\n\n깨진 파일은 계정 폴더에 '….broken-날짜' 로 남겨 두었습니다."
@@ -1004,12 +1133,28 @@ class MainWindow(QMainWindow):
             return
         if not self._account_verified:
             return          # 확인되면 _on_synced 가 한 번 올린다(고친 시각은 이미 남겼다)
+        if getattr(self, "_syncing", False):
+            self._sync_timer.start(2500)     # 주고받는 중 — 끝난 뒤에(둘이 같이 쓰지 않게)
+            return
+        self._syncing = True
+
         def worker():
+            changed, err = False, ""
             try:
-                sync.push(self.gauth)
-            except Exception:
-                pass
+                changed = sync.push(self.gauth)
+            except sync.PushFailed as e:
+                changed, err = e.changed, str(e)[:400] or "올리지 못했습니다"
+            except Exception as e:
+                err = str(e)[:400] or "올리지 못했습니다"
+            self.sig_push_done.emit(changed, err)
         threading.Thread(target=worker, daemon=True).start()
+
+    def _on_push_done(self, changed: bool, err: str):
+        """바뀐 것 올리기가 끝났다 — 예전엔 실패해도 조용했고, 올리는 사이 받은 것은 화면에 안 나왔다."""
+        self._sync_finished()
+        self._note_sync(err)
+        if changed:
+            self._when_free("remote", self._take_remote)
 
     # 저장 + 동기화 예약 헬퍼
     def _save_todos(self):
@@ -1106,10 +1251,8 @@ class MainWindow(QMainWindow):
         if res is None:
             self._upd_idle_timer.stop()
             return
-        if QApplication.activeModalWidget() is not None:
-            return                              # 고객 수정·설정 같은 창이 떠 있다 — 다음에
-        if hasattr(self, "tab_macro") and self.tab_macro.busy():
-            return                              # 카톡 매크로가 보내는 중 — 끝나면(1분 뒤 다시 본다)
+        if self._restart_blocked():
+            return                              # 고치는 중 · 저장 중 · 매크로 발송 중 — 1분 뒤 다시 본다
         if self.isVisible() and not self.isMinimized():
             idle = updater.idle_seconds()
             if idle is None or idle < self.UPDATE_IDLE_SEC:
@@ -1122,6 +1265,29 @@ class MainWindow(QMainWindow):
         updater.note_attempt(ver)
         self._auto_updating = True
         self._begin_update(res, manual=False)
+
+    def _restart_blocked(self) -> bool:
+        """지금 껐다 켜면 하던 일이 날아가나 — 고치는 창 · 자료 고치는 중 · 구글에 쓰는 중 · 카톡 매크로 발송 중."""
+        if QApplication.activeModalWidget() is not None:
+            return True                         # 고객 수정·설정 같은 창
+        if hasattr(self, "tab_macro") and self.tab_macro.busy():
+            return True
+        try:
+            if hasattr(self, "tab_kb") and self.tab_kb._editing():
+                return True                     # 자료검색에서 글을 고치는 중
+        except Exception:
+            pass
+        return bool(getattr(self, "_sheet_pending", None)) or any(op.epoch == 0 for op in self._pending_ops)
+
+    def _on_upd_gate(self, gate) -> None:
+        """새 판을 다 받았다 — 하던 일이 끝났으면 바꾸게 하고, 아니면 1초마다 다시 본다(v1.82)."""
+        if not self._restart_blocked():
+            gate.set()
+            return
+        prog = getattr(self, "_upd_prog", None)
+        if prog is not None and prog.state != "wait":
+            prog.waiting()
+        QTimer.singleShot(1000, lambda: self._on_upd_gate(gate))
 
     def _on_update_checked(self, res, err, manual):
         if res != "__applied__":
@@ -1196,6 +1362,10 @@ class MainWindow(QMainWindow):
                 self._pending_update = res
                 self._upd_idle_timer.start(60 * 1000)
                 self._try_pending_update()
+                return
+            if self._restart_blocked():
+                self._pending_update = res      # 켜자마자 고객 수정 같은 창을 열었다 — 닫은 뒤에(v1.82)
+                self._upd_idle_timer.start(60 * 1000)
                 return
             updater.note_attempt(ver)
             self._auto_updating = True
@@ -1303,6 +1473,9 @@ class MainWindow(QMainWindow):
         def worker():
             try:
                 path = updater.download(res["asset_url"], progress=prog, sha256=res.get("sha256", ""))
+                gate = threading.Event()        # 받는 사이 고객 수정 창을 열었을 수 있다 — 닫을 때까지 기다린다
+                self.sig_upd_gate.emit(gate)
+                gate.wait()
                 self.sig_upd_stage.emit("apply")
                 updater.apply_and_restart(path)
                 self.sig_update.emit("__applied__", "", manual)
@@ -1350,6 +1523,7 @@ class MainWindow(QMainWindow):
         # [정산 불러오기](v1.73.0) — 내 정산서에 고객관리의 그 달 출고 고객(고객명 · 차종 · 금융사 · 차량가 · 수수료)을
         self.settle_menu = SettleMenu(self.gauth, self.sidebar.btn_settle, self,
                                       customer_source=self._settle_customers, parse_date=sheets.parse_date)
+        self.settle_menu.remind.connect(self._toast)      # 월말 — 아직 저장하지 않은 직원(지점장에게만 · v1.84.0)
         self.btn_calendar = self.sidebar.btn_calendar
         # ⚠️ 람다로 감싼다 — 단추는 눌림 여부(False)를 넘겨, open_calendar 가 그걸 '갈 날짜' 로
         #    받아 오류가 났다(v1.22.1 기록: 'bool' object has no attribute 'year').
@@ -1826,6 +2000,14 @@ class MainWindow(QMainWindow):
         self.tbl_todo.setContextMenuPolicy(Qt.CustomContextMenu)
         self.tbl_todo.customContextMenuRequested.connect(self._todo_context_menu)
         self.card_todo.body.addWidget(self.tbl_todo)
+        # 기한이 7일 넘게 지난 미완료 할일은 목록에서 빠진다 — 몇 건인지 보여 주고 누르면 아래에 펼친다(v1.82)
+        self.btn_todo_old = QPushButton("")
+        self.btn_todo_old.setObjectName("cardbtn")
+        self.btn_todo_old.setCursor(Qt.PointingHandCursor)
+        self.btn_todo_old.setToolTip("기한이 지난 지 오래된, 아직 끝내지 않은 할일입니다")
+        self.btn_todo_old.clicked.connect(self._toggle_todo_old)
+        self.btn_todo_old.hide()
+        self.card_todo.body.addWidget(self.btn_todo_old, 0, Qt.AlignLeft)
 
         # ---- 오늘 브리핑 · 이번 주 요약 · 다음 주 요약 ----
         def text_card(title, what):
@@ -2209,6 +2391,7 @@ class MainWindow(QMainWindow):
             self.renew.set_data(self.sheet_rows, self._renewals, date.today())
 
     def _save_renewals(self) -> bool:
+        self._renewals = sync._merge_keyed(self._renewals, renewals.load())   # 다른 PC 에서 온 상태를 지킨다(v1.82)
         try:
             renewals.save(self._renewals)
         except OSError as e:
@@ -2689,6 +2872,7 @@ class MainWindow(QMainWindow):
         return set()
 
     def _save_ment_log(self):
+        self._ment_copied |= self._load_ment_log()      # 동기화로 그사이 들어온 '보냄' 기록을 지킨다(v1.82)
         try:
             import json
             config.atomic_write(
@@ -2712,6 +2896,7 @@ class MainWindow(QMainWindow):
         return {}
 
     def _save_notes(self):
+        self._notes = sync._merge_dictlist(self._notes, self._load_notes())   # 그사이 폰에서 온 메모를 지킨다(v1.82)
         try:
             import json
             config.atomic_write(
@@ -3162,7 +3347,10 @@ class MainWindow(QMainWindow):
         return items
 
     def open_kb_search(self):
-        """전역 단축키 → 빠른검색 창."""
+        """전역 단축키 → 빠른검색 창. 편집 · 설정 창(모달)이 떠 있으면 띄우지 않는다(v1.84) —
+        뜨기만 하고 눌리지 않아 멈춘 것처럼 보였다."""
+        if QApplication.activeModalWidget() is not None:
+            return
         if getattr(self, "_kb_quick", None) is None:
             self._kb_quick = QuickSearch(self)
             self._kb_quick.extra_find = self._quick_extra
@@ -4073,13 +4261,20 @@ class MainWindow(QMainWindow):
                 self._docs[uid] = after
             else:
                 self._docs.pop(uid, None)
-            self._save_docs()
+            self._save_docs(uid)
             self.refresh_customers()      # 표의 서류 진행도 표시를 갱신
 
     def _load_docs(self) -> dict:
         return customer_docs.load()
 
-    def _save_docs(self):
+    def _save_docs(self, uid: str = ""):
+        if uid:                      # 이 고객 것만 바꾼다 — 그사이 동기화로 들어온 다른 고객 것을 지킨다(v1.82)
+            now = customer_docs.load()
+            if uid in self._docs:
+                now[uid] = self._docs[uid]
+            else:
+                now.pop(uid, None)
+            self._docs = now
         try:
             customer_docs.save(self._docs)
         except Exception:
@@ -4412,7 +4607,7 @@ class MainWindow(QMainWindow):
                       self.settings.drive_api_on,
                       self.settings.files_drive_folder.strip())
         prev_acct = account_settings.local_items(self.settings)
-        before = replace(self.settings)
+        mine, before = self.settings, replace(self.settings)
         dlg = SettingsDialog(self.gauth, self.settings, self,
                              account=getattr(self, 'account_email', ''),
                              on_backup=self.open_backup,
@@ -4422,6 +4617,11 @@ class MainWindow(QMainWindow):
                              on_make_sheet=self.make_customer_sheet)
         prev_branch = getattr(self.settings, "branch_cal", "")
         accepted = dlg.exec() == SettingsDialog.Accepted
+        if accepted and self.settings is not mine:
+            # 창이 열린 사이 설정을 새로 읽었다(계정 확인 · 백업 되돌리기) — 여기서 고친 칸만 새 설정에 얹는다(v1.82)
+            for f in fields(mine):
+                if not f.name.startswith("_") and getattr(mine, f.name) != getattr(before, f.name):
+                    setattr(self.settings, f.name, getattr(mine, f.name))
         if dlg.logged_in or dlg.logged_out:
             # ⚠️ 이 창 안에서 로그인·로그아웃했다(v1.32.1 — 직원 설정 초기화의 원인).
             #    예전엔 계정을 다시 확인하지 않아, 고친 설정이 **앞사람(또는 공용) 폴더**에 저장되고
@@ -4431,7 +4631,8 @@ class MainWindow(QMainWindow):
                 account_settings.stamp_changes(self.settings, prev_acct,
                                                account_settings.local_items(self.settings))
                 self._carry = {f.name: getattr(self.settings, f.name) for f in fields(self.settings)
-                               if getattr(self.settings, f.name) != getattr(before, f.name)}
+                               if not f.name.startswith("_")
+                               and getattr(self.settings, f.name) != getattr(before, f.name)}
             self._after_dialog_auth()
             self.update_google_status()
             return
@@ -4488,6 +4689,7 @@ class MainWindow(QMainWindow):
             else:
                 self.cal_events = []
                 self.gtasks = []
+                self._calendars_clear()
                 self.refresh_calendar()
                 self.refresh_todo()
         elif accepted:
@@ -4519,6 +4721,7 @@ class MainWindow(QMainWindow):
         self._apply_carry()
         self.lbl_account.setText("")
         self.cal_events, self.gtasks = [], []
+        self._calendars_clear()
         self.refresh_calendar()
         self.refresh_todo()
 
@@ -4725,7 +4928,23 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(300, lambda: self._push_kb_edits(announce=True))
 
     # ---- 휴대폰 인증번호(v1.31) ----
+    def _check_login_lost(self):
+        """구글 로그인이 뒤에서 풀렸으면(비밀번호 변경 · 권한 해제 등) 한 번만 알린다(v1.84).
+
+        예전엔 인증번호 알림과 자동 동기화가 아무 말 없이 멈춰, 며칠 뒤에야 알았다."""
+        if self.gauth.is_connected():
+            self._login_told = False
+            return
+        if not self.gauth.expired or getattr(self, "_login_told", False):
+            return
+        self._login_told = True
+        otp_on = bool(getattr(self.settings, "otp_on", False) and str(getattr(self.settings, "otp_sheet", "") or "").strip())
+        what = ("인증번호 알림 · " if otp_on else "") + "자동 동기화 · 구글 일정이 멈췄습니다."
+        self.sig_toast.emit("구글 로그인이 풀렸습니다", what + "\n위쪽 [Google 로그인] 을 눌러 다시 로그인해 주세요.")
+        self.update_google_status()
+
     def _poll_otp(self):
+        self._check_login_lost()
         s = self.settings
         sid = str(getattr(s, "otp_sheet", "") or "").strip()
         if not getattr(s, "otp_on", False) or not sid:
@@ -5070,6 +5289,7 @@ class MainWindow(QMainWindow):
             self._report_fetch_error(err)
             return
         self.cal_events = events
+        self._fetch_ok_at = datetime.now()
         self.refresh_calendar()
         self._run_followups()
         if err:
@@ -5293,8 +5513,6 @@ class MainWindow(QMainWindow):
         if err:
             # 롤백 — 낙관적으로 그렸던 행/숨김을 되돌린다
             self._drop_pending(op)
-            if op.kind == "add" and self._pending_alarm and self._pending_alarm[1] is op.alarm:
-                self._pending_alarm = None
             self.refresh_todo()
             self._report_write_error((op.err_prefix + " " + err).strip())
             return
@@ -5320,8 +5538,6 @@ class MainWindow(QMainWindow):
         a.run_time = src.run_time
         a.ment = src.ment
         self.task_alarms.save()
-        if self._pending_alarm and self._pending_alarm[1] is src:
-            self._pending_alarm = None      # 타이머 경로와 중복 적용 방지
 
     def _report_write_error(self, msg: str) -> None:
         self._write_errors.append(msg)
@@ -5333,7 +5549,7 @@ class MainWindow(QMainWindow):
         msgs, self._write_errors = self._write_errors, []
         QMessageBox.warning(self, config.APP_NAME, "\n".join(msgs))
 
-    def _on_tasks_done(self, tasks, err: str, fetch_epoch: int = 0):
+    def _on_tasks_done(self, tasks, err: str, fetch_epoch: int | None = None):
         if tasks is None:
             self._report_fetch_error(err)
             return
@@ -5344,13 +5560,13 @@ class MainWindow(QMainWindow):
             bad = set(failed or [])
             tasks = list(got) + [t for t in self.gtasks if t.list_id in bad]
             self._report_fetch_error(err)
-        if fetch_epoch and fetch_epoch < self._data_epoch:
+        if fetch_epoch is not None and fetch_epoch < self._data_epoch:
             # 이 조회는 최근 쓰기보다 먼저 출발했다 — 방금 추가한 할일이 없는
             # 낡은 목록이므로 버린다. (예전엔 그대로 덮어써서 새 할일이 사라졌고,
             # 사용자가 다시 추가해 구글에 중복이 생겼다)
             return
         self.gtasks = tasks
-        self._prune_pending_ops(tasks, fetch_epoch)
+        self._prune_pending_ops(tasks, fetch_epoch or 0)
         self.refresh_todo()
 
     def _prune_pending_ops(self, server: list, fetch_epoch: int) -> None:
@@ -5370,8 +5586,6 @@ class MainWindow(QMainWindow):
                 # 여기 남아 있다면 아직 전송 중이거나 응답을 못 받은 경우.
                 if fresh:
                     alive.append(op)
-                elif self._pending_alarm and self._pending_alarm[1] is op.alarm:
-                    self._pending_alarm = None
             elif op.kind == "remove":
                 if op.key not in by_id:
                     continue                # 서버에서도 사라짐 → 반영 완료
@@ -5443,6 +5657,12 @@ class MainWindow(QMainWindow):
                 it.setFont(f)
 
     # ------------------------------------------------------------ 할일 뷰
+    def _toggle_todo_old(self):
+        self._todo_old_open = not self._todo_old_open
+        self.refresh_todo()
+        if self._todo_old_open:
+            self.tbl_todo.scrollToBottom()
+
     def refresh_todo(self):
         # 다시 그리는 동안 체크박스 신호가 '완료' 로 오해되지 않게 막는다
         self.tbl_todo.blockSignals(True)
@@ -5468,18 +5688,32 @@ class MainWindow(QMainWindow):
                 return True
             return bool(has_due) and d is not None and bounds[0] <= d < bounds[1]
 
+        def old(d):
+            """기한이 지나 목록에서 빠지는 것 — '지난 할일 N건 더 보기' 로 본다(v1.82)."""
+            return d is not None and d < (today if bounds is not None else today - timedelta(days=7))
+
+        n_old = 0
         rows = []
         for it in self.todos:
             if it.done:  # 완료된 항목은 목록에서 숨김(제거된 것처럼)
                 continue
-            if it.run_date and it.run_date < today - timedelta(days=7):
+            day = it.run_date
+            if it.repeats and old(day):      # 반복 할일은 지나가지 않는다 — 다음 차례 날로 보인다(v1.82)
+                day = _next_weekday(today - timedelta(days=1), it.weekdays) or today
+            if old(day):
+                n_old += 1
+                if self._todo_old_open:
+                    rows.append((3, day, False, it))
                 continue
-            if not in_range(True, it.run_date):
+            if not in_range(True, day):
                 continue
-            grp, sd = self._group(True, it.run_date, today)
+            grp, sd = self._group(True, day, today)
             rows.append((grp, sd, False, it))
         for tk in self.visible_gtasks():
-            if tk.has_due and tk.due and tk.due < today - timedelta(days=7):
+            if tk.has_due and old(tk.due):
+                n_old += 1
+                if self._todo_old_open:
+                    rows.append((3, tk.due, True, tk))
                 continue
             if not in_range(tk.has_due, tk.due):
                 continue
@@ -5489,13 +5723,16 @@ class MainWindow(QMainWindow):
         def sort_key(row):
             grp, sd, is_g, obj = row
             base = sd or date.min
-            if grp == 1:  # 지난 일정: 최근 과거 우선(내림차순)
+            if grp in (1, 3):  # 지난 일정: 최근 과거 우선(내림차순)
                 ordv = date.max.toordinal() - base.toordinal()
             else:
                 ordv = base.toordinal()
             return (grp, ordv)
 
         rows.sort(key=sort_key)
+        if hasattr(self, "btn_todo_old"):
+            self.btn_todo_old.setText("지난 할일 접기" if self._todo_old_open else f"지난 할일 {n_old}건 더 보기")
+            self.btn_todo_old.setVisible(n_old > 0)
 
         for grp, sd, is_google, obj in rows:
             r = self.tbl_todo.rowCount()
@@ -5507,7 +5744,7 @@ class MainWindow(QMainWindow):
                 vals = [it.days_text(),
                         it.run_time.strftime("%H:%M") if it.has_time else "-",
                         title, "🔔" if it.alarm else "", ment]
-                self.todo_dates.append(it.run_date)
+                self.todo_dates.append(sd)
                 key = ("local", id(it))
             else:
                 tk: google_client.GoogleTask = obj
@@ -5592,6 +5829,16 @@ class MainWindow(QMainWindow):
                 return tk
         return None
 
+    @staticmethod
+    def _put_edited(items: list, it) -> None:
+        """고친 항목이 목록에 있게 한다 — 창이 열린 사이 목록을 새로 읽었으면 같은 열쇠(uid)의 자리에(v1.82)."""
+        if any(x is it for x in items):
+            return
+        for i, x in enumerate(items):
+            if it.uid and x.uid == it.uid:
+                items[i] = it
+                return
+
     # ------------------------------------------------------------ 할일 조작
     def on_todo_add(self):
         # 구글 연결 시 구글 Tasks 에 등록, 아니면 로컬
@@ -5608,7 +5855,6 @@ class MainWindow(QMainWindow):
                 notes=notes, due=due if has_due else None, has_due=has_due)
             op = _PendingOp(kind="add", key=tk.id, task=tk, alarm=tmp,
                             err_prefix="구글 할일 추가 실패:")
-            self._pending_alarm = (title, tmp)   # 기존 알람 매핑 경로도 유지
             self._start_pending(op)
             self._warn_if_filtered(due if has_due else None, has_due)
 
@@ -5639,6 +5885,9 @@ class MainWindow(QMainWindow):
                 "할일 수정 (구글 Tasks)", gt.title, gt.notes, gt.due, gt.has_due, a, self)
             if not ok or not title.strip():
                 return
+            now_a = self.task_alarms.ensure(gt.id)
+            if now_a is not a:           # 창이 열린 사이 알람 파일을 새로 읽었다 — 고친 값을 새 것에(v1.82)
+                now_a.alarm, now_a.run_time, now_a.ment = a.alarm, a.run_time, a.ment
             self.task_alarms.save()      # 알람은 로컬이라 즉시 저장(기존 동작 유지)
             # 화면부터 새 값으로 바꾸고, 구글 전송은 뒤에서
             new = replace(gt, title=title.strip(), notes=notes,
@@ -5659,6 +5908,7 @@ class MainWindow(QMainWindow):
         if it is None:
             return
         if EditDialog.edit_todo(it, self):
+            self._put_edited(self.todos, it)
             save_list(self.todo_file, self.todos)
             self.refresh_todo()
 
@@ -5687,7 +5937,7 @@ class MainWindow(QMainWindow):
             return
         if QMessageBox.question(self, config.APP_NAME, "이 할일을 삭제할까요?") != QMessageBox.Yes:
             return
-        self.todos.remove(it)
+        self.todos[:] = [t for t in self.todos if t is not it and not (it.uid and t.uid == it.uid)]
         save_list(self.todo_file, self.todos)
         self.refresh_todo()
 
@@ -5837,27 +6087,6 @@ class MainWindow(QMainWindow):
             QApplication.clipboard().setText(ment)
             self.sig_toast.emit(config.APP_NAME, "메모를 클립보드에 복사했습니다.")
 
-    def _apply_pending_alarm(self):
-        """구글 추가 직후, 방금 만든 항목에 알람 설정을 붙인다."""
-        pend = getattr(self, "_pending_alarm", None)
-        if not pend:
-            return
-        title, src = pend
-        self._pending_alarm = None
-        found = None
-        for tk in self.gtasks:
-            # 임시(등록 중) 행에는 절대 붙이지 않는다 — 실제 서버 id 에만 매핑
-            if tk.title == title and not self._is_pending_id(tk.id):
-                found = tk
-        if found is None:
-            return
-        a = self.task_alarms.ensure(found.id)
-        a.alarm = src.alarm
-        a.run_time = src.run_time
-        a.ment = src.ment
-        self.task_alarms.save()
-        self.refresh_todo()
-
     # ------------------------------------------------------------ PC 알람
     @staticmethod
     def next_fire_text(at, now) -> str:
@@ -5929,6 +6158,7 @@ class MainWindow(QMainWindow):
         if al is None:
             return
         if EditDialog.edit_alarm(al, self):
+            self._put_edited(self.alarms, al)
             save_list(self.alarm_file, self.alarms)
             self.refresh_alarm()
 
@@ -5938,7 +6168,7 @@ class MainWindow(QMainWindow):
             return
         if QMessageBox.question(self, config.APP_NAME, "이 알람을 삭제할까요?") != QMessageBox.Yes:
             return
-        self.alarms.remove(al)
+        self.alarms[:] = [a for a in self.alarms if a is not al and not (al.uid and a.uid == al.uid)]
         save_list(self.alarm_file, self.alarms)
         self.refresh_alarm()
 
@@ -6083,23 +6313,45 @@ class MainWindow(QMainWindow):
                 k for k in self._fired_cal_alarms
                 if k[1] > now - timedelta(hours=2)}
 
+    MORNING_HOUR = 7
+
+    def _morning_fetch(self) -> None:
+        """며칠 켜 둔 PC — 아침마다 구글 일정 · 할일을 한 번 새로 받는다(v1.82).
+        예전엔 폰에서 넣은 일정을 모르고 그 알람도 울리지 않았다(자동갱신이 기본 꺼짐)."""
+        now = datetime.now()
+        if now.hour < self.MORNING_HOUR or not self.gauth.is_connected():
+            return
+        line = now.replace(hour=self.MORNING_HOUR, minute=0, second=0, microsecond=0)
+        if self._fetch_ok_at is None or self._fetch_ok_at >= line:
+            return                      # 아직 처음 받기 전(켤 때 받는다) · 오늘 아침 것을 이미 받았다
+        if (now - self._morning_try).total_seconds() < 300:
+            return                      # 방금 해 봤다 — 막 깨어난 PC 는 인터넷이 늦게 붙는다(5분마다 다시)
+        self._morning_try = now
+        self.fetch_all_async()
+
     def _on_tick(self):
         self.check_alarms()
         today = date.today()
         if getattr(self, "_today_shown", None) != today:     # 자정이 지나면 제목줄 날짜도
+            first = getattr(self, "_today_shown", None) is None
             self._today_shown = today
             self._paint_today()
             self.refresh_dashboard()        # 오늘·이번 주·다음 주가 바뀐다
             self.refresh_alarm()            # '내일 09:00' → '오늘 09:00'(다음 울림)
+            if not first:
+                # 켜 둔 채 날이 바뀌었다 — 표들도 오늘 기준으로(v1.82). 예전엔 1월 1일 아침에도 '이번달' 이
+                # 12월 숫자였고, 할일 · 이번주 일정 · 재계약 D-day 가 어제 기준이었다.
+                self.refresh_todo()
+                self.refresh_calendar()
+                if self.sheet_rows:
+                    self.refresh_customers()        # 이번달 출고 · 수수료 · 재계약 목록까지
         self._paint_page_title()            # 인사말은 시간대 따라(바뀔 때만 다시 쓴다)
         if self.last_backup != today and self._tick_backup_ok():
             self._backup(manual=False)
         if self.chk_autofetch.isChecked() and self.gauth.is_connected():
             if (datetime.now() - self.last_fetch).total_seconds() >= 1800:
                 self.fetch_all_async()
-        # 구글 추가 직후 알람 매핑 반영
-        if getattr(self, "_pending_alarm", None) and self.gtasks:
-            self._apply_pending_alarm()
+        self._morning_fetch()
         # 로컬 데이터 변경 감지 시 Drive 동기화 예약
         self._maybe_autosync()
 

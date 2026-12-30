@@ -218,10 +218,13 @@ def changes(texts: dict) -> list:
                 elif itemsync._body(c) != itemsync._body(d):
                     out.append({"file": name, "key": k, "label": item_label(name, d), "kind": "diff"})
         else:
-            try:
-                same = json.loads(txt) == json.loads(_live(name) or "null")
-            except ValueError:
-                same = txt == _live(name)
+            if name in _GATHER:
+                same = _gather(name, txt) is None        # 되살릴 것이 없다
+            else:
+                try:
+                    same = json.loads(txt) == json.loads(_live(name) or "null")
+                except ValueError:
+                    same = txt == _live(name)
             if not same:
                 out.append({"file": name, "key": "", "label": "파일 전체", "kind": "file"})
     return out
@@ -231,6 +234,75 @@ def changes(texts: dict) -> list:
 def _write(name: str, data) -> None:
     text = data if isinstance(data, str) else json.dumps(data, ensure_ascii=False, indent=2)
     config.atomic_write(config.data_file(name), text)     # 시각은 '지금' — 동기화가 다른 PC 로 퍼뜨린다
+
+
+# 동기화가 항목마다 합치는 파일(고객 메모 · 재계약 · 보냄 기록 · 조건 모음 · 설정) — v1.82
+# 옛 파일을 통째로 써 두면 다음 동기화가 다른 PC 것과 합치며 도로 원래대로 돌렸다(지운 표식 · 더 늦은 때가 이겨서).
+# 그래서 시점에 있던 것을 '지금 되살린 것' 으로 적는다. 그 뒤에 새로 생긴 것은 지우지 않는다.
+_GATHER = {"customer_notes.json", "renewals.json", "ment_copied.json", "followups.json", "terms_presets.json",
+           "plan_cfg.json"}
+
+
+def _gather(name: str, txt: str):
+    """시점의 글을 지금 것에 되살린 새 내용 | None(이미 다 있다)."""
+    try:
+        point = json.loads(txt) if str(txt or "").strip() else None
+    except ValueError:
+        return None
+    try:
+        cur = json.loads(_live(name) or "null")
+    except ValueError:
+        cur = None
+    if name in ("ment_copied.json", "followups.json"):
+        if not isinstance(point, list):
+            return None
+        out = sync._merge_set(point, cur if isinstance(cur, list) else [])
+        return None if isinstance(cur, list) and set(out) == {str(x) for x in cur} else out
+    if not isinstance(point, dict):
+        return None
+    cur = cur if isinstance(cur, dict) else {}
+    ts = itemsync.now()
+    if name == "customer_notes.json":
+        from . import customer_history
+        out = dict(cur)
+        for uid, notes in point.items():
+            if isinstance(notes, list):
+                got = customer_history.revive_notes(cur.get(uid) if isinstance(cur.get(uid), list) else [], notes)
+                if got:
+                    out[uid] = got
+    elif name == "renewals.json":
+        def body(d):
+            return {k: v for k, v in d.items() if k != "at"} if isinstance(d, dict) else d
+        out = dict(cur)
+        for k, d in point.items():
+            if k not in cur or body(cur[k]) != body(d):
+                out[k] = {**d, "at": ts} if isinstance(d, dict) else d
+    elif name == "terms_presets.json":
+        out = sync._merge_dictlist(cur, point)
+    else:                                              # 설정 — 달라지는 칸마다 바꾼 때를 지금으로
+        out = dict(cur)
+        at = dict(cur.get(sync.KEY_AT) or {}) if isinstance(cur.get(sync.KEY_AT), dict) else {}
+        skip = {sync.KEY_AT, "monthlyLast", "weeklyShown", "sheetAt", "folderAt"}
+        diff = [k for k, v in point.items() if k not in skip and cur.get(k) != v]
+        for k in diff:
+            out[k] = point[k]
+            at[k] = ts
+        for stamp, keys, _f in sync._CFG_GROUPS:
+            if stamp and any(k in diff for k in keys):
+                out[stamp] = ts[:19] + "Z"             # 시트 · 서류 폴더는 묶음의 '바꾼 때'(계정 설정도 이 값을 본다)
+        if diff:
+            out[sync.KEY_AT] = at
+    return None if out == cur else out
+
+
+def _bring_file(name: str, txt: str) -> None:
+    """파일 하나를 시점의 것으로."""
+    if name in _GATHER:
+        out = _gather(name, txt)
+        if out is not None:
+            _write(name, out)
+    else:
+        _write(name, txt)
 
 
 def _bring_back(name: str, point: list, keys, full: bool) -> list:
@@ -296,7 +368,7 @@ def restore_pick(texts: dict, picks: list) -> tuple:
                 _write(name, _bring_back(name, _items(name, texts[name]), [c["key"] for c in cs], full=False))
                 okc += len(cs)
             else:
-                _write(name, texts[name])
+                _bring_file(name, texts[name])
                 okc += 1
         except Exception:
             bad.append(NAMES.get(name, name))
@@ -313,7 +385,7 @@ def restore_texts(texts: dict) -> tuple:
             if name in tombs.KEYS:
                 _write(name, _bring_back(name, _items(name, txt), None, full=True))
             else:
-                _write(name, txt)
+                _bring_file(name, txt)
             okc += 1
         except Exception:
             bad.append(name)
@@ -371,9 +443,10 @@ class BackupDialog(QDialog):
 
         self.lbl_warn = QLabel(
             "· [고른 것만 되살리기] 는 체크한 것만 되살리고 나머지는 지금 그대로 둡니다.\n"
-            "· [이 시점 전체로 복원] 은 그 시점에 든 파일을 모두 그때로 되돌립니다.\n"
+            "· [이 시점 전체로 복원] 은 그 시점에 든 파일을 모두 그때로 되돌립니다"
+            "(고객 메모 · 재계약 · 보냄 기록은 그 뒤에 적은 것도 남깁니다).\n"
             "· 어느 쪽이든 직전 상태를 먼저 자동 백업하므로 다시 되돌릴 수 있습니다.\n"
-            "⚠ 되살린 내용은 잠시 뒤 구글 드라이브로 올라가 다른 PC 에도 반영됩니다.")
+            "⚠ 되살린 내용은 잠시 뒤 구글 드라이브로 올라가 다른 PC · 폰에도 반영됩니다.")
         self.lbl_warn.setWordWrap(True)
         root.addWidget(self.lbl_warn)
 
@@ -522,7 +595,17 @@ class BackupDialog(QDialog):
             QMessageBox.warning(self, config.APP_NAME,
                                 f"{okc}{what} 되살렸습니다.\n되살리지 못한 것:\n" + "\n".join("  · " + b for b in bad))
         else:
-            QMessageBox.information(self, config.APP_NAME, f"{okc}{what} 되살렸습니다.\n화면에 바로 반영됩니다.")
+            QMessageBox.information(self, config.APP_NAME, f"{okc}{what} 되살렸습니다.\n화면에 바로 반영됩니다.\n\n"
+                                    + self._spread_text())
+
+    def _spread_text(self) -> str:
+        """되살린 것이 어디까지 가는지 한 줄(v1.82)."""
+        try:
+            on = self._auth is not None and self._auth.is_connected()
+        except Exception:
+            on = False
+        return ("잠시 뒤 같은 계정을 쓰는 다른 PC 와 폰에도 같은 내용으로 바뀝니다." if on else
+                "구글에 연결되면 같은 계정을 쓰는 다른 PC 와 폰에도 같은 내용으로 바뀝니다.")
 
     def _restore_pick(self):
         got = self._sel()

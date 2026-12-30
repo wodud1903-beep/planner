@@ -42,7 +42,8 @@ W = {"date": "2026-10-22", "time": "14:20", "text": "폰에서 남김", "via": "
 print("[1] 지운 표식")
 notes = [A, B]
 after = ch.delete_note(notes, 0)
-ok("지우면 표식이 남는다", {"date": A["date"], "text": A["text"], "del": 1} in after and A not in after)
+ok("지우면 표식이 남는다", A not in after
+   and [(n["date"], n["text"]) for n in after if n.get("del")] == [(A["date"], A["text"])], after)
 ok("보일 메모에서 빠진다", [n for _, n in ch.visible_notes(after)] == [B])
 ok("원래 자리를 그대로 준다(지우기 단추가 맞는 것을 지우게)",
    ch.visible_notes([A, B, {"date": A["date"], "text": A["text"], "del": 1}]) == [(1, B)])

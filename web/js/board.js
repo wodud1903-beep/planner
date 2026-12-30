@@ -40,6 +40,7 @@ export function stage(status) {
 }
 
 export function card(cr, today) {
+  today = new Date(today.getFullYear(), today.getMonth(), today.getDate());   // 날짜만(지금 시각이 섞이지 않게)
   const st = get(cr, "status").trim();
   const rk = stage(st);
   const cd = parseDate(get(cr, "contract_date"));

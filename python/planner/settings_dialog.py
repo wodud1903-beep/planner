@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
-from . import config, drive_path, searchcombo, sheets, theme, weekly
+from . import config, drive_path, members, searchcombo, sheets, theme, weekly
 from .models import AppSettings, otp_where, promo_where
 
 
@@ -668,6 +668,7 @@ class SettingsDialog(QDialog):
     def _on_login_click(self):
         if self.gauth.is_connected():
             if QMessageBox.question(self, config.APP_NAME, "구글 연결을 해제할까요?") == QMessageBox.Yes:
+                members.bye_async(self.gauth, "planner")     # 회원 목록에 10분 동안 '접속 중' 으로 남지 않게(v1.84)
                 self.gauth.disconnect()
                 self.tasks_changed = True
                 self.logged_out = True

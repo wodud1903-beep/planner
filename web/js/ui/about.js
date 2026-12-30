@@ -70,6 +70,7 @@ export async function screen() {
         <h3 class="cardtitle">아침 브리핑 알림</h3>
         <p class="s">매일 아침(8:50~10시 사이) 오늘 일정 · 할일 · 출고 · 뉴스와 내일 출고 · 안내멘트 안 보낸 고객 · 30일 넘게 멈춘 건 · 이번 달 만기를 이 폰으로 알려 드려요. 금요일 17시쯤에는 이번 주 실적(주간 보고)도 옵니다.</p>
         <p class="btnrow" id="pushbtns"></p>
+        <p class="s" id="pushwho" hidden></p>
         <p class="s" id="pushmsg"></p>
       </section>
       <section class="card">
@@ -97,7 +98,10 @@ export async function screen() {
   if (out) {
     // 남의 폰·공용 PC 에서 썼을 때 — 로그인도, 이 기기에 받아 둔 자료도 지운다
     out.onclick = async () => {
-      if (!confirm("이 기기에서 로그아웃할까요?\n받아 둔 고객·일정 자료도 이 기기에서 지웁니다.")) return;
+      const alarm = !!(await push.current());
+      if (!confirm("이 기기에서 로그아웃할까요?\n받아 둔 고객·일정 자료도 이 기기에서 지웁니다."
+        + (alarm ? "\n이 기기로 오던 아침 브리핑·주간 보고 알림도 함께 꺼집니다." : ""))) return;
+      if (alarm) { try { await push.disable(); } catch (e) { /* 그래도 나간다 */ } }
       await auth.signOut();
       try { await store.wipe(); await store.del("meta", "account"); } catch (e) { /* 그래도 나간다 */ }
       location.reload();
@@ -140,7 +144,13 @@ async function paintPush() {
     ? '<button class="chip" id="pushtest">지금 한 번 받아 보기</button>'
       + '<button class="chip bad" id="pushoff">알림 끄기</button>'
     : '<button class="primary" id="pushon">알림 켜기</button>');
+  const mine = push.owner(), now = auth.email() || "";
   render(msg, on ? "켜져 있어요. 이 폰으로 매일 아침 한 번 옵니다." : "");
+  // 이 폰이 누구 계정의 알림을 받는지(v1.83) — 앞사람 것이 오고 있으면 여기서 보인다
+  const wh = $("#pushwho");
+  wh.hidden = !(on && mine);
+  render(wh, html`이 폰의 알림: <b>${mine}</b>${now && mine.toLowerCase() !== now.toLowerCase()
+    ? " (지금 로그인한 계정과 다릅니다)" : ""}`);
   const say = (t) => render(msg, html`${t}`);
   const b1 = $("#pushon");
   if (b1) b1.onclick = async () => {

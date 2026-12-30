@@ -575,6 +575,16 @@ def mark_of(h: dict):
     return d
 
 
+def _title_only(h: dict) -> bool:
+    """지금 판이 '제목의 달만 먼저 바뀌고 값은 지난달 그대로' 인가 — 그 뒤 새 달 값이 들어오면 거의 모든 모델에
+    '바뀜' 이 붙었다(v1.84)."""
+    p, c = h.get("prev"), h.get("cur")
+    if not isinstance(p, dict) or not isinstance(c, dict) or not c.get("order"):
+        return False
+    return (not same_month(p, h.get("prev_at") or 0, c, h.get("cur_at") or 0)
+            and diff(p, c)["count"] * 2 <= len(c["order"]))
+
+
 def track(history, blocks: list, now_ms: int):
     """새로 읽은 표 → (새 기록, {브랜드 열쇠: 바뀐 곳 또는 None}).
 
@@ -587,7 +597,10 @@ def track(history, blocks: list, now_ms: int):
         if not isinstance(h, dict) or not isinstance(h.get("cur"), dict):
             h = {"cur": s, "cur_at": int(now_ms), "prev": None, "prev_at": 0}
         elif not _same_snap(h["cur"], s):
-            h = {"cur": s, "cur_at": int(now_ms), "prev": h["cur"], "prev_at": int(h.get("cur_at") or 0)}
+            base, at = h["cur"], int(h.get("cur_at") or 0)
+            if _title_only(h) and diff(base, s)["count"] * 2 > len(s["order"]):
+                base, at = h["prev"], int(h.get("prev_at") or 0)     # 지난달 값이던 판 — 달이 바뀐 것이다
+            h = {"cur": s, "cur_at": int(now_ms), "prev": base, "prev_at": at}
         hist[b.get("key")] = h
         marks[b.get("key")] = mark_of(h)
     return hist, marks

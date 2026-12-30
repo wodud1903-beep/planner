@@ -959,7 +959,7 @@ hubB.apply(dict(ga, turn="w", state={"stones": st0, "seq": 1}, updated_at="2026-
 hubB.apply(dict(ga, turn="b", state={"stones": st0, "seq": 2}, updated_at="2026-12-10T02:01:00Z"))
 ok("알까기도 상대가 치면 '내 차례' 알림", turns == ["k1"])
 fnA = (_ROOT / "supabase/functions/omok/index.ts").read_text(encoding="utf-8")
-ok("서버 — 알까기 결과 검사(alkCheck) · 끝나면 전적(게임마다 따로)", "alkCheck(st, c, stone, vx, vy, b.result)" in fnA
+ok("서버 — 알까기는 서버가 셈한다(alkShot, v1.84) · 끝나면 전적(게임마다 따로)", "alkShot(st, c, stone, vx, vy)" in fnA
    and 'game: r.game || "omok"' in fnA and "recKey(r)" in fnA)
 
 print("\n[15] v1.61 — 당구 4구")
@@ -1128,17 +1128,16 @@ ok("상대가 치면 같은 움직임을 보여 준다", winC.car.animating)
 winC.car.skip()
 winC.close()
 fnC = (_ROOT / "supabase/functions/omok/index.ts").read_text(encoding="utf-8")
-ok("서버 — 당구 결과 검사 · 득점이면 차례 유지 · 목표 점수면 승", "bilCheck(balls, c, vx, vy, b.result, b.hits)" in fnC
+ok("서버 — 당구는 서버가 셈한다(bilShot, v1.84) · 득점이면 차례 유지 · 목표 점수면 승", "bilShot(balls, c, vx, vy, b.spin)" in fnC
    and 'turn: j.kind === "score" && !won ? c : o' in fnC and "BIL_TARGET" in fnC)
 if _npx and _node and os.path.exists(_rules_js):
     _b2 = _sp2.run([_npx, "-y", "esbuild@0.24.0", str(_ROOT / "supabase/functions/omok/rules.ts"), "--format=esm",
                     "--log-level=warning", "--outfile=" + _rules_js], capture_output=True, text=True, timeout=120)
-    js2 = ("import {bilInit, bilJudge, BIL_R, BIL_W, BIL_H, BIL_TARGET, BIL_MAXV, bilCheck, bilSpin} from "
+    js2 = ("import {bilInit, bilJudge, BIL_R, BIL_W, BIL_H, BIL_TARGET, BIL_MAXV, bilShot, bilSpin} from "
            + json.dumps("file://" + _rules_js) + "; const hs=[[2,3],[3,2],[2,1,3],[0],[2],[]];"
            " console.log(JSON.stringify({init: bilInit(), b: hs.map(h=>bilJudge(h,'b')), w: hs.map(h=>bilJudge(h,'w')),"
            " r: BIL_R, w_: BIL_W, h: BIL_H, t: BIL_TARGET, mv: BIL_MAXV,"
-           " bad: bilCheck(bilInit(),'b',100,0,[{id:0,x:5000,y:1},{id:1,x:1,y:1},{id:2,x:1,y:1},{id:3,x:1,y:1}],[]),"
-           " cue: bilCheck(bilInit(),'b',100,0,bilInit(),[0]),"
+           " bad: bilShot(bilInit(),'b',99999,0,[0,0]), cue: bilShot(bilInit(),'x',100,0,[0,0]),"
            " sp: [[3,4],[0.123,-0.456],[0.71,0.71],['x',1],[1],null,[-0.004,0.996]].map(bilSpin)}));")
     _o2 = _sp2.run([_node, "--input-type=module", "-e", js2], capture_output=True, text=True, timeout=60)
     rc = json.loads(_o2.stdout or "{}")
@@ -1148,7 +1147,7 @@ if _npx and _node and os.path.exists(_rules_js):
        and [(d["kind"], d["pts"]) for d in rc["b"]] == [cm.judge(h, "b") for h in hs_]
        and [(d["kind"], d["pts"]) for d in rc["w"]] == [cm.judge(h, "w") for h in hs_]
        and rc["r"] == cm.R and rc["w_"] == cm.W and rc["h"] == cm.H and rc["t"] == cm.TARGET and rc["mv"] >= cm.MAXV)
-    ok("서버 — 테이블 밖 자리 · 내 수구를 맞혔다는 결과는 받지 않는다", rc["bad"] is None and rc["cue"] is None)
+    ok("서버 — 너무 센 세기 · 두는 사람이 아니면 치지 못한다", rc["bad"] is None and rc["cue"] is None)
     _spc = [cm.clamp_spin(*v) for v in ((3, 4), (0.123, -0.456), (0.71, 0.71), ("x", 1))] + [(0.0, 0.0), (0.0, 0.0),
                                                                                           cm.clamp_spin(-0.004, 0.996)]
     ok("v1.62 — 서버 당점 정리(bilSpin)가 PC(clamp_spin)와 같다", [tuple(v) for v in rc["sp"]] == _spc, (rc["sp"], _spc))

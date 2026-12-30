@@ -12,6 +12,7 @@ export const TRUCK_DIV = 1.1;        // 화물차 공급가 환산
 export const CAR_DIV = 1.1572;       // 승용차 공급가 환산
 export const WITHHOLD = 0.967;       // 3.3% 원천공제
 export const DEF_PAY_RATE = 70.0;    // 기본 지급율(%)
+const ROUND_EPS = 1e-6;              // 소수 오차로 정수 바로 아래에 걸린 금액을 올려 준다
 
 /** 최종 지급수수료(원). 소수점 이하는 버린다. */
 export function calc(price, ratePct, isTruck, payRatePct = DEF_PAY_RATE, taxFree = false) {
@@ -23,7 +24,16 @@ export function calc(price, ratePct, isTruck, payRatePct = DEF_PAY_RATE, taxFree
   const val = (adj / div) * (Number(ratePct) / 100) * (Number(payRatePct) / 100) * WITHHOLD;
   // ⚠️ 파이썬 int() 는 0 쪽으로 자른다. Math.floor 가 아니라 Math.trunc 여야
   //    음수에서도 같아진다.
-  return val > 0 ? Math.trunc(val) : 0;
+  // 정확히 정수로 떨어지는 값이 소수 오차로 1234.9999999998 이 되면 1원 적게 나왔다(v1.83)
+  return val > 0 ? Math.trunc(val + ROUND_EPS) : 0;
+}
+
+/** 사람이 적은 % 칸 → 수. "80%" · "5.5" 는 읽고, "5,5" · "칠십" 처럼 못 읽으면 null(v1.83).
+ *  예전엔 못 읽으면 조용히 기본값(70%)으로 계산했다. 파이썬 percent_of 와 같은 규칙. */
+export function percentOf(s) {
+  let t = String(s ?? "").replace("％", "%").trim();
+  if (t.endsWith("%")) t = t.slice(0, -1).trim();
+  return /^(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)$/.test(t) ? parseFloat(t) : null;
 }
 
 /** 사람이 친 차량가에서 숫자만 — "5,200만" 같은 건 받지 않는다(파이썬과 같다). */

@@ -5,8 +5,9 @@
 돌끼리 부딪히면 튕겨 나가고(거의 탄성 충돌), 판 바닥 마찰로 멈춘다. 가운데가 판 밖으로 나간 돌은 떨어진다.
 상대 돌을 모두 떨어뜨리면 이긴다.
 
-쏜 사람 PC 가 simulate 로 끝 자리를 셈해 서버에 보내고, 상대 PC 는 같은 shot 으로 같은 움직임을 그린 뒤
-서버가 준 끝 자리로 맞춘다(소수 끝자리 차이가 있어도 끝은 같다).
+쏜 사람 PC 는 simulate 로 바로 움직임을 보여 주고, 서버(rules.ts alkSim — v1.84)가 **같은 셈**으로 끝 자리를 정한다.
+상대 PC 도 같은 shot 으로 같은 움직임을 그린다. ⚠️ 세 곳의 셈은 한 글자도 다르면 안 된다 — 셈 순서 · 상수를 바꾸면
+rules.ts 도 함께(길이는 math.hypot 말고 _len — 자바스크립트와 마지막 자리까지 같게. 검사 verify_v184_games 가 대조).
 """
 
 from __future__ import annotations
@@ -29,6 +30,11 @@ DT = 1.0 / 240.0          # 셈 한 걸음
 FRAME_EVERY = 4           # 그림 한 장 = 4 걸음(60장/초)
 MAX_SEC = 12.0            # 아무리 길어도 이 시간이면 끝
 MIN_POWER = 0.03          # 이보다 약하게 당기면 쏘지 않는다
+
+
+def _len(x: float, y: float) -> float:
+    """길이 — 서버(자바스크립트)와 마지막 자리까지 같은 셈(math.hypot 은 끝자리가 다를 수 있다)."""
+    return math.sqrt(x * x + y * y)
 
 
 def initial_stones() -> list:
@@ -162,7 +168,7 @@ def simulate(stones: list, shot_id: int, vx: float, vy: float, frames: bool = Tr
         moving = False
         for s in live:
             v = vel[s["id"]]
-            sp = math.hypot(v[0], v[1])
+            sp = _len(v[0], v[1])
             if sp <= dec:
                 v[0] = v[1] = 0.0
             else:

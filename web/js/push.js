@@ -5,7 +5,21 @@
 import * as auth from "./auth.js";
 
 const API = "./api/push/";
-const TOUCH = "planner.push.touched";       // 마지막으로 서버에 다시 알린 날
+const TOUCH = "planner.push.touched";       // 마지막으로 서버에 다시 알린 날(+ 계정)
+const OWNER = "planner.push.owner";         // 이 폰의 알림이 누구 것인지 — 서버가 답한 계정(v1.83)
+const put = (k, v) => { try { localStorage.setItem(k, v); } catch (e) { /* 저장소를 못 쓴다 */ } };
+const get = (k) => { try { return localStorage.getItem(k) || ""; } catch (e) { return ""; } };
+const stampOf = () => `${new Date().toDateString()}|${(auth.email() || "").toLowerCase()}`;
+
+/** 이 폰이 지금 누구 계정의 알림을 받나(모르면 ""). */
+export const owner = () => get(OWNER);
+
+async function told(res) {
+  put(TOUCH, stampOf());
+  let mail = "";
+  try { mail = String((await res.json()).email || ""); } catch (e) { /* 옛 서버 */ }
+  put(OWNER, mail || auth.email() || "");
+}
 
 const post = (name, body) => fetch(API + name, {
   method: "POST", credentials: "same-origin", cache: "no-store",
@@ -68,13 +82,16 @@ export async function enable() {
   }
   const res = await post("subscribe", { subscription: sub.toJSON() });
   if (res.status === 401) return "로그인이 필요해요. 위 [로그인] 을 먼저 눌러 주세요.";
+  if (res.status === 403) return "사용이 제한된 계정이라 알림을 켤 수 없어요.";
   if (!res.ok) return "알림을 켜지 못했어요. 잠시 뒤 다시 해 주세요.";
-  try { localStorage.setItem(TOUCH, new Date().toDateString()); } catch (e) {}
+  await told(res);
   return "";
 }
 
-/** [알림 끄기] */
+/** [알림 끄기] — 로그아웃할 때도 부른다(안 끄면 앞사람 브리핑이 이 폰으로 계속 왔다 — v1.83). */
 export async function disable() {
+  put(OWNER, "");
+  put(TOUCH, "");
   const sub = await current();
   if (!sub) return;
   const ep = sub.endpoint;
@@ -93,15 +110,14 @@ export async function test() {
     : "보내지 못했어요. 잠시 뒤 다시 해 주세요." };
 }
 
-/** 켜 둔 폰이면 하루 한 번 서버에 다시 알린다(새로 로그인했으면 그 로그인으로). */
+/** 켜 둔 폰이면 하루 한 번 서버에 다시 알린다 — 계정이 바뀌었으면 그 자리에서(새 계정의 알림으로 바뀐다). */
 export async function touch() {
   try {
     if (auth.mode() !== "server") return;
-    const today = new Date().toDateString();
-    if (localStorage.getItem(TOUCH) === today) return;
+    if (get(TOUCH) === stampOf() && owner()) return;
     const sub = await current();
     if (!sub) return;
     const r = await post("subscribe", { subscription: sub.toJSON() });
-    if (r.ok) localStorage.setItem(TOUCH, today);
+    if (r.ok) await told(r);
   } catch (e) { /* 다음에 다시 */ }
 }

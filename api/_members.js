@@ -127,6 +127,15 @@ async function check(email) {
   try { return statusOf(await readRoles(store()), who); } catch (e) { return statusOf({ admins: {}, blocked: {} }, who); }
 }
 
+/** 여럿을 한 번에 물을 때 — 명단을 한 번만 읽어 {막힌 계정인가} 를 답하는 함수. 못 읽으면 막지 않는다. */
+async function blockedList() {
+  if (!storeReady()) return () => false;
+  try {
+    const rl = await readRoles(store());
+    return (email) => statusOf(rl, String(email || "").trim().toLowerCase()).blocked;
+  } catch (e) { return () => false; }
+}
+
 function query(req) {
   try { return new URL(req.url || "/", "http://x").searchParams; } catch (e) { return new URLSearchParams(); }
 }
@@ -257,6 +266,7 @@ async function allMembers(st, rl) {
 }
 
 module.exports.check = check;
+module.exports.blockedList = blockedList;
 module.exports.touch = touch;
 module.exports.who = who;
 module.exports.CLIENT_IDS = CLIENT_IDS;            // 폰 알림(_notify.js)도 같은 방법으로 계정을 확인한다

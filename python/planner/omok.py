@@ -223,6 +223,48 @@ def status_text(room: dict, me: str) -> str:
     return st or ""
 
 
+def progress(room: dict) -> int:
+    """이 판에서 둔 수 — 오목은 수 개수, 다른 게임은 서버가 세는 번호(state.seq, v1.58 · v1.61)."""
+    room = room or {}
+    if (room.get("game") or "omok") == "omok":
+        return len(room.get("moves") or [])
+    st = room.get("state")
+    try:
+        return int(st.get("seq", 0) or 0) if isinstance(st, dict) else 0
+    except Exception:
+        return 0
+
+
+def stamp(room: dict) -> tuple:
+    """(몇 판째, 그 판에서 몇 번째 수) — '한 판 더' 를 하면 수 번호가 0 부터 다시라 판 번호까지 봐야 앞뒤를 안다(v1.84)."""
+    try:
+        rnd = int((room or {}).get("round") or 0)
+    except Exception:
+        rnd = 0
+    return rnd, progress(room)
+
+
+LEAVE_IDLE_H = 24          # 상대 차례인데 이만큼 두지 않은 판은 나가도 진 것이 아니다
+
+
+def leave_loses(room: dict, me: str, now=None) -> bool:
+    """지금 방을 나가면 진 것으로 적히나(v1.84) — 서버 rules.ts leaveLoses 와 같다(정하는 것은 서버)."""
+    room = room or {}
+    if room.get("status") != "playing" or not room.get("guest") or not progress(room):
+        return False
+    if room.get("turn") == my_color(room, me):
+        return True
+    from datetime import datetime, timezone
+    try:
+        at = datetime.fromisoformat(str(room.get("updated_at") or "").replace("Z", "+00:00"))
+        if at.tzinfo is None:
+            at = at.replace(tzinfo=timezone.utc)
+        idle = ((now or datetime.now(timezone.utc)) - at).total_seconds()
+    except Exception:
+        return True
+    return idle <= LEAVE_IDLE_H * 3600
+
+
 def record_of(room: dict, me: str):
     """두 사람 사이 전적(v1.54) → (내 승, 내 패, 무) — 서버가 방에 붙여 보낸다. 모르면 None."""
     rec = room.get("record") if isinstance(room, dict) else None
@@ -292,13 +334,15 @@ class Caller(QObject):
         self.auth = auth
 
     def run(self, tag: str, action: str, **kw):
+        rid = str(kw.get("room") or "")            # 어느 방에 시킨 것인지(실패했을 때 그 방을 고친다, v1.84)
+
         def work():
             try:
                 self.done.emit(tag, call(self.auth, action, **kw), "")
             except OmokError as e:
-                self.done.emit(tag, {"code": e.code}, str(e))
+                self.done.emit(tag, {"code": e.code, "asked": rid}, str(e))
             except Exception as e:                 # 토큰 갱신 실패 등
-                self.done.emit(tag, {"code": ""}, str(e) or "서버에 닿지 못했습니다")
+                self.done.emit(tag, {"code": "", "asked": rid}, str(e) or "서버에 닿지 못했습니다")
         threading.Thread(target=work, daemon=True).start()
 
 
@@ -324,6 +368,7 @@ class RealtimeLink(QObject):
         self._tries = 0
         self._open = False
         self._closing = False
+        self._unheard = False                     # 심장박동을 보내고 아직 아무 말도 못 들었다(v1.84)
         self._beat = QTimer(self)
         self._beat.timeout.connect(self._heartbeat)
         self._retry = QTimer(self)
@@ -398,6 +443,7 @@ class RealtimeLink(QObject):
 
     def _on_open(self):
         self._open = True
+        self._unheard = False
         self._tries = 0
         for t in sorted(self._topics):
             self._send_join(t)
@@ -417,9 +463,26 @@ class RealtimeLink(QObject):
         self._retry.start(int(wait * 1000))
 
     def _heartbeat(self):
+        """25초마다 — 지난번에 보낸 것에 답이 없었으면 죽은 연결이다(절전에서 깬 뒤 등) → 끊고 다시 붙는다(v1.84)."""
+        if self._unheard and self._open:
+            self._unheard = False
+            ws = self._ws
+            try:
+                (getattr(ws, "abort", None) or ws.close)()
+            except Exception:
+                pass
+            if self._open:                        # 끊겼다는 신호가 안 오면 여기서
+                self._on_close()
+            return
+        self._unheard = True
         self._send("phoenix", "heartbeat", {})
 
+    def _rejoin(self, topic: str):
+        if self._open and topic in self._topics:
+            self._send_join(topic)
+
     def _on_text(self, text: str):
+        self._unheard = False
         try:
             m = json.loads(text)
         except Exception:
@@ -428,6 +491,8 @@ class RealtimeLink(QObject):
         if not topic.startswith("realtime:"):
             return
         topic = topic[len("realtime:"):]
+        if m.get("event") in ("phx_error", "phx_close") and topic in self._topics:
+            QTimer.singleShot(3000, lambda t=topic: self._rejoin(t))     # 서버가 채널만 닫았다 — 다시 들어간다
         if m.get("event") == "broadcast":
             p = m.get("payload") or {}
             self.message.emit(topic, str(p.get("event") or ""), p.get("payload"))
@@ -605,6 +670,7 @@ class Hub(QObject):
     chat_in = Signal(str, object)            # 방 id, 메시지 — 상대가 채팅을 보냈다(v1.64)
     trophy_ready = Signal()                  # 승리 사진을 받았다(v1.53)
     ONLINE_SEC = 25
+    HELLO_RETRY = (5, 10, 20, 40, 60, 120, 300)     # 첫 인사가 실패하면 이만큼씩 쉬고 다시(초, v1.84)
 
     def __init__(self, auth, parent=None, link=None, caller=None, clock=None):
         super().__init__(parent)
@@ -623,6 +689,12 @@ class Hub(QObject):
         self._seen: dict = {}                  # 방 id → 상대 신호를 받은 때
         self._clock = clock or time.monotonic
         self.started = False
+        self.fail_room = ""                    # 방금 실패한 일이 어느 방 것이었나(failed 를 받는 동안만 본다)
+        self._hello_out = False                # 인사를 보내고 답을 기다리는 중
+        self._hello_tries = 0
+        self._hello_timer = QTimer(self)
+        self._hello_timer.setSingleShot(True)
+        self._hello_timer.timeout.connect(self.refresh)
         self.link = link if link is not None else RealtimeLink(self)
         self.caller = caller if caller is not None else Caller(auth, self)
         self.caller.done.connect(self._on_done)
@@ -634,11 +706,12 @@ class Hub(QObject):
         if self.started:
             return
         self.started = True
-        self.caller.run("hello", "hello")
+        self.refresh()
         self.link.connect_now()
 
     def stop(self):
         self.started = False
+        self._hello_timer.stop()
         self.link.close()
 
     def mark_seen(self):
@@ -651,7 +724,18 @@ class Hub(QObject):
         self.caller.run("act:" + action, action, **kw)
 
     def refresh(self):
+        self._hello_timer.stop()
+        self._hello_out = True
         self.caller.run("hello", "hello")
+
+    def _hello_failed(self):
+        """인사가 실패했다 — 조금 쉬고 다시(켠 직후 인터넷이 아직이어도 초대를 받게, v1.84)."""
+        self._hello_out = False
+        if not self.started:
+            return
+        wait = self.HELLO_RETRY[min(self._hello_tries, len(self.HELLO_RETRY) - 1)]
+        self._hello_tries += 1
+        self._hello_timer.start(wait * 1000)
 
     def set_nick(self, nick: str):
         """내 닉네임을 정한다(빈 글이면 지운다) → 서버 답이 오면 nicks_changed. 못 쓰는 글이면 OmokError 를 바로."""
@@ -790,8 +874,7 @@ class Hub(QObject):
                 self.rooms_changed.emit()
             return
         self.rooms[rid] = room
-        if note_nicks(room.get("nicks")):
-            self.nicks_changed.emit()
+        named = note_nicks(room.get("nicks"))
         if self._plays(room):
             self.link.join(room.get("topic") or "")
             opp = opponent(room, self.me)
@@ -805,18 +888,12 @@ class Hub(QObject):
                 self.invited.emit(room)
             mine = my_color(room, self.me)
             if (room.get("status") == "playing" and mine and room.get("turn") == mine
-                    and self._progress(room) and (old is None or self._progress(old) != self._progress(room))):
+                    and progress(room) and (old is None or stamp(old) != stamp(room))):
                 self.my_turn.emit(room)
-        self.room_changed.emit(room)
+        self.room_changed.emit(room)             # 움직임부터(이름을 다시 그리면 창이 이 수를 '이미 본 것' 으로 안다)
+        if named:
+            self.nicks_changed.emit()
         self.rooms_changed.emit()
-
-    @staticmethod
-    def _progress(room: dict) -> int:
-        """판이 얼마나 진행됐나 — 오목은 수 개수, 알까기 · 당구는 친 횟수(state.seq, v1.58 · v1.61)."""
-        if (room or {}).get("game") in ("alkkagi", "carom"):
-            st = room.get("state") or {}
-            return int(st.get("seq", 0) or 0) if isinstance(st, dict) else 0
-        return len((room or {}).get("moves") or [])
 
     def drop(self, rid: str):
         self.chats.pop(rid, None)
@@ -832,7 +909,11 @@ class Hub(QObject):
     def _on_done(self, tag: str, res, err: str):
         res = res or {}
         if err:
+            if tag == "hello":
+                self._hello_failed()
+            self.fail_room = str(res.get("asked") or "")
             self.failed.emit(tag, err, str(res.get("code") or ""))
+            self.fail_room = ""
             return
         if tag == "nick":
             n = clean_nick(res.get("nick")) or ""
@@ -862,6 +943,9 @@ class Hub(QObject):
                 self.nicks_changed.emit()
             return
         if tag == "hello":
+            self._hello_out = False
+            self._hello_tries = 0
+            self._hello_timer.stop()
             self.me = str(res.get("email") or "").lower()
             self.nick = clean_nick(res.get("nick")) or ""
             if self.nick:
@@ -907,5 +991,5 @@ class Hub(QObject):
 
     def _on_link(self, up: bool):
         self.link_state.emit(up)
-        if up and self.me:
-            self.refresh()                       # 끊긴 사이 놓친 수를 다시 받는다
+        if up and self.started and not self._hello_out:
+            self.refresh()                       # 끊긴 사이 놓친 수를 다시 받는다(첫 인사가 실패했으면 그것도)

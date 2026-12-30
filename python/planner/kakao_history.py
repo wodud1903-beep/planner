@@ -413,6 +413,7 @@ class HistoryBook:
         self.me, self.pc = device(device_file)
         self.lock = threading.Lock()
         self.deleted = DeletedBook(self.tsv)           # 지운 로그 줄(v1.74.0) — 보일 때 · 합칠 때 뺀다
+        self.last_deleted = None                       # 방금 지운 것(v1.84 되돌리기) — ([로그 줄], {문구 표: {이름}})
 
     def logs_dir(self) -> Path:
         return self._logs if self._logs is not None else km.logs_dir()
@@ -626,8 +627,36 @@ class HistoryBook:
                     camps.setdefault(k, set()).add(km.CustomerStore.normalize_key(e[3]))
         if not evs:
             return 0, 0
-        self.deleted.add([e[0] for e in evs], {k: sorted(v) for k, v in camps.items()})
+        if self.deleted.add([e[0] for e in evs], {k: sorted(v) for k, v in camps.items()}):
+            self.last_deleted = ([list(e[:6]) for e in evs], camps)
         return len(evs), sum(len(v) for v in camps.values())
+
+    def undo_delete(self) -> int:
+        """방금 지운 것을 되돌린다(v1.84) → 되돌린 줄 수.
+
+        '지운 표식' 은 PC 사이에서 더하기만 하므로(되살리면 다른 PC 가 또 지운다) 표식은 그대로 두고, 같은 줄을
+        **새 id** 로 다시 적는다. 같은 문구 기억은 '다시 받음' 시각으로 돌려놓는다 — 되돌린 사람에게 또 보내지 않게."""
+        if not self.last_deleted:
+            return 0
+        evs, camps = self.last_deleted
+        now = datetime.now()
+        lines = []
+        for e in evs:
+            e = [str(x or "") for x in e] + [""] * (6 - len(e))
+            nid = hashlib.sha1(f"{e[0]}|undo|{now.timestamp()}".encode("utf-8")).hexdigest()[:16]
+            lines.append(json.dumps([nid] + e[1:6], ensure_ascii=False) + "\n")
+        with self.lock:
+            try:
+                self.new_path.parent.mkdir(parents=True, exist_ok=True)
+                with open(self.new_path, "a", encoding="utf-8", newline="\n") as f:
+                    f.write("".join(lines))
+            except OSError:
+                return 0
+        self.last_deleted = None
+        for k, names in camps.items():
+            for nm in names:
+                self.deleted.resent(k, nm, km.stamp(now))
+        return len(lines)
 
     def pc_name(self, doc: dict, dev: str) -> str:
         if dev == self.me:

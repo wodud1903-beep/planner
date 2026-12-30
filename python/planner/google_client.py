@@ -65,6 +65,19 @@ def ev_days(ev) -> tuple:
     return first, max(first, (end - timedelta(microseconds=1)).date())
 
 
+def day_text(ev, d: date) -> str:
+    """그 날 칸에 적을 시각(v1.81) — 첫날은 시작 시각, 마지막 날은 '~18:00', 그 사이와 종일은 ''."""
+    if not ev.has_time:
+        return ""
+    first, last = ev_days(ev)
+    if d <= first:
+        return ev.start.strftime("%H:%M")
+    if d >= last and getattr(ev, "end", None) is not None:
+        t = ev.end.strftime("%H:%M")
+        return "~24:00" if t == "00:00" else "~" + t
+    return ""
+
+
 def ev_overlaps(ev, start: date, end: date) -> bool:
     """[start, end) 안에 하루라도 걸치는가 — 여러 날 일정(휴가 등)이 첫날에만 보이지 않게."""
     first, last = ev_days(ev)
@@ -177,6 +190,7 @@ class GoogleAuth:
         self.access_token = ""
         self.token_expiry = datetime.min
         self.scopes: list[str] = []      # 실제로 부여받은 권한 목록
+        self.expired = False             # 뒤에서 로그인이 풀렸다(v1.84) — 화면이 한 번 알린다
         self._refresh_lock = threading.Lock()
         self._load()
 
@@ -236,6 +250,7 @@ class GoogleAuth:
         self.access_token = ""
         self.token_expiry = datetime.min
         self.scopes = []
+        self.expired = False             # 스스로 로그아웃한 것 — '풀렸다' 고 알리지 않는다
         self._save()
 
     # ---- 로그인 ----
@@ -309,6 +324,7 @@ class GoogleAuth:
         granted = (j.get("scope", "") or "").split()
         if granted:
             self.scopes = granted
+        self.expired = False
         self._save()
         if not self.refresh_token:
             raise GoogleError("refresh_token 을 받지 못했습니다. 구글 계정 권한을 해제 후 다시 시도하세요.")
@@ -325,6 +341,7 @@ class GoogleAuth:
         if resp.status_code != 200:
             if "invalid_grant" in resp.text:
                 self.refresh_token = ""
+                self.expired = True
                 self._save()
                 raise GoogleError("구글 연결이 만료되었습니다. 다시 로그인하세요.")
             raise GoogleError(f"access_token 갱신 실패: {resp.text}")
@@ -395,9 +412,20 @@ def branch_calendar_error() -> str:
     return _BRANCH["err"]
 
 
+def plain_title(ev) -> str:
+    """화면에만 붙이는 '[지점] ' 을 뗀 진짜 제목(v1.81) — 떼지 않고 고치면 꼬리표가 구글에 저장돼 쌓였다."""
+    t = getattr(ev, "summary", "") or ""
+    if getattr(ev, "branch", False):
+        while t.startswith(BRANCH_TAG):
+            t = t[len(BRANCH_TAG):]
+    return t
+
+
 def fetch_calendar_events(auth: GoogleAuth, back_days: int = 0,
-                          forward_days: int = 7) -> list[CalEvent]:
+                          forward_days: int = 7, start: date | None = None,
+                          end: date | None = None) -> list[CalEvent]:
     """(오늘-back_days) ~ (오늘+forward_days) 구간의 캘린더 이벤트.
+    start · end 를 주면 그 [start, end) 구간(v1.81 — 캘린더 창이 보이는 달을 받는다).
 
     - forward_days: 주간 뷰 표시용(기본 7일)
     - back_days: 계약 후 팔로업 스캔용 과거 구간(출고 일정이 과거이므로 필요)
@@ -411,8 +439,9 @@ def fetch_calendar_events(auth: GoogleAuth, back_days: int = 0,
     headers = {"Authorization": "Bearer " + token}
     today = date.today()
     base = datetime(today.year, today.month, today.day)
-    time_min = (base - timedelta(days=back_days)).astimezone().isoformat()
-    time_max = (base + timedelta(days=forward_days)).astimezone().isoformat()
+    t0 = datetime(start.year, start.month, start.day) if start else base - timedelta(days=back_days)
+    t1 = datetime(end.year, end.month, end.day) if end else base + timedelta(days=forward_days)
+    time_min, time_max = t0.astimezone().isoformat(), t1.astimezone().isoformat()
 
     # 1) 캘린더 목록 (선택된 것 위주)
     r = _http().get(config.CALENDAR_LIST_URL, headers=headers, timeout=20,
@@ -496,7 +525,7 @@ def fetch_calendar_events(auth: GoogleAuth, back_days: int = 0,
         # 정시 알람도 울리지 않는데 사용자는 '일정 없음' 으로 오해한다.
         raise PartialResult(events,
                             f"캘린더 {len(failed)}개를 불러오지 못했습니다. "
-                            "잠시 후 [새로고침] 을 눌러주세요.")
+                            "잠시 후 [새로고침] 을 눌러주세요.", failed)
     return events
 
 
@@ -711,10 +740,31 @@ def fetch_calendar_list(auth: GoogleAuth) -> list[dict]:
     return out
 
 
+def tz_name() -> str:
+    """이 PC 시간대의 이름(구글이 받는 꼴)(v1.81) — 시각 있는 '반복' 일정은 이것이 없으면 구글이 거절한다."""
+    off = datetime.now().astimezone().utcoffset() or timedelta(hours=9)
+    h, rest = divmod(int(off.total_seconds()), 3600)
+    if h == 9 and not rest:
+        return "Asia/Seoul"
+    if rest or not -12 <= h <= 14:
+        return "Asia/Seoul"
+    return "Etc/GMT" + (f"{-h:+d}" if h else "")        # Etc 이름은 부호가 거꾸로다
+
+
+def _patch_same_id(url: str, headers: dict, params: dict | None, body: dict):
+    """새 일정을 같은 번호로 다시 넣었더니 이미 있다(HTTP 409)(v1.81).
+
+    앞의 저장이 구글에는 됐는데 답만 못 받은 것 — 하나 더 만들지 않고 그 일정을 지금 내용으로 맞춘다."""
+    b = {k: v for k, v in body.items() if k != "id"}
+    b["status"] = "confirmed"
+    return _http().patch(url + "/" + urllib.parse.quote(body["id"]), headers=headers,
+                         params=params, json=b, timeout=20)
+
+
 def insert_event(auth: GoogleAuth, calendar_id: str, summary: str,
                  day: date, start_time=None, end_time=None,
                  all_day: bool = True, description: str = "",
-                 reminder_minutes: Optional[int] = None) -> CalEvent:
+                 reminder_minutes: Optional[int] = None, new_id: str = "") -> CalEvent:
     """캘린더에 일정 추가 후 **생성된 일정**을 돌려준다.
 
     all_day=True면 종일, 아니면 start_time~end_time.
@@ -743,9 +793,13 @@ def insert_event(auth: GoogleAuth, calendar_id: str, summary: str,
             edt = sdt + timedelta(hours=1)
         body["start"] = {"dateTime": sdt.isoformat()}
         body["end"] = {"dateTime": edt.isoformat()}
+    if new_id:
+        body["id"] = new_id
     cid = urllib.parse.quote(calendar_id or "primary")
-    r = _http().post(config.CALENDAR_EVENTS_URL.format(cal_id=cid),
-                      headers=headers, json=body, timeout=20)
+    url = config.CALENDAR_EVENTS_URL.format(cal_id=cid)
+    r = _http().post(url, headers=headers, json=body, timeout=20)
+    if new_id and r.status_code == 409:
+        r = _patch_same_id(url, headers, None, body)
     if r.status_code not in (200, 201):
         raise GoogleError(_task_write_error(r) if r.status_code == 403
                           else f"일정 추가 실패 (HTTP {r.status_code})")
@@ -781,8 +835,11 @@ def _event_body(summary: str, day: date, start_time=None, end_time=None,
         body["description"] = description
     last = end_day if (end_day is not None and end_day >= day) else day
     if all_day or start_time is None:
-        body["start"] = {"date": day.strftime("%Y-%m-%d")}
-        body["end"] = {"date": (last + timedelta(days=1)).strftime("%Y-%m-%d")}
+        # 반대쪽 칸은 null 로 지운다(v1.81) — 고치기(PATCH)는 구글이 원래 일정과 합치므로, 시각 → 종일로
+        # 바꿀 때 dateTime 이 남아 두 칸이 다 있는 일정이 되어 거절됐다.
+        body["start"] = {"date": day.strftime("%Y-%m-%d"), "dateTime": None, "timeZone": None}
+        body["end"] = {"date": (last + timedelta(days=1)).strftime("%Y-%m-%d"),
+                       "dateTime": None, "timeZone": None}
     else:
         tz = datetime.now().astimezone().tzinfo
         sdt = datetime(day.year, day.month, day.day,
@@ -792,8 +849,8 @@ def _event_body(summary: str, day: date, start_time=None, end_time=None,
                if end_time is not None else sdt + timedelta(hours=1))
         if edt <= sdt:
             edt = sdt + timedelta(hours=1)
-        body["start"] = {"dateTime": sdt.isoformat()}
-        body["end"] = {"dateTime": edt.isoformat()}
+        body["start"] = {"dateTime": sdt.isoformat(), "timeZone": tz_name(), "date": None}
+        body["end"] = {"dateTime": edt.isoformat(), "timeZone": tz_name(), "date": None}
     return body
 
 
@@ -989,7 +1046,7 @@ def fetch_range_events(auth: GoogleAuth, cal_ids: list, start: date, end: date,
                 events.extend(res)
     events.sort(key=lambda e: (e["start"], not e["all_day"]))
     if failed:
-        raise PartialResult(events, f"캘린더 {len(failed)}개를 불러오지 못했습니다.")
+        raise PartialResult(events, f"캘린더 {len(failed)}개를 불러오지 못했습니다.", failed)
     return events
 
 
@@ -1019,6 +1076,8 @@ def save_event(auth: GoogleAuth, calendar_id: str, body: dict,
                           params=params, json=body, timeout=20)
     else:
         r = _http().post(url, headers=headers, params=params, json=body, timeout=20)
+        if r.status_code == 409 and body.get("id"):
+            r = _patch_same_id(url, headers, params, body)
     if r.status_code not in (200, 201):
         if r.status_code == 403:
             raise GoogleError("이 캘린더에는 일정을 쓸 권한이 없습니다 (HTTP 403).")

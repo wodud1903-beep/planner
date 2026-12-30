@@ -2,6 +2,7 @@
 //
 // 순서가 중요하다: **캐시로 먼저 그리고**, 그 다음에 조용히 새로 받는다.
 // 로그인이나 네트워크를 기다리며 빈 화면을 보여 주지 않는다.
+import "./net.js";          // 맨 먼저 — 인터넷 오류를 한글로(v1.84)
 import { shell, paintState, toast, signIn } from "./ui/chrome.js";
 import * as router from "./router.js";
 import * as theme from "./theme.js";
@@ -27,8 +28,20 @@ let _lastCheck = 0;
 let _touched = false;          // 사용자가 이 화면을 만졌나 (갱신을 미룰지 판단)
 
 document.getElementById("app").innerHTML = shell();
-addEventListener("pointerdown", () => { _touched = true; }, { once: true, capture: true });
-addEventListener("keydown", () => { _touched = true; }, { once: true, capture: true });
+// ⚠️ 한 번만(once) 듣지 않는다 — 다른 앱에 다녀오면 _touched 를 풀기 때문에, 그 뒤에 쓰는 것도 알아야 한다(v1.83)
+addEventListener("pointerdown", () => { _touched = true; }, { capture: true, passive: true });
+addEventListener("keydown", () => { _touched = true; }, { capture: true });
+
+/** 무언가 적는 중인가 — 고치기 화면이거나, 처음과 달라진 입력칸이 보인다(검색칸은 뺀다). */
+function writing() {
+  const cur = router.current();
+  if (cur && /\/edit$/.test(cur.path)) return true;
+  for (const e of document.querySelectorAll("textarea, input")) {
+    if (/^(search|checkbox|radio|button|submit|file|hidden)$/.test(e.type)) continue;
+    if (e.value !== e.defaultValue && e.getClientRects().length) return true;
+  }
+  return false;
+}
 
 // 로그인 화면에서 돌아왔으면 결과(?auth=…)를 먼저 읽는다 — init() 이 이 탭에 남은
 // 앞 토큰을 집기 전에(계정을 바꿨으면 그 토큰은 앞사람 것이다)
@@ -46,6 +59,7 @@ auth.onEmail(async (mail) => {
     for (const m of [kbui, cust, docs, agenda, calc, otpui, promoui, mentui]) {
       try { await m.load({ refresh: false }); } catch (e) { /* 지운 뒤라 비어 있다 */ }
     }
+    push.touch();                       // 켜 둔 알림도 새 계정 것으로 — 앞사람 브리핑이 오지 않게(v1.83)
     router.handle();                 // 지금 화면을 다시 그린다
     for (const m of [kbui, cust, docs, agenda, calc]) {
       try { m.load(); } catch (e) { /* 새 계정으로 다시 받는다 */ }
@@ -89,7 +103,11 @@ function showBlocked(mail) {
   wrap.querySelector(".blockedmail").textContent = mail;
   document.body.appendChild(wrap);
   wrap.querySelector("#blockedswitch").onclick = () => auth.switchAccount();
-  wrap.querySelector("#blockedout").onclick = async () => { await auth.signOut(); location.reload(); };
+  wrap.querySelector("#blockedout").onclick = async () => {
+    try { await push.disable(); } catch (e) { /* 그래도 나간다 */ }
+    await auth.signOut();
+    location.reload();
+  };
 }
 
 // 구글·로그인 서버가 잠깐 탈났다(5xx) — 빈 화면 대신 알리고 조금 뒤 저절로 다시 받는다(v1.26).
@@ -316,12 +334,17 @@ async function registerSW() {
     if (!w) return;
     // 방금 켰거나 방금 앞으로 돌아온 때만 바꾼다. 쓰는 중이면 미룬다.
     if (_touched && document.visibilityState === "visible") return;
+    if (writing()) return;             // 카톡에 다녀온 사이에도 쓰던 글은 그대로 — 다 쓴 뒤에(v1.83)
     w.postMessage({ type: "SKIP_WAITING" });
   };
   // 새 판이 화면을 넘겨받으면 다시 불러온다. ⚠️ 처음 설치될 때(맡은 워커가 없던 때)도
   // 이 알림이 오는데, 그때 다시 불러오면 첫 방문이 두 번 뜬다 — 그건 건너뛴다.
   const hadController = !!swc.controller;
-  swc.addEventListener("controllerchange", () => { if (hadController) location.reload(); });
+  const reload = () => {
+    if (writing()) { setTimeout(reload, 5000); return; }    // 다른 창이 새 판으로 바꿨다 — 쓰던 것이 끝난 뒤에
+    location.reload();
+  };
+  swc.addEventListener("controllerchange", () => { if (hadController) reload(); });
   reg.addEventListener("updatefound", () => {
     const sw = reg.installing;
     if (sw) sw.addEventListener("statechange", () => {
@@ -344,6 +367,6 @@ async function registerSW() {
   };
   probe();
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible") { _touched = false; probe(); }
+    if (document.visibilityState === "visible") { _touched = false; applyIfSafe(); probe(); }
   });
 }

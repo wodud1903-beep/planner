@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (
 
 from . import config, members, theme
 
-COLS = ["이메일", "접속", "상태", "일정관리기 마지막", "업무자료검색 마지막", "웹 마지막", "판", "처음 로그인", "직원 정산"]
+COLS = ["이메일", "접속", "상태", "일정관리기 마지막", "업무자료검색 마지막", "웹 마지막", "판", "처음 로그인", "직원 정산", "마지막 접속"]
 WEB_APPS = {"web": "일정관리기 웹", "kbweb": "업무자료검색 웹"}   # v1.72.0 — 프로그램 없이 웹에서만 쓰는 사람도
 ONLINE_MARK = "O"                     # 지금 켜 있는 사람(v1.68.0 지점장 — "현재 로그인한 사람들만 옆에 초록색 O")
 APP_SHORT = {"planner": "일정관리기", "kb": "업무자료검색"}
@@ -56,8 +56,9 @@ class MembersDialog(QDialog):
         self.rows: list = []
         self.online: dict = {}           # {이메일: {"planner", "kb"}} — 지금 켜 있는 앱(v1.68.0)
         self.online_err = ""
+        self._note = ""                  # 방금 한 일의 안내 — 목록을 새로 받아도 남긴다(v1.84)
         self.setWindowTitle("회원 목록 — 로그인한 계정")
-        self.resize(860, 520)
+        self.resize(960, 520)
         lay = QVBoxLayout(self)
         self.lbl = QLabel("불러오는 중…")
         lay.addWidget(self.lbl)
@@ -165,7 +166,10 @@ class MembersDialog(QDialog):
                           + ("" if se.get("active") else " (사용 안 함)"))
             cells = [m.get("email", ""), ONLINE_MARK if on else "", state_text(m), members.short(p.get("last", "")),
                      members.short(k.get("last", "")), members.short(web_last), vers,
-                     members.short(firsts[0]) if firsts else "", st_txt]
+                     members.short(firsts[0]) if firsts else "", st_txt, "지금" if on else ""]
+            seen, seen_app = getattr(self.online, "last", {}).get(str(m.get("email", "")).lower(), ("", ""))
+            if not on and seen:
+                cells[9] = members.ago(seen, getattr(self.online, "now", ""))
             tint = theme.row_tint("red") if m.get("blocked") else (
                 theme.row_tint("blue") if m.get("admin") and not m.get("owner") else "")
             for c, t in enumerate(cells):
@@ -183,6 +187,8 @@ class MembersDialog(QDialog):
                     it.setToolTip("지금 켜 있음 — " + " · ".join(APP_SHORT.get(a, a) for a in sorted(on) if a))
                 if c == 5 and web_tip:
                     it.setToolTip(web_tip)
+                if c == 9 and seen:
+                    it.setToolTip(f"{APP_SHORT.get(seen_app, seen_app)} — {members.short(seen)}")
                 self.tbl.setItem(r, c, it)
         self.tbl.resizeColumnsToContents()
         self.tbl.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
@@ -194,7 +200,7 @@ class MembersDialog(QDialog):
         no = sum(1 for m in rows if self.online.get(str(m.get("email", "")).lower()))
         on_txt = f"접속 중 {no}명(초록 O)" if not self.online_err else "접속 정보를 받지 못했습니다"
         self.lbl.setText(f"모두 {len(rows)}명 — {on_txt} · 일정관리기 {np}명 · 업무자료검색 {nk}명 · 웹 {nw}명 · 관리자 {na}명 · "
-                         f"사용 제한 {nb}명 (최근 로그인 순)")
+                         f"사용 제한 {nb}명 (최근 로그인 순)" + (f"\n{self._note}" if self._note else ""))
         if keep:
             for r, m in enumerate(rows):
                 if m.get("email") == keep:
@@ -280,7 +286,12 @@ class MembersDialog(QDialog):
             self.lbl.setText("⚠ " + err)
             self._paint_buttons()
             return
-        self.lbl.setText(f"{members.ACTION_TEXT[action]} — {email} 했습니다.")
+        self._note = f"{members.ACTION_TEXT[action]} — {email} 했습니다." + {
+            "block": " 상대 PC 가 켜 있으면 최대 30분 뒤에 잠깁니다(다시 켜면 바로).",
+            "unblock": " 잠금 창에서 [다시 확인] 을 누르거나 다시 켜면 바로 쓸 수 있습니다.",
+            "admin": " 상대 PC 에는 최대 30분 뒤 적용됩니다(다시 켜면 바로).",
+            "unadmin": " 상대 PC 에는 최대 30분 뒤 적용됩니다(다시 켜면 바로)."}.get(action, "")
+        self.lbl.setText(self._note)
         self._paint_buttons()
         if action in ("admin", "unadmin"):
             self.share_hint(action, email)

@@ -2,6 +2,8 @@
 //
 // Supabase 'jaeyoung2' 프로젝트의 Edge Function(omok). 배포: Supabase MCP deploy_edge_function(verify_jwt=false —
 // 이 함수가 구글 토큰으로 스스로 사람을 확인한다). 이 파일이 원본이다(저장소의 supabase/functions/omok).
+// 올릴 때는 옮겨 적지 않고(v1.84) 밀어 둔 커밋의 이 파일을 가리키는 한 줄만 올린다 — 올리는 순간 통째로 묶인다:
+//   import "https://raw.githubusercontent.com/wodud1903-beep/planner/<커밋>/supabase/functions/omok/index.ts";
 //
 //   POST {action, ...}   머리: x-google-token: <일정관리기의 구글 접근 토큰>
 //     hello                → {email, inbox, rooms}      inbox = 내 초대함 실시간 채널(이메일을 서버 열쇠로 잠근 이름)
@@ -18,10 +20,10 @@
 //     record = {wins: {이메일: 승 수, ...}, draws} 를 붙인다(두 사람 사이 · 같은 게임의 모든 판).
 //   게임(v1.58): 방마다 game = 'omok' | 'alkkagi'. create {invite, game}.
 //     오목 — 쌍삼(3·3) 금지(흑백 모두 · 다섯이 되는 수는 괜찮다) → error 'double_three'.
-//     알까기 — alk_shot {room, stone, vx, vy, result:[{id,x,y,a}]} : 쏜 사람 PC 가 물리를 셈해 끝 자리를 보낸다.
-//       서버는 차례 · 내 돌 · 세기 · 떨어진 돌이 살아나지 않음을 보고 저장(state = {stones, shot, seq}).
-//       상대 PC 는 shot(처음 자리 · 세기)으로 같은 움직임을 그리고 끝에 stones 로 맞춘다.
-//     당구 4구(v1.61) — bil_shot {room, vx, vy, result:[{id,x,y}], hits:[맞힌 공 id]} : 같은 방식(쏜 사람 PC 가 셈).
+//     알까기 — alk_shot {room, stone, vx, vy} : 서버가 물리를 셈해 끝 자리를 정한다(v1.84 — 예전엔 쏜 사람 PC 가 셈한
+//       result 를 믿었다. 옛 판이 보내는 result 는 보지 않는다). 저장 state = {stones, shot, seq}.
+//       두 PC 는 shot(처음 자리 · 세기)으로 같은 움직임을 그리고 끝에 stones 로 맞춘다.
+//     당구 4구(v1.61) — bil_shot {room, vx, vy, spin} : 같은 방식(v1.84 — result · hits 는 보지 않는다).
 //       state = {balls, score:{b,w}, shot, seq, last:{by, kind, pts}}. 득점(빨강 둘)이면 차례 유지, 파울(상대 수구) −1,
 //       BIL_TARGET 점 먼저 내면 승. spin:[sx, sy](v1.62 당점)을 shot 에 같이 둔다 — 상대 PC 가 같은 회전으로 다시 그린다.
 //   닉네임(v1.63): nick_set {nick} → {nick}(빈 글이면 지움 · 다른 사람이 쓰면 'nick_taken' · 못 쓰는 글 'nick_bad')
@@ -30,16 +32,17 @@
 //   채팅(v1.64): chat_send {room, text} → {message} · chat_list {room} → {room, chat:[…최근 100]}
 //     message = {room, id, from, text, at} — 두 사람만(상대가 들어온 방). 방 채널 · 상대 초대함으로 'chat' 을 보낸다.
 //   방 나가기(v1.64): leave 는 방을 지운다(채팅도 함께 — omok_chat 이 방에 딸려 지워진다). 전적(omok_results)은 남는다.
+//     두는 중에 나가면 상대 승으로 적는다(v1.84 — rules.ts leaveLoses). 닫힘 알림의 winner 로 상대도 안다.
 //   실시간: 판이 바뀌면 방 채널(omok-room-<방 id>)과 상대 초대함으로 'room' 을 보낸다(Realtime 브로드캐스트).
 //   승리 사진: 비공개 저장소(Storage 'omok' 통 · win.jpg — 공개 저장소에는 넣지 않는다)를 이 함수만 읽어 준다.
 //   방 id(무작위 uuid)와 초대함 이름은 이 함수가 확인한 사람에게만 알려 준다. 표는 RLS 로 막아 이 함수만 읽고 쓴다.
 //   접속 표시(v1.68.0 — 회원 목록의 초록 O): 켜 있는 앱이 몇 분마다 알린다.
-//     seen {app, ver, bye?} → {ok}     app = planner | kb. bye 면 지운다(앱을 끌 때). 표 app_online(이메일 · 앱 하나에 한 줄).
+//     seen {app, ver, bye?} → {ok}     app = planner | kb. bye 면 나간 시각을 적는다(앱을 끌 때). 표 app_online(이메일 · 앱 하나에 한 줄).
 //     online                → {online:[{email, app, seen_at}]}   지점장만 · ONLINE_MIN 분 안에 알린 것.
 import { createClient } from "npm:@supabase/supabase-js@2";
 import {
-  alive, alkCheck, alkInit, BIL_CUE, BIL_TARGET, bilCheck, bilInit, bilJudge, bilSpin, cleanChat, cleanNick, doubleThree,
-  five, SIZE,
+  alive, alkInit, alkShot, BIL_CUE, BIL_TARGET, bilInit, bilJudge, bilShot, bilSpin, cleanChat, cleanNick, doubleThree,
+  five, leaveLoses, SIZE,
 } from "./rules.ts";
 
 const SB_URL = Deno.env.get("SUPABASE_URL")!;
@@ -269,18 +272,24 @@ Deno.serve(async (req) => {
     const app = String(b.app || "");
     if (!ONLINE_APPS.has(app)) return json({ error: "app" }, 400);
     if (b.bye) {
-      await db.from("app_online").delete().eq("email", me).eq("app", app);
+      const now = new Date().toISOString();                 // 줄은 남긴다 — 회원 목록의 '마지막 접속'(v1.84)
+      await db.from("app_online").update({ seen_at: now, left_at: now }).eq("email", me).eq("app", app);
     } else {
       await db.from("app_online").upsert({ email: me, app, ver: String(b.ver || "").slice(0, 20),
-        seen_at: new Date().toISOString() }, { onConflict: "email,app" });
+        seen_at: new Date().toISOString(), left_at: null }, { onConflict: "email,app" });
     }
     return json({ ok: true });
   }
   if (act === "online") {
     if (me !== OWNER) return json({ error: "owner" }, 403);
-    const since = new Date(Date.now() - ONLINE_MIN * 60e3).toISOString();
-    const { data } = await db.from("app_online").select("email,app,seen_at").gte("seen_at", since).limit(500);
-    return json({ online: data || [] });
+    const now = Date.now(), since = now - ONLINE_MIN * 60e3;
+    const { data } = await db.from("app_online").select("email,app,seen_at,left_at").order("seen_at", { ascending: false })
+      .limit(1000);
+    const all = data || [];
+    // online = 지금 켜 있는 것(예전 판 PC 가 읽는 모양 그대로) · last = 모두의 마지막 접속(v1.84) · now = 서버 시각
+    return json({ online: all.filter((r) => !r.left_at && new Date(r.seen_at).getTime() >= since)
+      .map(({ email, app, seen_at }) => ({ email, app, seen_at })),
+      last: all.map(({ email, app, seen_at }) => ({ email, app, seen_at })), now: new Date(now).toISOString() });
   }
   if (act === "list") return json({ rooms: await myRooms(me) });
   if (act === "trophy") {
@@ -344,9 +353,11 @@ Deno.serve(async (req) => {
   if (act === "leave") {
     // 방을 지운다(v1.64) — 채팅도 함께 지워진다. 두 사람 · 초대받은 사람에게 '닫힘' 을 알린다.
     if (!isPlayer) return json({ error: "not_yours" }, 403);
+    const winner = leaveLoses(r, me, Date.now()) ? (me === r.host ? r.guest : r.host) : null;      // 지고 있을 때 나가 패배를 없애지 못하게
+    if (winner) await finish({ ...r, winner });
     const { error } = await db.from("omok_rooms").delete().eq("id", r.id);
     if (error) return json({ error: "leave" }, 500);
-    await announce({ ...r, status: "closed", invited: [], updated_at: new Date().toISOString() }, r.invited || []);
+    await announce({ ...r, status: "closed", invited: [], winner, updated_at: new Date().toISOString() }, r.invited || []);
     return json({ ok: true });
   }
 
@@ -404,7 +415,7 @@ Deno.serve(async (req) => {
     if (c !== r.turn) return json({ error: "turn" }, 409);
     const st = (r.state && Array.isArray(r.state.stones)) ? r.state.stones : alkInit();
     const vx = Number(b.vx), vy = Number(b.vy), stone = Number(b.stone);
-    const after = alkCheck(st, c, stone, vx, vy, b.result);
+    const after = alkShot(st, c, stone, vx, vy);
     if (!after) return json({ error: "shot" }, 400);
     const o = c === "b" ? "w" : "b";
     const mineLeft = alive(after, c), oppLeft = alive(after, o);
@@ -429,7 +440,7 @@ Deno.serve(async (req) => {
     const st0 = r.state || fresh("carom");
     const balls = Array.isArray(st0.balls) && st0.balls.length === 4 ? st0.balls : bilInit();
     const vx = Number(b.vx), vy = Number(b.vy);
-    const chk = bilCheck(balls, c, vx, vy, b.result, b.hits);
+    const chk = bilShot(balls, c, vx, vy, b.spin);
     if (!chk) return json({ error: "shot" }, 400);
     const j = bilJudge(chk.hits, c);
     const score = { b: Number(st0.score?.b || 0), w: Number(st0.score?.w || 0) };

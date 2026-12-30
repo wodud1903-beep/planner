@@ -252,8 +252,26 @@ class TaskAlarm:
 BROKEN: list = []
 
 
-def _recover(path: Path):
-    """깨진 목록 파일 — 따로 남겨 두고(…broken-시각), 가장 최근의 멀쩡한 백업으로 되살린다 → 목록 | None.
+def _sync_now() -> str:
+    """동기화가 견주는 시각(UTC · 구글 시각으로 보정) — itemsync 와 같은 꼴."""
+    from . import itemsync
+    return itemsync.now()
+
+
+def _read_text(path) -> str:
+    """파일 글 — 백신 · 원드라이브가 잠깐 붙잡고 있으면 몇 번 다시 읽는다."""
+    import time as _t
+    for i in range(5):
+        try:
+            return Path(path).read_text(encoding="utf-8")
+        except PermissionError:
+            if i == 4:
+                raise
+            _t.sleep(0.05 * (i + 1))
+
+
+def _recover(path: Path, kind=list):
+    """깨진 파일(목록 · 설정) — 따로 남겨 두고(…broken-시각), 가장 최근의 멀쩡한 백업으로 되살린다 → 내용 | None.
 
     예전엔 깨지면 조용히 빈 목록으로 열고, 다음 저장이 빈 것으로 덮어 할일·알람이 통째 사라졌다.
     """
@@ -274,7 +292,7 @@ def _recover(path: Path):
             arr = json.loads(f.read_text(encoding="utf-8"))
         except Exception:
             continue
-        if isinstance(arr, list):
+        if isinstance(arr, kind):
             restored, when, src = arr, f.name[: -len("_" + path.name)], f
             break
     if restored is not None:
@@ -293,7 +311,9 @@ def load_list(path: Path, cls):
     if not path.exists():
         return []
     try:
-        arr = json.loads(path.read_text(encoding="utf-8"))
+        arr = json.loads(_read_text(path))
+    except OSError:
+        return []                   # 잠깐 못 읽었을 뿐 — 깨진 것으로 치우지 않는다(저장은 디스크의 항목을 지킨다)
     except Exception:
         arr = _recover(path)
         if arr is None:
@@ -443,6 +463,8 @@ class AppSettings:
     kb_favs: list = field(default_factory=list)
     # 공용 파일(plan_cfg.json)에 적혀 있던 PC 전용 칸 값(v1.65.0) — 저장할 때 공용 값을 지키려고
     _shared_pc: dict = field(default_factory=dict, repr=False, compare=False)
+    # 읽었을 때(마지막 저장 때)의 모습(v1.82) — {"path": 파일, "j": 칸 값}. 저장할 때 '여기서 바꾼 칸' 을 안다
+    _base: dict = field(default_factory=dict, repr=False, compare=False)
 
     def to_json(self) -> dict:
         return {
@@ -550,14 +572,21 @@ class AppSettings:
     @classmethod
     def load(cls, path: Path) -> "AppSettings":
         s = cls()
+        # 아직 없거나 못 읽었어도 '기본값에서 시작했다' 고 적어 둔다 — 저장할 때 여기서 바꾼 칸만 쓰게(v1.82)
+        s._base = {"path": str(path), "j": s.to_json()}
         if not path.exists():
             return s
         try:
-            o = json.loads(path.read_text(encoding="utf-8"))
+            o = json.loads(_read_text(path))
+            if not isinstance(o, dict):
+                raise ValueError("설정 파일 모양이 다르다")
+        except OSError:
+            return s                             # 잠깐 못 읽었을 뿐(백신 등) — 파일은 그대로 둔다
         except Exception:
-            return s
-        if not isinstance(o, dict):
-            return s
+            # 깨졌다(v1.82) — 할일 · 알람처럼 백업에서 되살린다. 예전엔 기본값으로 열고 다음 저장이 덮었다
+            o = _recover(Path(path), dict)
+            if o is None:
+                return s
         s._shared_pc = {k: o[k] for k in cls.PC_KEYS if k in o}
         if Path(path).name == "plan_cfg.json":
             pc = cls._read_pc(path)
@@ -649,7 +678,61 @@ class AppSettings:
         s.monthly_last = str(o.get("monthlyLast") or "")
         favs = o.get("kbFavs")
         s.kb_favs = [str(x) for x in favs if str(x).strip()] if isinstance(favs, list) else []
+        # 공용 파일에 적는 모습으로(PC 전용 칸은 공용 값) — save 가 견준다
+        s._base = {"path": str(path), "j": {**s.to_json(), **s._shared_pc}}
         return s
+
+    # ------------------------------------------------------------ 저장(v1.82 — 칸마다 바꾼 때)
+    # 예전엔 메뉴를 접거나 탭 순서만 바꿔도 파일 전체를 다시 써서, 아직 받지 않은 다른 PC 의 변경(안내 멘트 ·
+    # 만기 개월 …)을 이 PC 의 옛 값이 '더 최신' 으로 덮었다. 이제
+    #   · 이 화면에서 바꾼 칸만 쓴다(그사이 동기화로 들어온 다른 칸은 파일 값을 지킨다),
+    #   · 바꾼 칸마다 때를 keyAt 에 적는다 — 합칠 때 칸마다 나중에 바꾼 쪽이 이긴다(sync.merge_cfg),
+    #   · 달라진 것이 없으면 파일을 다시 쓰지 않는다,
+    #   · 이 판이 모르는 칸(더 새 판이 적은 것)은 그대로 둔다.
+    KEY_AT = "keyAt"
+    DEAD_KEYS = ("autoRules",)          # 없앤 기능의 칸 — 지우고, autoOn 은 늘 '끔' 으로(옛 판이 다시 켜지 않게)
+
+    @classmethod
+    def _read_raw(cls, path: Path):
+        """설정 파일 그대로 → dict | None(없거나 깨짐)."""
+        try:
+            o = json.loads(_read_text(path))
+        except FileNotFoundError:
+            return None
+        except ValueError:
+            return None
+        return o if isinstance(o, dict) else None        # (그 밖의 읽기 실패는 그대로 — save 가 쓰지 않는다)
+
+    def _merge_save(self, path: Path, j: dict):
+        """적을 내용(dict) 또는 None(달라진 것이 없다). j = 공용 파일에 적을 이 화면의 값."""
+        disk = self._read_raw(path)
+        mine = self._base.get("j") if self._base.get("path") == str(path) else None
+        now = _sync_now()
+        if disk is None:
+            # 새 파일 — 기본값과 다른 칸만 '바꾼 때' 를 적는다(새 PC 의 기본값이 계정 설정을 덮지 않게)
+            dflt = AppSettings().to_json()
+            out = dict(j)
+            out[self.KEY_AT] = {k: now for k, v in j.items() if v != dflt.get(k)}
+            return out
+        at = disk.get(self.KEY_AT)
+        at = {str(k): str(v) for k, v in at.items() if v} if isinstance(at, dict) else {}
+        out = {k: v for k, v in disk.items() if k not in self.DEAD_KEYS}
+        changed = out.get("autoOn", False) is not False
+        out["autoOn"] = False
+        for k, v in j.items():
+            if mine is not None and v == mine.get(k):
+                if k not in disk:
+                    out[k] = v                   # 파일에 아직 없던 칸 — 채우기만(바꾼 것이 아니다)
+                continue
+            if k in disk and disk[k] == v:
+                continue                         # 이미 같은 값
+            out[k] = v
+            at[k] = now
+            changed = True
+        if not changed:
+            return None
+        out[self.KEY_AT] = at
+        return out
 
     def save(self, path: Path) -> None:
         j = self.to_json()
@@ -667,8 +750,10 @@ class AppSettings:
                 self._write_pc(path, pc)
             self._shared_pc = {k: j[k] for k in self.PC_KEYS if k in j}
         try:
-            config.atomic_write(
-                path, json.dumps(j, ensure_ascii=False, indent=2))
+            out = self._merge_save(Path(path), j)
+            if out is not None:
+                config.atomic_write(path, json.dumps(out, ensure_ascii=False, indent=2))
+            self._base = {"path": str(path), "j": dict(j)}
         except Exception:
             pass
 

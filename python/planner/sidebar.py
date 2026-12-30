@@ -141,6 +141,14 @@ class Sidebar(QFrame):
         self.lbl_account.setWordWrap(True)
         self.lbl_account.setContentsMargins(4, 2, 0, 0)
         v.addWidget(self.lbl_account)
+        # 동기화가 잇달아 안 될 때만 보인다(v1.82) — "동기화 안 됨 · 마지막 성공 14:20"
+        self.lbl_sync = QLabel("")
+        self.lbl_sync.setObjectName("sidesync")
+        self.lbl_sync.setWordWrap(True)
+        self.lbl_sync.setContentsMargins(4, 2, 0, 0)
+        self.lbl_sync.hide()
+        self._sync_note = ""
+        v.addWidget(self.lbl_sync)
         v.addSpacing(12)
 
         self.btn_primary = QPushButton("할일 추가")
@@ -257,6 +265,18 @@ class Sidebar(QFrame):
     def is_collapsed(self) -> bool:
         return self._collapsed
 
+    def set_sync_note(self, text: str, tip: str = "") -> None:
+        """계정 아래 한 줄 경고. "" 이면 지운다. 접힌 메뉴에서는 ⚠ 만 보인다."""
+        self._sync_note = text or ""
+        self.lbl_sync.setToolTip((text + "\n" + tip) if text and tip else text or "")
+        self._paint_sync()
+
+    def _paint_sync(self) -> None:
+        t = self._sync_note
+        self.lbl_sync.setText("" if not t else "⚠" if self._collapsed else "⚠ " + t)
+        self.lbl_sync.setAlignment(Qt.AlignCenter if self._collapsed else Qt.AlignLeft)
+        self.lbl_sync.setVisible(bool(t))
+
     def set_collapsed(self, on: bool) -> None:
         on = bool(on)
         changed = on != self._collapsed
@@ -265,6 +285,7 @@ class Sidebar(QFrame):
         for w in (self.lbl_title, self.lbl_account, self.lbl_menu,
                   self.btn_ver, self.chk_startup):
             w.setVisible(not on)
+        self._paint_sync()
         self.btn_primary.setText("" if on else "할일 추가")
         for b in (self.btn_calendar, self.btn_settings, self.btn_members, self.btn_settle):
             b.setText("" if on else b.property("full_text"))

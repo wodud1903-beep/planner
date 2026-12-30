@@ -23,6 +23,13 @@
 ## 지킬 것
 - **시트 · 공통 자료를 쓸 때는 바뀐 칸만, 쓰기 직전에 다시 읽고**(v1.80): 고객은 `sheets.update_row(expect=)` ·
   `claim_uid`(고객ID 는 시트에 정말 없을 때만 새로), 공통 업무자료는 `kb_shared.merge`. '못 읽음' 을 '없음' 으로 보지 않는다.
+- **설정(plan_cfg.json)은 칸마다 바꾼 때(`keyAt`)로 맞춘다**(v1.82): 저장은 `AppSettings.save` 만 쓴다(이 화면에서 바꾼 칸만
+  적고 파일의 다른 칸은 지킨다). 동기화 뒤 화면 다시 읽기는 `MainWindow._when_free` 로 — 고치는 창이 열려 있으면 닫힌 뒤에.
+- 폰 웹(web/js)에는 정규식 뒤돌아보기 `(?<!…)` · `(?<=…)` 를 쓰지 않는다(v1.83) — 아이폰 iOS 16.3 이하에서 앱 전체가 흰 화면이 된다.
+  목록의 것은 번호가 아니라 자료 · 이름으로 기억한다. 알림 서버가 볼 시트는 `appdata.js pickSettings` 한 곳에서만 고른다.
+- 직원 정산 저장은 처음 받은 때의 판을 함께 보내는 길로만(v1.84 — 남이 먼저 고쳤으면 서버가 'conflict', 묻고 나서 덮는다).
+- 미니게임 결과는 **서버가 셈한다**(v1.84): 규칙 · 물리를 고치면 PC(`omok.py` · `alkkagi.py` · `carom.py`)와 서버
+  `supabase/functions/omok/rules.ts` 를 같이 고친다 — `verify_v184_games.py` 가 두 쪽 셈을 견주고, `omok_server/` 가 서버를 가짜 DB 로 돌린다.
 - `kbsearch/web/vercel.json` 은 main 과 업무자료검색 브랜치에 **똑같이** 둔다 — main 에서 업무자료검색 웹이 배포되지 않게 막는 파일이다
   (지우면 일정관리기를 올릴 때마다 Vercel 실패 메일이 온다. main 의 `kbsearch/web` 에는 이 파일만 둔다).
 - 저장소는 공개 — 토큰 · 비밀번호 · 개인 정보는 넣지 않는다. 검사 자료는 지어낸 것만.

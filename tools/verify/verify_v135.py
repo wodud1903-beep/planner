@@ -147,7 +147,8 @@ ok("로그인 전: 점 없이 '로그인 필요'", w.lbl_gdot.isHidden() and "�
 # ---------------------------------------------------------------- D4
 print("\n[D4] 내 할일 — 체크하면 완료 · 수정·삭제는 마우스를 올렸을 때만")
 heads = [b.text() for b in w.card_todo.findChildren(QPushButton)]
-ok("카드 머리에는 [＋ 할일 추가] 만", heads == [w.btn_todo_add.text()], heads)
+ok("카드 머리에는 [＋ 할일 추가] 만([지난 할일 더 보기] 는 있을 때만 표 아래에)",
+   heads == [w.btn_todo_add.text(), w.btn_todo_old.text()] and w.btn_todo_old.isHidden(), heads)
 ok("첫 칸 이름이 '완료'", w.tbl_todo.horizontalHeaderItem(0).text() == "완료")
 w.gtasks = []
 w.todos = [TodoItem(title="체크로 끝낼 일", run_date=T), TodoItem(title="남길 일", run_date=T),
