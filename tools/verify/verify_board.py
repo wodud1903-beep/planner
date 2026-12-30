@@ -113,7 +113,8 @@ calls = []
 _ur = sheets.update_row
 
 
-def fake_update(auth, sid, sname, rown, values, name="", uid=""):
+def fake_update(auth, sid, sname, rown, values, name="", uid="", expect=None):
+    assert expect and expect.get("status") == "발주", expect      # 그 사이 바뀌었는지 견줄 값(v1.80)
     calls.append((rown, values, name, uid))
     time.sleep(0.1)
     return rown

@@ -16,7 +16,7 @@ import { serve } from "./serve.mjs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { readFileSync, readdirSync, statSync, existsSync, mkdirSync } from "node:fs";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 
 const WEB = join(dirname(fileURLToPath(import.meta.url)), "..");
 let fails = 0;
@@ -24,6 +24,52 @@ const ok = (name, cond, extra = "") => {
   console.log((cond ? "  OK  " : "  ** FAIL **  ") + name + (extra ? "  " + extra : ""));
   if (!cond) fails++;
 };
+
+// ---------------------------------------------------------------- 나눠 돌리기(v1.80)
+// 절이 서른이 넘어 한 줄로 돌리면 3분이 넘는다. 서로 상관없는 절을 다섯 묶음으로 나눠 함께 돌린다 —
+// 묶음마다 브라우저 · 서버(포트)가 따로다. 절을 하나만 보고 싶으면 WEB_ONLY=21,23 처럼 적는다.
+const PARTS = 5;
+// 재 본 시간(초) — 안 적은 절은 3 으로 본다. WEB_TIME=1 이면 절마다 걸린 시간을 적는다
+const HEAVY = { 28: 75, 27: 16, 9: 8, 11: 9, "11-2": 9, 14: 9, 21: 13, "4-4": 9, "4-5": 6, 32: 9, 19: 8, 24: 6, 20: 5, 30: 9, 34: 10, 35: 22 };
+const MAIN = ["3", "4", "4-2", "5", "6", "7", "8"];
+const PART = Number(process.env.WEB_PART || 0);
+if (!PART && !process.env.WEB_ONLY) {
+  const me = fileURLToPath(import.meta.url);
+  const runs = await Promise.all(Array.from({ length: PARTS }, (_, k) => new Promise((done) => {
+    const c = spawn(process.execPath, [me], { env: { ...process.env, WEB_PART: String(k + 1) } });
+    let out = "";
+    c.stdout.on("data", (d) => { out += d; });
+    c.stderr.on("data", (d) => { out += d; });
+    c.on("close", (code) => done({ code, out }));
+  })));
+  for (const x of runs) console.log(x.out);
+  const bad = runs.reduce((n, x) => n + (x.out.match(/\*\* (FAIL|페이지 오류) \*\*/g) || []).length, 0);
+  const died = runs.filter((x) => x.code).length;
+  console.log(bad || died ? `${bad}건 실패${died ? ` · ${died}묶음이 끝까지 못 갔거나 실패` : ""}` : "전부 통과 (묶음마다)");
+  process.exit(bad || died ? 1 : 0);
+}
+const PORT = 8123 + PART;
+const SECTIONS = [...readFileSync(fileURLToPath(import.meta.url), "utf-8").matchAll(/^if \(mine\("([\d-]+)"\)\)/gm)]
+  .map((m) => m[1]);
+const TEAM = new Map();                       // 절 → 묶음. 무거운 절부터 가장 한가한 묶음에
+{
+  const load = Array(PARTS).fill(0);
+  const w = (n) => HEAVY[n] || 3;
+  for (const n of MAIN) { TEAM.set(n, 1); load[0] += w(n); }
+  for (const n of SECTIONS.filter((x) => !MAIN.includes(x)).sort((a, b) => w(b) - w(a))) {
+    const k = load.indexOf(Math.min(...load));
+    TEAM.set(n, k + 1);
+    load[k] += w(n);
+  }
+}
+let _t = Date.now(), _sec = "";
+const lap = (n) => { if (_sec && process.env.WEB_TIME) console.log(`  @${_sec} ${((Date.now() - _t) / 1000).toFixed(1)}`); _sec = n; _t = Date.now(); };
+const ONLY = (process.env.WEB_ONLY || "").split(",").filter(Boolean);
+function mine(n) {
+  const go = ONLY.length ? ONLY.includes(n) || (MAIN.includes(n) && ONLY.some((x) => MAIN.includes(x))) : TEAM.get(n) === PART;
+  if (go) lap(n);
+  return go;
+}
 
 // ---------------------------------------------------------------- 정적 검사
 console.log("\n[1] 경로 — Pages 는 /planner/ 하위다");
@@ -64,7 +110,8 @@ const notPre = texts.filter((f) => !pre.includes(f) && !SELF.has(f));
 ok("모든 파일이 프리캐시에 올라 있다", notPre.length === 0, notPre.join(", "));
 
 // ---------------------------------------------------------------- 브라우저
-const s = await serve(WEB, { port: 8123, build: "A" });
+const s = await serve(WEB, { port: PORT, build: "A" });
+let ctx, p, s2 = s;             // [3]~[8] 은 한 화면을 이어 쓴다(그래서 늘 같은 묶음에서 돈다)
 const browser = await chromium.launch();
 // 물리지 않은 구글 API 는 빈 답(200 {})으로 — 진짜 구글로 나가면 가짜 토큰이라 401 이
 // 오고, 앱은 401 을 받으면 **토큰을 버리고** 새로 받으므로(그래야 맞다) 검사가 엉뚱하게
@@ -102,12 +149,13 @@ async function page(ctx) {
   return p;
 }
 
+if (mine("3")) {
 console.log("\n[3] 뜬다 · 화면이 그려진다");
-let ctx = await browser.newContext();
+ctx = await browser.newContext();
 // 진짜 구글 로그인 스크립트는 막는다 — 받아지는 날엔 조용한 로그인 시도가 창을
 // 띄우고 몇 초씩 잡아먹어 화면 검사가 들쭉날쭉했다(다른 절들도 이렇게 막는다).
 await ctx.route("**/accounts.google.com/**", (r) => r.abort());
-let p = await page(ctx);
+p = await page(ctx);
 const reqs = [];
 p.on("request", (r) => reqs.push(r.url()));
 await p.goto(s.url, { waitUntil: "networkidle" });
@@ -125,7 +173,9 @@ const b404 = reqs.filter((u) => u.startsWith("http://localhost") && !u.includes(
 const statuses = await Promise.all(b404.map(async (u) => (await p.request.get(u)).status()));
 ok("불러온 파일이 전부 200 이다",
    statuses.every((x) => x === 200), statuses.filter((x) => x !== 200).join(","));
+}
 
+if (mine("4")) {
 console.log("\n[4] 로그인 없이도 화면이 산다");
 await p.click("#infobtn");
 await p.waitForTimeout(400);
@@ -138,9 +188,10 @@ ok("첫 절이 펼쳐져 있다", await p.locator("#clog details[open]").count()
 // 변경 이력은 "· 한 줄에 한 가지" 형식이다(■ 소제목은 쓰지 않는다 — CHANGELOG 맨 위 규칙).
 ok("첫 절에 한 줄 요약이 보인다",
    ((await p.locator("#clog details[open]").textContent()) || "").includes("·"));
+}
 
-console.log("\n[4-2] 주소만 치면 늘 일정 화면 — 마지막에 보던 화면으로 가지 않는다");
-{
+if (mine("4-2")) {
+  console.log("\n[4-2] 주소만 치면 늘 일정 화면 — 마지막에 보던 화면으로 가지 않는다");
   const pR = await page(ctx);
   await pR.goto(s.url, { waitUntil: "networkidle" });
   ok("정보 화면을 본 뒤에도 주소만 치면 일정 화면이다",
@@ -155,8 +206,8 @@ console.log("\n[4-2] 주소만 치면 늘 일정 화면 — 마지막에 보던 
   await pR.close();
 }
 
-console.log("\n[4-3] 테마 — 정보 탭에서 고른다");
-{
+if (mine("4-3")) {
+  console.log("\n[4-3] 테마 — 정보 탭에서 고른다");
   // 폰이 다크 설정인 경우로 연다 — 자동/직접 고름의 차이가 드러난다
   const cT = await browser.newContext({ colorScheme: "dark", viewport: { width: 412, height: 900 } });
   const pT = await page(cT);
@@ -213,8 +264,8 @@ console.log("\n[4-3] 테마 — 정보 탭에서 고른다");
   await cT.close();
 }
 
-console.log("\n[4-4] 예전 방식(로그인 서버 설정 전·503) — 1시간마다 끊기지 않게");
-{
+if (mine("4-4")) {
+  console.log("\n[4-4] 예전 방식(로그인 서버 설정 전·503) — 1시간마다 끊기지 않게");
   const cL = await browser.newContext({ viewport: { width: 412, height: 900 } });
   // 구글 로그인 라이브러리를 가짜로 끼운다 — 부를 때 어떤 prompt 를 줬는지 적어 둔다
   await cL.addInitScript(() => {
@@ -298,8 +349,8 @@ console.log("\n[4-4] 예전 방식(로그인 서버 설정 전·503) — 1시간
   await cL.close();
 }
 
-console.log("\n[4-5] 서버 로그인(jyplanner) — 한 번 로그인하면 팝업 없이 계속");
-{
+if (mine("4-5")) {
+  console.log("\n[4-5] 서버 로그인(jyplanner) — 한 번 로그인하면 팝업 없이 계속");
   // 로그인 서버(api/auth/*)를 가짜로 물린다. 실제 서버 함수는 verify_api.mjs 가 본다.
   const cS = await browser.newContext({ viewport: { width: 412, height: 900 } });
   const calls = [];
@@ -405,13 +456,16 @@ console.log("\n[4-5] 서버 로그인(jyplanner) — 한 번 로그인하면 팝
   await cS.close();
 }
 
+if (mine("5")) {
 console.log("\n[5] 자료검색 — 로그인 전에도 빈 화면이 아니다");
 await p.click('nav.tabs a[data-tab="/kb"]');
 await p.waitForTimeout(300);
 ok("검색창이 있다", (await p.locator("#kbq").count()) === 1);
 ok("탭 표시가 자료로 옮겨간다",
    (await p.locator('nav.tabs a[data-tab="/kb"][aria-current="page"]').count()) === 1);
+}
 
+if (mine("6")) {
 console.log("\n[6] 서비스워커 — 켤 때 자동으로 새 판을 집는다");
 await p.waitForFunction(() => navigator.serviceWorker.controller !== null, null, { timeout: 8000 })
   .catch(() => {});
@@ -422,7 +476,7 @@ ok("빌드 이름이 붙은 캐시가 하나다",
    cachesA.length === 1 && cachesA[0] === "app-A", cachesA.join(","));
 // 배포를 바꾼 척하고 다시 연다
 await s.close();
-const s2 = await serve(WEB, { port: 8123, build: "B" });
+s2 = await serve(WEB, { port: PORT, build: "B" });
 const reqB = [];
 p.on("request", (r) => reqB.push(r.url()));
 await p.evaluate(() => { /* 만진 적 없음으로 되돌린다 */ });
@@ -432,7 +486,9 @@ await p.waitForFunction(async () => (await caches.keys()).includes("app-B"),
 const cachesB = await p.evaluate(() => caches.keys());
 ok("새 빌드 캐시로 갈아탄다", cachesB.includes("app-B"), cachesB.join(","));
 ok("옛 캐시는 지워진다", !cachesB.includes("app-A"), cachesB.join(","));
+}
 
+if (mine("7")) {
 console.log("\n[7] 오프라인에서도 뜬다");
 await ctx.setOffline(true);
 await p.reload({ waitUntil: "domcontentloaded" }).catch(() => {});
@@ -440,9 +496,10 @@ await p.waitForTimeout(600);
 ok("오프라인에서 화면이 그려진다",
    (await p.locator("nav.tabs a").count()) === 6);
 await ctx.setOffline(false);
+}
 
-console.log("\n[9] 고객관리 — 가짜 시트를 물려 화면 전체를 돌려 본다");
-{
+if (mine("9")) {
+  console.log("\n[9] 고객관리 — 가짜 시트를 물려 화면 전체를 돌려 본다");
   // 구글에 실제로 못 가므로 (a) 토큰을 미리 넣어 두고 (b) 시트 API 를 가로챈다.
   // 그래야 목록 → 검색 → 상세 → 멘트 복사까지 진짜 코드로 확인할 수 있다.
   const ctx3 = await browser.newContext({ viewport: { width: 412, height: 900 } });
@@ -497,13 +554,16 @@ console.log("\n[9] 고객관리 — 가짜 시트를 물려 화면 전체를 돌
   await ctx3.route("**/sheets.googleapis.com/**", (r) => {
     const u = decodeURIComponent(r.request().url());
     seen.push(u);
+    if (/!R\d+:R\d+/.test(u)) {                 // 안내멘트 — 고객명(B)과 같이 읽는다(v1.80)
+      const rn = Number(u.match(/!R(\d+):/)[1]);
+      return r.fulfill({ json: { valueRanges: [{ values: [[(SHEET[rn - 1] || [])[1] || ""]] }, { values: [[MENT]] }] } });
+    }
     if (u.includes("batchGet")) {
       return r.fulfill({ json: { valueRanges: [
         { values: SHEET.map((x) => x.slice(0, 17)) },
         { values: SHEET.map(() => []) },
       ] } });
     }
-    if (/!R\d+:R\d+/.test(u)) return r.fulfill({ json: { values: [[MENT]] } });
     // V열 — PC 가 적은 첨부 서류 목록(앱 전용 숨김 칸)
     if (/!V\d+:V\d+/.test(u)) {
       return r.fulfill({ json: { values: [[JSON.stringify({ uid: "", files: [
@@ -613,8 +673,8 @@ console.log("\n[9] 고객관리 — 가짜 시트를 물려 화면 전체를 돌
   await ctx3.close();
 }
 
-console.log("\n[10] 탭 이름이 틀렸을 때 — 400 을 사람이 고칠 수 있게 알려 주나");
-{
+if (mine("10")) {
+  console.log("\n[10] 탭 이름이 틀렸을 때 — 400 을 사람이 고칠 수 있게 알려 주나");
   const ctx4 = await browser.newContext({ viewport: { width: 412, height: 900 } });
   await seed(ctx4, { account: "me@example.com",
                      sheet: { id: "1L6UwkuywIEAffPvQX9GWwsP8Ix_6fP8uakNFfV1iAm8",
@@ -660,8 +720,8 @@ console.log("\n[10] 탭 이름이 틀렸을 때 — 400 을 사람이 고칠 수
   await ctx4.close();
 }
 
-console.log("\n[11] 서류 — 드라이브를 물려 폴더·파일·보기를 돌려 본다");
-{
+if (mine("11")) {
+  console.log("\n[11] 서류 — 드라이브를 물려 폴더·파일·보기를 돌려 본다");
   const ctx5 = await browser.newContext({ viewport: { width: 412, height: 900 } });
   await ctx5.addInitScript(() => {
     sessionStorage.setItem("planner.tok", JSON.stringify({
@@ -782,8 +842,8 @@ console.log("\n[11] 서류 — 드라이브를 물려 폴더·파일·보기를 
   await ctx5.close();
 }
 
-console.log("\n[11-2] 자료 첨부(그림·PDF) — 보이고, 크게 보고, 폰 공유 창으로 보낸다");
-{
+if (mine("11-2")) {
+  console.log("\n[11-2] 자료 첨부(그림·PDF) — 보이고, 크게 보고, 폰 공유 창으로 보낸다");
   const cK = await browser.newContext({ viewport: { width: 412, height: 900 } });
   await cK.addInitScript(() => {
     sessionStorage.setItem("planner.tok", JSON.stringify({
@@ -936,8 +996,8 @@ console.log("\n[11-2] 자료 첨부(그림·PDF) — 보이고, 크게 보고, �
   await cK.close();
 }
 
-console.log("\n[12] 펼친 화면 — 머리말이 옆으로 서지 않는다 · 경계선을 끌 수 있다");
-{
+if (mine("12")) {
+  console.log("\n[12] 펼친 화면 — 머리말이 옆으로 서지 않는다 · 경계선을 끌 수 있다");
   const ctx6 = await browser.newContext({ viewport: { width: 1000, height: 1100 } });
   await ctx6.addInitScript(() => {
     sessionStorage.setItem("planner.tok", JSON.stringify({
@@ -1031,8 +1091,8 @@ console.log("\n[12] 펼친 화면 — 머리말이 옆으로 서지 않는다 ·
   await ctx6.close();
 }
 
-console.log("\n[13] PDF — 한 장씩 그림으로 그려 아래로 이어 붙이는지");
-{
+if (mine("13")) {
+  console.log("\n[13] PDF — 한 장씩 그림으로 그려 아래로 이어 붙이는지");
   // pdf.js 는 CDN 에서 받는다. 이 컨테이너의 크로미움은 바깥으로 TLS 를 못 맺으므로
   // 미리 받아 둔 같은 파일을 물려서 **진짜 pdf.js 로** 그려 본다.
   // (없으면 이 묶음은 건너뛴다 — 검사가 통신에 매달리면 안 된다)
@@ -1118,8 +1178,8 @@ console.log("\n[13] PDF — 한 장씩 그림으로 그려 아래로 이어 붙�
   }
 }
 
-console.log("\n[14] 일정 / 할일");
-{
+if (mine("14")) {
+  console.log("\n[14] 일정 / 할일");
   // ⚠️ 한국 시간으로 돌린다. 이 컨테이너는 UTC 라 그냥 두면 14:30(+09:00) 이
   //    05:30 으로 보이고, 종일 일정이 전날로 밀리는지도 확인할 수 없다.
   const ctx8 = await browser.newContext({
@@ -1252,8 +1312,8 @@ console.log("\n[14] 일정 / 할일");
   await ctx8.close();
 }
 
-console.log("\n[15] 수당계산기");
-{
+if (mine("15")) {
+  console.log("\n[15] 수당계산기");
   const ctx9 = await browser.newContext({
     viewport: { width: 412, height: 900 },
     timezoneId: "Asia/Seoul", locale: "ko-KR" });
@@ -1340,8 +1400,8 @@ console.log("\n[15] 수당계산기");
   await ctx9.close();
 }
 
-console.log("\n[16] 수당율 탭이 없을 때 — 앱에 든 기본 표로 계산되나");
-{
+if (mine("16")) {
+  console.log("\n[16] 수당율 탭이 없을 때 — 앱에 든 기본 표로 계산되나");
   const ctxA = await browser.newContext({
     viewport: { width: 412, height: 900 }, timezoneId: "Asia/Seoul", locale: "ko-KR" });
   await ctxA.addInitScript(() => {
@@ -1374,8 +1434,8 @@ console.log("\n[16] 수당율 탭이 없을 때 — 앱에 든 기본 표로 계
   await ctxA.close();
 }
 
-console.log("\n[17] 시트 주소를 안 정했을 때 · 계정이 바뀌었을 때");
-{
+if (mine("17")) {
+  console.log("\n[17] 시트 주소를 안 정했을 때 · 계정이 바뀌었을 때");
   // (가) 기본 주소를 없앴으므로, 아무것도 안 정한 상태면 넣으라고 해야 한다.
   //      예전엔 여기에 특정인의 시트 주소가 박혀 있어서, 다른 직원이 자기
   //      계정으로 로그인해도 남의 고객 목록이 그대로 열렸다.
@@ -1467,8 +1527,8 @@ console.log("\n[17] 시트 주소를 안 정했을 때 · 계정이 바뀌었을
   await ctxC.close();
 }
 
-console.log("\n[18] 넓은 화면에서 서류가 지나치게 커지지 않는다");
-{
+if (mine("18")) {
+  console.log("\n[18] 넓은 화면에서 서류가 지나치게 커지지 않는다");
   const ctxD = await browser.newContext({ viewport: { width: 1600, height: 1000 } });
   await seed(ctxD, { account: "me@example.com", driveFolder: "1AbCdEfGhIjKlMnOpQrStUvWxYz01234" });
   await ctxD.addInitScript(() => {
@@ -1516,8 +1576,8 @@ console.log("\n[18] 넓은 화면에서 서류가 지나치게 커지지 않는�
   await ctxD.close();
 }
 
-console.log("\n[19] 설정이 계정을 따라다니는지 (드라이브 앱 전용 폴더)");
-{
+if (mine("19")) {
+  console.log("\n[19] 설정이 계정을 따라다니는지 (드라이브 앱 전용 폴더)");
   // 이 기기에는 아무것도 없다. 그런데 PC 앱이 올려 둔 설정이 계정에 있다.
   // → 폰에서 아무것도 입력하지 않아도 그대로 쓸 수 있어야 한다.
   const ctxE = await browser.newContext({ viewport: { width: 412, height: 900 } });
@@ -1626,8 +1686,8 @@ console.log("\n[19] 설정이 계정을 따라다니는지 (드라이브 앱 전
   await ctxE.close();
 }
 
-console.log("\n[20] 주간 요약 — 폰에서");
-{
+if (mine("20")) {
+  console.log("\n[20] 주간 요약 — 폰에서");
   const ctxF = await browser.newContext({
     viewport: { width: 412, height: 900 }, timezoneId: "Asia/Seoul", locale: "ko-KR",
     permissions: ["clipboard-read", "clipboard-write"] });
@@ -1743,8 +1803,8 @@ console.log("\n[20] 주간 요약 — 폰에서");
   await ctxF.close();
 }
 
-console.log("\n[21] 폰에서 고객 고치기 — 시트를 망가뜨리지 않는지");
-{
+if (mine("21")) {
+  console.log("\n[21] 폰에서 고객 고치기 — 시트를 망가뜨리지 않는지");
   const ctxG = await browser.newContext({
     viewport: { width: 412, height: 900 }, timezoneId: "Asia/Seoul", locale: "ko-KR" });
   await seed(ctxG, { account: "me@example.com",
@@ -1765,6 +1825,7 @@ console.log("\n[21] 폰에서 고객 고치기 — 시트를 망가뜨리지 않
      "신차", "1588-1111", "1588-2222"],
   ];
   const writes = [];
+  let mentRow = ["", ""];
   let rowNow = () => SHEET[1];
   await ctxG.route("**/accounts.google.com/**", (r) => r.abort());
   await ctxG.route("**/www.googleapis.com/**", (r) => r.fulfill({ json: { files: [] } }));
@@ -1777,7 +1838,10 @@ console.log("\n[21] 폰에서 고객 고치기 — 시트를 망가뜨리지 않
     }
     if (u.includes("batchGet")) {
       // 한 줄만 묻는 경우(저장 직전 확인)와 전체 목록을 갈라 준다
+      const mr = /!R\d+:R\d+/.test(u);
+      if (mr) return r.fulfill({ json: { valueRanges: [{ values: [[mentRow[0]]] }, { values: [[mentRow[1]]] }] } });
       const one = /!A\d+:Q\d+/.test(u);
+      if (one && !rowNow()) return r.fulfill({ status: 503, json: { error: { message: "unavailable" } } });
       const rows = one ? [rowNow()] : SHEET;
       return r.fulfill({ json: { valueRanges: [
         { values: rows.map((x) => x.slice(0, 17)) }, { values: rows.map(() => []) }] } });
@@ -1891,11 +1955,92 @@ console.log("\n[21] 폰에서 고객 고치기 — 시트를 망가뜨리지 않
   ok("다시 불러오라고 말해 준다",
      (await pG.locator("#emsg").textContent()).includes("새로 불러온 뒤"),
      await pG.locator("#emsg").textContent());
+
+  // v1.80 — 못 읽는 날짜 · 글로 적힌 금액 · 여러 줄 계약조건은 손대지 않으면 그대로(바-1 · 바-2 · 제-2)
+  SHEET = [HDR,
+    ["1", "이예정", "KB캐피탈", "카니발", "₩45,000,000", "미정", "5,700만", "", "대리점", "12/30", "8/14 예정",
+     "발주", "60개월\n2만km\n선납 30%", "메모 하나", "신차"],
+    ["2", "박다음", "KB캐피탈", "모닝", "", "", "", "", "", "", "", "발주", "", "", ""]];
+  rowNow = () => SHEET[1];
+  writes.length = 0;
+  await pG.goto(s.url + "#/today");
+  await pG.reload({ waitUntil: "networkidle" });
+  await pG.goto(s.url + "#/customers", { waitUntil: "networkidle" });
+  await pG.waitForFunction(() => document.querySelector("#clist")?.innerText.includes("이예정"), null, { timeout: 10000 });
+  await pG.evaluate(() => { location.hash = "#/customers/2"; });
+  await pG.waitForSelector("#cedit");
+  await pG.click("#cedit");
+  await pG.waitForSelector("#esave");
+  ok("못 읽는 날짜는 시트에 적힌 글을 보여 준다",
+     (await pG.locator("#k_deliver_date").textContent()).includes("8/14 예정")
+     && (await pG.locator("#k_contract_date").textContent()).includes("12/30"));
+  ok("금액의 글은 숫자로 바꾸지 않고 흐리게 보여만 준다",
+     (await pG.inputValue("#e_fee")) === "" && (await pG.getAttribute("#e_fee", "placeholder")).includes("미정")
+     && (await pG.getAttribute("#e_incentive", "placeholder")).includes("5,700만"));
+  ok("계약조건은 여러 줄 칸", (await pG.inputValue("#e_terms")) === "60개월\n2만km\n선납 30%");
+  await pG.click("#esave");
+  await pG.waitForTimeout(400);
+  ok("안 고치고 저장하면 아무것도 안 보낸다", writes.length === 0
+     && (await pG.locator("#emsg").textContent()).includes("바뀐 것이 없"), JSON.stringify(writes));
+  await pG.fill("#e_status", "심사중");
+  ok("저장하기 전에 무엇이 바뀌는지 보여 준다(제-2)",
+     (await pG.locator("#ediff").innerText()).replace(/\s+/g, " ").includes("발주 → 심사중"),
+     await pG.locator("#ediff").innerText());
+  if (process.env.SHOT_DIR) await pG.screenshot({ path: join(process.env.SHOT_DIR, "edit_diff.png"), fullPage: true });
+  await pG.click("#esave");
+  await pG.waitForTimeout(900);
+  const d3 = (writes[0] || {}).data || [];
+  ok("고친 칸만 보낸다 — 날짜 · 금액 · 계약조건은 그대로",
+     d3.length === 1 && d3[0].range.endsWith("!L2"), JSON.stringify(d3));
+
+  // 일부러 비우면 — 무엇이 지워지는지 보이고, 그대로 보낸다
+  writes.length = 0;
+  rowNow = () => { const r = [...SHEET[1]]; r[11] = "심사중"; return r; };
+  await pG.waitForSelector("#cedit");
+  await pG.click("#cedit");
+  await pG.waitForSelector("#esave");
+  await pG.uncheck("#u_deliver_date");
+  await pG.check("#u_deliver_date");
+  await pG.fill("#e_fee", "350000");
+  const df = (await pG.locator("#ediff").innerText()).replace(/\s+/g, " ");
+  ok("비워지는 칸이 눈에 띈다", df.includes("8/14 예정 → (빈칸)") && df.includes("미정 → 350,000")
+     && (await pG.locator("#ediff p.gone").count()) === 1, df);
+  await pG.click("#esave");
+  await pG.waitForTimeout(900);
+  const d4 = ((writes[0] || {}).data || []).map((d) => d.range.split("!")[1] + "=" + d.values[0][0]).sort();
+  ok("일부러 바꾼 것은 보낸다", d4.join("|") === "F2=350000|K2=", d4.join("|"));
+
+  // 다시 읽지 못하면 쓰지 않는다(예전엔 확인 없이 썼다)
+  writes.length = 0;
+  await pG.waitForSelector("#cedit");
+  await pG.click("#cedit");
+  await pG.waitForSelector("#esave");
+  rowNow = () => null;                      // 그 줄 읽기만 거절
+  await pG.fill("#e_status", "출고");
+  await pG.click("#esave");
+  await pG.waitForTimeout(900);
+  ok("저장 직전 확인을 못 하면 쓰지 않고 알린다", writes.length === 0
+     && (await pG.locator("#emsg").textContent()).includes("저장하지 못"), await pG.locator("#emsg").textContent());
+
+  // 안내멘트 — 줄에 다른 고객이 와 있으면 그 멘트를 보여 주지 않는다(바-3)
+  mentRow = ["박다음", "박다음 고객님 안내멘트입니다"];
+  await pG.evaluate(() => { location.hash = "#/customers"; });
+  await pG.waitForSelector("#clist button.row");
+  await pG.evaluate(() => { location.hash = "#/customers/2"; });
+  await pG.waitForTimeout(700);
+  const m1 = await pG.locator("#cment").innerText();
+  ok("다른 고객의 멘트는 보여 주지 않는다", !m1.includes("안내멘트입니다") && m1.includes("새로 불러와"), m1);
+  mentRow = ["이예정", "이예정 고객님 안내멘트입니다"];
+  await pG.evaluate(() => { location.hash = "#/customers"; });
+  await pG.waitForSelector("#clist button.row");
+  await pG.evaluate(() => { location.hash = "#/customers/2"; });
+  await pG.waitForTimeout(700);
+  ok("그 고객의 멘트는 보여 준다", (await pG.locator("#cment").innerText()).includes("이예정 고객님"));
   await ctxG.close();
 }
 
-console.log("\n[23] 고객 피드 — 폰에서 메모를 남기면 PC 고객 이력에도(같은 동기화 묶음)");
-{
+if (mine("23")) {
+  console.log("\n[23] 고객 피드 — 폰에서 메모를 남기면 PC 고객 이력에도(같은 동기화 묶음)");
   const ctxH = await browser.newContext({
     viewport: { width: 412, height: 900 }, timezoneId: "Asia/Seoul", locale: "ko-KR" });
   await seed(ctxH, { account: "me@example.com", sheet: { id: "FDSHEET", tab: "미출고차량" } });
@@ -2007,8 +2152,8 @@ console.log("\n[23] 고객 피드 — 폰에서 메모를 남기면 PC 고객 �
   await ctxH.close();
 }
 
-console.log("\n[24] 진행 보드 — 진행현황별 칸 · [옮기기] 로 시트 L열만");
-{
+if (mine("24")) {
+  console.log("\n[24] 진행 보드 — 진행현황별 칸 · [옮기기] 로 시트 L열만");
   const ctxB = await browser.newContext({
     viewport: { width: 412, height: 900 }, timezoneId: "Asia/Seoul", locale: "ko-KR" });
   await seed(ctxB, { account: "me@example.com", sheet: { id: "BDSHEET", tab: "미출고차량" } });
@@ -2092,8 +2237,8 @@ console.log("\n[24] 진행 보드 — 진행현황별 칸 · [옮기기] 로 시
   await ctxB.close();
 }
 
-console.log("\n[25] 아침 브리핑 알림 — [정보] 에서 켜기 · 받아 보기 · 끄기");
-{
+if (mine("25")) {
+  console.log("\n[25] 아침 브리핑 알림 — [정보] 에서 켜기 · 받아 보기 · 끄기");
   const cP = await browser.newContext({ viewport: { width: 412, height: 900 },
                                         permissions: ["notifications"] });
   // 진짜 푸시 서비스(FCM)는 검사 브라우저에 없다 — 구독 창구만 가짜로
@@ -2162,8 +2307,8 @@ console.log("\n[25] 아침 브리핑 알림 — [정보] 에서 켜기 · 받아
   await cP.close();
 }
 
-console.log("\n[26] 통신이 잠깐 끊겼다 붙으면 '오프라인' 이 걷힌다 · 구글이 잠깐 탈나면 알리고 다시 받는다");
-{
+if (mine("26")) {
+  console.log("\n[26] 통신이 잠깐 끊겼다 붙으면 '오프라인' 이 걷힌다 · 구글이 잠깐 탈나면 알리고 다시 받는다");
   const cO = await browser.newContext({ viewport: { width: 412, height: 900 } });
   await cO.addInitScript(() => {
     sessionStorage.setItem("planner.tok", JSON.stringify({
@@ -2218,8 +2363,8 @@ console.log("\n[26] 통신이 잠깐 끊겼다 붙으면 '오프라인' 이 걷�
   await cO.close();
 }
 
-console.log("\n[22] 옛 주소(github.io) → 새 주소로 옮긴다 · 첫 로딩 미리 받기");
-{
+if (mine("22")) {
+  console.log("\n[22] 옛 주소(github.io) → 새 주소로 옮긴다 · 첫 로딩 미리 받기");
   const tmp = join(WEB, "..", ".verify_build");
   execFileSync("bash", [join(WEB, "..", "tools", "build_web.sh"), tmp + "/v", "verify12345678"]);
   execFileSync("bash", [join(WEB, "..", "tools", "build_web.sh"), tmp + "/p", "verify12345678", "pages"]);
@@ -2229,7 +2374,7 @@ console.log("\n[22] 옛 주소(github.io) → 새 주소로 옮긴다 · 첫 로
   ok("배포판은 모든 모듈을 한꺼번에 미리 받는다(modulepreload)",
      jsAll.every((f) => mods.includes(f)) && mods.length === jsAll.length, mods.length + "개");
   ok("구글 로그인 스크립트를 처음부터 받지 않는다", !vi.includes("accounts.google.com/gsi"));
-  const sp = await serve(join(tmp, "p"), { port: 8124, build: "P" });
+  const sp = await serve(join(tmp, "p"), { port: PORT + 20, build: "P" });
   const cM = await browser.newContext();
   await cM.route("https://jyplanner.vercel.app/**", (r) =>
     r.fulfill({ contentType: "text/html", body: "<p id=new>새 주소</p>" }));
@@ -2250,8 +2395,8 @@ console.log("\n[22] 옛 주소(github.io) → 새 주소로 옮긴다 · 첫 로
   execFileSync("rm", ["-rf", tmp]);
 }
 
-console.log("\n[27] v1.30 — PC 설정·고친 자료를 내 계정으로 실시간 따라가기");
-{
+if (mine("27")) {
+  console.log("\n[27] v1.30 — PC 설정·고친 자료를 내 계정으로 실시간 따라가기");
   const cA = await browser.newContext({ viewport: { width: 412, height: 900 }, timezoneId: "Asia/Seoul" });
   await cA.addInitScript(() => {
     sessionStorage.setItem("planner.tok", JSON.stringify({
@@ -2454,8 +2599,8 @@ console.log("\n[27] v1.30 — PC 설정·고친 자료를 내 계정으로 실�
   await cA.close();
 }
 
-console.log("\n[28] v1.32 — 내 정보 자리 · 체크리스트 고치기 · 내가 고친 것만 · 인증번호 화면 · 지점 캘린더");
-{
+if (mine("28")) {
+  console.log("\n[28] v1.32 — 내 정보 자리 · 체크리스트 고치기 · 내가 고친 것만 · 인증번호 화면 · 지점 캘린더");
   const cB = await browser.newContext({ viewport: { width: 412, height: 900 }, timezoneId: "Asia/Seoul" });
   await cB.addInitScript(() => {
     sessionStorage.setItem("planner.tok", JSON.stringify({
@@ -2712,8 +2857,8 @@ console.log("\n[28] v1.32 — 내 정보 자리 · 체크리스트 고치기 · 
   await cB.close();
 }
 
-console.log("\n[29] v1.34.2 — 수입차 프로모션(읽기 전용) · 좁은 폰에서 메뉴 일곱 칸");
-{
+if (mine("29")) {
+  console.log("\n[29] v1.34.2 — 수입차 프로모션(읽기 전용) · 좁은 폰에서 메뉴 일곱 칸");
   const FX = JSON.parse(readFileSync(join(WEB, "verify", "fixtures", "promo.json"), "utf-8"));
   const PID = "1W8maHjHzkyEf2QgAPi5agvHp08OLYRvMa-A9TPRl6-M";
   const ctxP = await browser.newContext({ viewport: { width: 360, height: 800 },
@@ -2785,8 +2930,8 @@ console.log("\n[29] v1.34.2 — 수입차 프로모션(읽기 전용) · 좁은 
   await ctxP.close();
 }
 
-console.log("\n[30] v1.35 — 폰 목록이 화면을 다 쓴다 · 메뉴 여섯 칸 · 자료 즐겨찾기 · 프로모션 바뀐 곳");
-{
+if (mine("30")) {
+  console.log("\n[30] v1.35 — 폰 목록이 화면을 다 쓴다 · 메뉴 여섯 칸 · 자료 즐겨찾기 · 프로모션 바뀐 곳");
   const FX = JSON.parse(readFileSync(join(WEB, "verify", "fixtures", "promo.json"), "utf-8"));
   const VT = JSON.parse(readFileSync(join(WEB, "verify", "vectors.json"), "utf-8")).promo_track;
   const PID = "1W8maHjHzkyEf2QgAPi5agvHp08OLYRvMa-A9TPRl6-M";
@@ -2912,6 +3057,7 @@ console.log("\n[30] v1.35 — 폰 목록이 화면을 다 쓴다 · 메뉴 여�
   await ctxV.close();
 }
 
+if (mine("8")) {
 console.log("\n[8] 폴드 — 접었다 펴기");
 await p.setViewportSize({ width: 412, height: 900 });
 await p.click('nav.tabs a[data-tab="/kb"]');
@@ -2941,10 +3087,10 @@ ok("레일이 세로로 선다", rail.w < 200, Math.round(rail.w) + "px");
 // 레일이 본문 **왼쪽**에 있는지까지 봐야 잡힌다.
 ok("레일이 본문 왼쪽에 붙는다", rail.x < rail.bodyX,
    `rail=${Math.round(rail.x)} body=${Math.round(rail.bodyX)}`);
+}
 
-
-console.log("\n[31] v1.35.2 — 이름이 같은 '고객정보' 가 여럿: 내 드라이브 바로 밑 것 · 예전에 잘못 찾아 둔 것은 버린다");
-{
+if (mine("31")) {
+  console.log("\n[31] v1.35.2 — 이름이 같은 '고객정보' 가 여럿: 내 드라이브 바로 밑 것 · 예전에 잘못 찾아 둔 것은 버린다");
   // 지점장: "모바일에서는 고객서류가 잘 나오는데 PC 웹에서는 폴더가 안 나와." — 드라이브에 '고객정보' 가 다섯 개.
   // 예전 규칙(가장 최근 수정)은 '계약고객' 하나 든 옛 복사본을 골랐고, 그 결과를 저장본(driveTop)에 두고 계속 썼다.
   const F = "application/vnd.google-apps.folder";
@@ -3019,8 +3165,8 @@ console.log("\n[31] v1.35.2 — 이름이 같은 '고객정보' 가 여럿: 내 
      JSON.stringify([["영업", "고객정보"], ["고객정보"], ["영업", "고객정보"], ["고객정보"]]), JSON.stringify(segs));
 }
 
-console.log("\n[32] v1.37 — 폰에서 멘트 · 명함 보내기(PC 멘트복사와 같은 글 · 같은 명함) · 홈 화면 바로가기");
-{
+if (mine("32")) {
+  console.log("\n[32] v1.37 — 폰에서 멘트 · 명함 보내기(PC 멘트복사와 같은 글 · 같은 명함) · 홈 화면 바로가기");
   const { createHash } = await import("node:crypto");
   const key = (n) => createHash("sha1").update(String(n).trim(), "utf8").digest("hex").slice(0, 16);
   // 진짜 PNG(1×1) — 공유 파일의 크기 · 형식을 본다
@@ -3142,8 +3288,8 @@ console.log("\n[32] v1.37 — 폰에서 멘트 · 명함 보내기(PC 멘트복�
   ok("바로가기 주소가 그 화면으로 열린다", JSON.stringify(hits) === JSON.stringify(["#/ment", "#/customers", "#/kb", "#/calc"]), hits.join(","));
 }
 
-console.log("\n[33] v1.40 — 지점장이 사용을 제한한 계정: 화면 전체 잠금 · 예전 팝업 로그인으로 비켜 가지 못함");
-{
+if (mine("33")) {
+  console.log("\n[33] v1.40 — 지점장이 사용을 제한한 계정: 화면 전체 잠금 · 예전 팝업 로그인으로 비켜 가지 못함");
   const c33 = await browser.newContext({ viewport: { width: 412, height: 900 } });
   const gis = [], outs = [];
   await c33.route("**/api/auth/token", (r) => r.fulfill({ status: 403, json: { error: "blocked", email: "bad@example.com" } }));
@@ -3182,8 +3328,8 @@ console.log("\n[33] v1.40 — 지점장이 사용을 제한한 계정: 화면 �
   await c34.close();
 }
 
-console.log("\n[34] v1.70.0 — 직원 정산(보고 고치기 · 자동 저장) · 권한 준 계정만 홈에 [직원 정산]");
-{
+if (mine("34")) {
+  console.log("\n[34] v1.70.0 — 직원 정산(보고 고치기 · 자동 저장) · 권한 준 계정만 홈에 [직원 정산]");
   const today = new Date().toISOString();
   const emp = (id, name, rank, role = "staff") => ({ id, name, rank, role, rate: 0.5, desk_fee: 0, active: true });
   const it = (product, fee, customer, deduction = 0) => ({ db_route: "기존거래처", finance: "IM캐피탈", product, customer,
@@ -3364,8 +3510,8 @@ console.log("\n[34] v1.70.0 — 직원 정산(보고 고치기 · 자동 저장)
   await cA.close();
 }
 
-console.log("\n[35] v1.79.0 — 직원 정산 [저장] · 자동 새로고침 · 고친 부분만 보내기(직원 · 관리자 두 화면이 한 서버를 본다)");
-{
+if (mine("35")) {
+  console.log("\n[35] v1.79.0 — 직원 정산 [저장] · 자동 새로고침 · 고친 부분만 보내기(직원 · 관리자 두 화면이 한 서버를 본다)");
   const c = await browser.newContext({ viewport: { width: 1500, height: 1000 }, timezoneId: "Asia/Seoul" });
   await c.route("**/accounts.google.com/**", (r) => r.abort());
   const p = await page(c);
@@ -3576,6 +3722,7 @@ console.log("\n[35] v1.79.0 — 직원 정산 [저장] · 자동 새로고침 ·
   await c.close();
 }
 
+lap("");
 await browser.close();
 await s2.close();
 console.log("\n" + (fails ? `${fails}건 실패` : "전부 통과"));

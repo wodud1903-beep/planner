@@ -67,6 +67,8 @@ app = QApplication.instance() or QApplication([])
 from planner.kb_tab import KbEditDialog  # noqa: E402
 
 srcs = lambda d: [d.cmb_src.itemData(i) for i in range(d.cmb_src.count())]  # noqa: E731
+from PySide6.QtWidgets import QMessageBox  # noqa: E402
+QMessageBox.question = staticmethod(lambda *a, **k: QMessageBox.Yes)      # 저장하지 않고 닫을까요? → 예(v1.80)
 d = KbEditDialog("staff@gmail.com", None)
 ok("직원 계정 — 내 메모 · 내 계정에서만 고침(회사 공통 자체는 없음)", srcs(d) == [kb.SRC_MINE, kb.SRC_LOCAL], srcs(d))
 d.reject()

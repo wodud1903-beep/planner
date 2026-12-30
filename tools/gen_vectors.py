@@ -413,6 +413,9 @@ def main() -> int:
         "hangul_chosung": [],
         "digits_only": [],
         "fmt_money": [],
+        "money_note": [[s, sheets.money_note(s)] for s in (
+            "", "₩-", "-", "57,035,000", "₩57,035,000", "미정", "5,700만", "1.2억", "300 만원", "협의중", "₩ -",
+            "(₩1,000)", "３００만", "2건")],
         "parse_date": [],
         "contract_months": [],
         "parse_rows": [],

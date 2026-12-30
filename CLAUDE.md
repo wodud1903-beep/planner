@@ -16,10 +16,13 @@
   매크로 화면 도구 → 수정로그에 그대로 보인다(지점장 v1.38 요청: "수정로그는 앞으로 너가 직접 업데이트해서 올려줘").
 - `kakao_win.py` · `kakao_macro.py` · `kakao_history.py` · `kakao_macro_view.py` · `members.py` · `member_lock.py` 는 업무자료검색
   (`kbsearch/kbsearch/`)과 **글자 하나 다르지 않은 사본**이다 — 고치면 그쪽에도 옮기고 업무자료검색도 낸다.
+  (`settle*.py` · `omok*.py` · `alkkagi*.py` · `carom*.py` · `kb_shared.py` · `busy.py` 도 같은 사본이다.)
 - A1Auto 동작(키 순서 · 기다리는 시간 · 로그 줄 · customers.tsv 모양)은 바꾸지 않는다. 바꾼 것은 kakao_macro 맨 위
   'A1Auto 와 다른 것' 에 적는다.
 
 ## 지킬 것
+- **시트 · 공통 자료를 쓸 때는 바뀐 칸만, 쓰기 직전에 다시 읽고**(v1.80): 고객은 `sheets.update_row(expect=)` ·
+  `claim_uid`(고객ID 는 시트에 정말 없을 때만 새로), 공통 업무자료는 `kb_shared.merge`. '못 읽음' 을 '없음' 으로 보지 않는다.
 - `kbsearch/web/vercel.json` 은 main 과 업무자료검색 브랜치에 **똑같이** 둔다 — main 에서 업무자료검색 웹이 배포되지 않게 막는 파일이다
   (지우면 일정관리기를 올릴 때마다 Vercel 실패 메일이 온다. main 의 `kbsearch/web` 에는 이 파일만 둔다).
 - 저장소는 공개 — 토큰 · 비밀번호 · 개인 정보는 넣지 않는다. 검사 자료는 지어낸 것만.

@@ -11,7 +11,10 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QDate, Qt, QSize
+import threading
+from typing import NamedTuple
+
+from PySide6.QtCore import QDate, Qt, QSize, QTime, Signal
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDateEdit, QDialog, QFormLayout, QFrame, QHBoxLayout,
@@ -25,15 +28,31 @@ from .incentive_box import IncentiveBox
 
 
 class MoneyEdit(QLineEdit):
-    """금액 입력 — 타이핑하는 즉시 1,000 단위로 콤마를 넣어준다."""
+    """금액 입력 — 타이핑하는 즉시 1,000 단위로 콤마를 넣어준다.
+
+    시트 칸에 숫자가 아닌 글('미정' · '5,700만')이 있으면 숫자로 바꿔 채우지 않는다(v1.80) — 흐린 글로
+    보여 주기만 하고, 손대지 않으면 시트 그대로 둔다. 예전엔 창을 열고 저장만 해도 지워지거나 값이 바뀌었다.
+    """
 
     def __init__(self, text: str = "", parent=None):
         super().__init__(parent)
         self.setAlignment(Qt.AlignRight)
-        self.setPlaceholderText("0")
         self._guard = False
+        self.touched = False                 # 사람이 직접 쳤나(set_sheet 로 채운 것은 아니다)
+        self.note = ""
         self.textChanged.connect(self._reformat)
-        self.setText(sheets.fmt_money(text))
+        self.textEdited.connect(self._mark)
+        self.set_sheet(text)
+
+    def _mark(self, _t: str):
+        self.touched = True
+
+    def set_sheet(self, text: str) -> None:
+        """시트에 적힌 값을 그대로 보여 준다."""
+        self.note = sheets.money_note(text)
+        self.setPlaceholderText(f"시트에 적힌 글: {self.note}" if self.note else "0")
+        self.setToolTip("숫자를 적으면 바뀌고, 비워 두면 시트에 적힌 글을 그대로 둡니다" if self.note else "")
+        self.setText("" if self.note else sheets.fmt_money(text))
 
     def _reformat(self, _t: str):
         if self._guard:
@@ -80,7 +99,18 @@ class _GrowText(QTextEdit):
         return QSize(sh.width(), max(self.minimumHeight(), 40))
 
 
+class EditResult(NamedTuple):
+    """창에서 정한 것(v1.80)."""
+    values: dict            # 적을 값 — 등록이면 전부, 수정이면 **내가 바꾼 칸만**
+    files: dict             # 서류(CustomerFilesBox.result)
+    doc_cleared: bool       # S열 옛 견적서 그림을 뺐나
+    base: dict              # 내가 보고 고친 값(그 사이 다른 곳에서 바뀌었는지 견줄 때)
+    live: dict | None       # 창을 여는 동안 시트에서 다시 읽은 그 줄(sheets.read_live) — 못 읽었으면 None
+
+
 class CustomerDialog(QDialog):
+    _sig_live = Signal(object, str)              # (sheets.read_live 결과, 오류)
+
     #  key            라벨            위젯종류
     LAYOUT = [
         ("customer", "고객명 / 사업자", "line"),
@@ -126,7 +156,8 @@ class CustomerDialog(QDialog):
 
     def __init__(self, caption: str, values: dict, choices: dict,
                  ment: str = "", parent=None, files: list | None = None, auth=None,
-                 open_folder=None):
+                 open_folder=None, live=None, files_ready: bool = True, draft: dict | None = None,
+                 draft_files: list | None = None):
         super().__init__(parent)
         self.setWindowTitle(caption)
         w, h = self.SIZE
@@ -283,7 +314,10 @@ class CustomerDialog(QDialog):
         root.addLayout(mrow)
 
         row = QHBoxLayout()
-        row.addStretch()
+        self.lbl_live = QLabel("")               # 시트에서 방금 다시 읽은 결과(제-1)
+        self.lbl_live.setWordWrap(True)
+        self.lbl_live.setStyleSheet("font-size: 10pt;")
+        row.addWidget(self.lbl_live, 1)
         ok = QPushButton("저장")
         ok.setDefault(True)
         ok.clicked.connect(self._ok)
@@ -293,6 +327,104 @@ class CustomerDialog(QDialog):
         row.addWidget(cancel)
         root.addLayout(row)
 
+        # --- 무엇을 바꿨는지 견줄 기준(v1.80) — 창이 처음 보여 준 값
+        self.base = {k: str((values or {}).get(k) or "") for k, _l, kind in self.LAYOUT if kind != "files"}
+        self.live: dict | None = None
+        self._first = self.values()
+        if not files_ready:
+            self.files_box.set_locked("서류 목록을 시트에서 읽는 중입니다 — 읽히면 넣고 뺄 수 있습니다")
+        if draft:                                # 저장하지 못한 내용을 들고 다시 열었다
+            for k, v in draft.items():
+                self._put(k, v)
+        if draft_files is not None:
+            self.files_box.set_draft(draft_files)
+        self._sig_live.connect(self._on_live)
+        if live is not None:
+            self._start_live(live)
+
+    # ---- 시트에서 그 줄만 다시 읽기(제-1) ----
+    def _start_live(self, reader) -> None:
+        """창을 띄운 채 뒤에서 그 고객의 줄을 다시 읽는다 — 아침에 불러온 값으로 고치지 않게."""
+        self.lbl_live.setText("시트에서 지금 값을 확인하는 중…")
+
+        def worker():
+            try:
+                got, err = reader(), ""
+            except Exception as e:
+                got, err = None, (str(e).splitlines() or ["오류"])[0][:90]
+            try:
+                self._sig_live.emit(got, err)
+            except RuntimeError:                 # 창을 이미 닫았다
+                pass
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_live(self, live, err: str) -> None:
+        if live is None:
+            self.lbl_live.setText(f"시트를 지금 읽지 못했습니다({err}) — 저장할 때 다시 확인합니다")
+            if self.files_box._locked:
+                self.files_box.set_locked("서류 목록을 읽지 못했습니다 — 잠시 뒤 창을 다시 열면 넣고 뺄 수 있습니다")
+            return
+        self.live = live
+        now, cur = live["values"], self.values()
+        filled, mine = [], []
+        for key, label, kind in self.LAYOUT:
+            if kind == "files" or key not in now or sheets.same_value(key, now[key], self.base.get(key, "")):
+                continue
+            if key in self._changed_keys(cur):   # 내가 이미 고친 칸 — 건드리지 않는다(저장할 때 묻는다)
+                mine.append(f"{label}: {now[key] or '빈칸'}")
+                continue
+            self.base[key] = now[key]
+            self._put(key, now[key])
+            filled.append(label)
+        self._first.update({k: v for k, v in self.values().items() if k not in self._changed_keys(cur)})
+        for k in list(self._first):              # 못 읽는 날짜로 바뀌었으면 values() 에서 빠진다
+            if k not in self.values():
+                self._first.pop(k)
+        files_new = self.files_box.apply_live(sheets.files_from(live["files_cell"], live["uid"]))
+        if self.files_box._locked:
+            self.files_box.set_locked("")
+        hm = QTime.currentTime().toString("HH:mm")
+        parts = []
+        if filled or files_new:
+            parts.append("다른 곳에서 바뀐 것을 새로 채웠습니다: " + ", ".join(filled + (["첨부 서류"] if files_new else [])))
+        if mine:
+            parts.append("고치는 사이 시트가 바뀌었습니다 — " + " · ".join(mine))
+        self.lbl_live.setText(f"{hm} 시트 기준" + (" · " + " / ".join(parts) if parts else ""))
+
+    def _put(self, key: str, v: str) -> None:
+        """그 칸에 시트 값을 채운다(사람이 친 것으로 치지 않는다)."""
+        w, kind = self.widgets.get(key, (None, ""))
+        if w is None or kind == "files":
+            return
+        if kind == "combo":
+            w.setCurrentText(v)
+        elif kind == "money":
+            w.set_sheet(v)
+        elif kind == "date":
+            de, chk, holder = w
+            d = sheets.parse_date(v)
+            if d:
+                de.setDate(QDate(d.year, d.month, d.day))
+            chk.setChecked(d is None)
+            holder.setProperty("unreadable", bool(v.strip()) and d is None)
+            holder.setProperty("touched", False)
+        elif kind == "text":
+            w.setPlainText(v)
+        else:
+            w.setText(v)
+
+    def _changed_keys(self, cur: dict | None = None) -> set:
+        cur = self.values() if cur is None else cur
+        out = {k for k, v in cur.items() if k not in self._first or v != self._first[k]}
+        for k, (w, kind) in self.widgets.items():      # '미정' 같은 글을 일부러 지웠다(쳤다가 비움)
+            if kind == "money" and w.note and w.touched:
+                out.add(k)
+        return out
+
+    def changed(self) -> dict:
+        """내가 바꾼 칸만 — {키: 적을 값}. 손대지 않은 칸은 보내지 않는다(시트 값 그대로)."""
+        cur = self.values()
+        return {k: cur[k] for k in cur if k in self._changed_keys(cur)}
 
     def _apply_incentive(self, amount: str):
         """미니계산기의 [적용] — 대리점 수당 칸에 넣는다."""
@@ -356,10 +488,18 @@ class CustomerDialog(QDialog):
 
     @classmethod
     def run(cls, caption: str, values: dict, choices: dict, ment: str = "",
-            parent=None, files: list | None = None, auth=None, open_folder=None):
-        """반환: (값 dict, 서류 결과 dict, S열 그림 뺌 여부) 또는 None(취소)."""
+            parent=None, files: list | None = None, auth=None, open_folder=None,
+            live=None, files_ready: bool = True, draft: dict | None = None,
+            draft_files: list | None = None) -> EditResult | None:
+        """창을 띄운다. 취소면 None.
+
+        live: 그 고객의 줄을 다시 읽는 함수(작업 스레드에서 부른다) · files_ready: 서류 목록이 도착했나 ·
+        draft · draft_files: 저장하지 못해 다시 여는 내용(내가 바꾼 칸 · 서류 목록)
+        """
         d = cls(caption, values, choices, ment, parent, files=files, auth=auth,
-                open_folder=open_folder)
+                open_folder=open_folder, live=live, files_ready=files_ready, draft=draft,
+                draft_files=draft_files)
         if d.exec() != QDialog.Accepted:
             return None
-        return d.values(), d.files_result(), d.doc_cleared()
+        return EditResult(d.values() if d._is_new else d.changed(), d.files_result(), d.doc_cleared(),
+                          dict(d.base), d.live)

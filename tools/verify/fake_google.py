@@ -63,6 +63,8 @@ class World:
         self.merges = {}         # {시트 id: {탭: [{startRowIndex, endRowIndex, startColumnIndex, endColumnIndex}]}} (v1.34)
         self.quota_429 = 0       # 이만큼 다음 시트 요청에 429(1분 한도)를 준다(v1.34)
         self.grid_cols = {}      # {시트 id: 열 수} — 그보다 오른쪽 범위는 진짜처럼 400(격자 밖)
+        self.grid_rows = {}      # {시트 id: 줄 수} — 메타에 보이는 줄 수. appendDimension 으로 늘어난다(v1.80)
+        self.fail_get = None     # GET 주소를 보고 True 면 503 — '읽기만 거절한 순간'(v1.80)
         self._n = 0
 
     def _tabs(self, sid):
@@ -122,6 +124,8 @@ class World:
                 return Resp(429, {"error": {"code": 429, "status": "RESOURCE_EXHAUSTED", "message":
                                             "Quota exceeded for quota metric 'Read requests' and limit 'Read requests "
                                             "per minute per user' of service 'sheets.googleapis.com'"}})
+            if method == "GET" and self.fail_get and self.fail_get(u, plist):
+                return Resp(503, {"error": {"message": "The service is currently unavailable."}})
             if method == "GET" and sid in self.grid_cols and ("/values/" in rest or "/values:batchGet" in rest):
                 want = [v for k, v in plist if k == "ranges"] or [rest[len("/values/"):].split("?")[0]]
                 if any(self._beyond(r, self.grid_cols[sid]) for r in want):
@@ -137,7 +141,8 @@ class World:
                 return Resp(200, {"range": rng, "values": vals})
             if method == "GET":
                 return Resp(200, {"properties": {"title": "시트"}, "sheets": [
-                    dict({"properties": {"sheetId": g, "title": t, "gridProperties": {"rowCount": 1000, "columnCount": 26}}},
+                    dict({"properties": {"sheetId": g, "title": t, "gridProperties": {"rowCount": self.grid_rows.get(sid, 1000),
+                                                                                                   "columnCount": self.grid_cols.get(sid, 26)}}},
                          **({"merges": self.merges[sid][t]} if t in self.merges.get(sid, {}) else {}))
                     for g, t in self._tabs(sid)]})
             self.writes.append(("sheet", sid + rest, json_body if json_body is not None else data))
@@ -148,6 +153,12 @@ class World:
             if rest.startswith("/values:batchUpdate"):
                 for d in (json_body or {}).get("data", []):
                     self._put(book, d.get("range", ""), d.get("values") or [])
+                return Resp(200, {})
+            if rest.startswith("/values:batchClear"):       # 'A5:G1000' — 그 줄부터 아래를 비운다(v1.80)
+                for rg in (json_body or {}).get("ranges") or []:
+                    mc = re.match(r"'?(.+?)'?!A(\d+):", rg)
+                    if mc and mc.group(1) in book:
+                        del book[mc.group(1)][int(mc.group(2)) - 1:]
                 return Resp(200, {})
             mm = re.match(r"/sheets/(\d+):copyTo", rest)
             if mm:
@@ -164,6 +175,8 @@ class World:
                         rg = rq["deleteDimension"]["range"]
                         tab = next(t for g, t in self._tabs(sid) if g == rg["sheetId"])
                         del book[tab][rg["startIndex"]:rg["endIndex"]]
+                    elif rq.get("appendDimension", {}).get("dimension") == "ROWS":
+                        self.grid_rows[sid] = self.grid_rows.get(sid, 1000) + rq["appendDimension"]["length"]
                     elif "deleteSheet" in rq:
                         tab = next(t for g, t in self._tabs(sid) if g == rq["deleteSheet"]["sheetId"])
                         del book[tab]

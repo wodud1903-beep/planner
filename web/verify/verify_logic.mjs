@@ -46,7 +46,8 @@ console.log(`  ${V.hangul_matches.length}개 대조`);
 console.log("\n[3] 돈 (sheets.digits_only / fmt_money)");
 for (const [s, want] of V.digits_only) eq(`digitsOnly(${JSON.stringify(s)})`, F.digitsOnly(s), want);
 for (const [s, want] of V.fmt_money) eq(`fmtMoney(${JSON.stringify(s)})`, F.fmtMoney(s), want);
-console.log(`  ${V.digits_only.length + V.fmt_money.length}개 대조`);
+for (const [s, want] of V.money_note) eq(`moneyNote(${JSON.stringify(s)})`, F.moneyNote(s), want);
+console.log(`  ${V.digits_only.length + V.fmt_money.length + V.money_note.length}개 대조`);
 
 console.log("\n[4] 날짜 (sheets.parse_date)");
 for (const [s, want] of V.parse_date) {
