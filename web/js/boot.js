@@ -2,6 +2,7 @@
 //
 // 순서가 중요하다: **캐시로 먼저 그리고**, 그 다음에 조용히 새로 받는다.
 // 로그인이나 네트워크를 기다리며 빈 화면을 보여 주지 않는다.
+import "./net.js";          // 맨 먼저 — 인터넷 오류를 한글로(v1.84)
 import { shell, paintState, toast, signIn } from "./ui/chrome.js";
 import * as router from "./router.js";
 import * as theme from "./theme.js";

@@ -158,8 +158,17 @@ def bye_async(auth, app: str) -> bool:
     return True
 
 
+class Online(dict):
+    """지금 접속 중인 사람 {이메일: {"planner", "kb"}} — .last 는 모두의 마지막 접속 {이메일: (시각, 앱)}, .now 는 서버 시각(v1.84)."""
+
+    def __init__(self, *a):
+        super().__init__(*a)
+        self.last: dict = {}
+        self.now = ""
+
+
 def online(auth, post=None) -> dict:
-    """지점장 — 지금 접속 중인 사람 {이메일: {"planner", "kb"}}. 못 받으면 MembersError."""
+    """지점장 — 지금 접속 중인 사람(Online). 못 받으면 MembersError."""
     try:
         tok = _bearer(auth)
         r = (post or requests.post)(ONLINE_URL, json={"action": "online"},
@@ -169,12 +178,18 @@ def online(auth, post=None) -> dict:
         raise MembersError(f"접속 정보를 받지 못했습니다 ({type(e).__name__}).")
     if getattr(r, "status_code", 0) != 200:
         raise MembersError(f"접속 정보를 받지 못했습니다 (HTTP {getattr(r, 'status_code', 0)}).")
-    out: dict = {}
+    out = Online()
     try:
-        for x in (r.json() or {}).get("online") or []:
+        j = r.json() or {}
+        for x in j.get("online") or []:
             e = str(x.get("email") or "").strip().lower()
             if e:
                 out.setdefault(e, set()).add(str(x.get("app") or ""))
+        out.now = str(j.get("now") or "")
+        for x in j.get("last") or []:
+            e, at = str(x.get("email") or "").strip().lower(), str(x.get("seen_at") or "")
+            if e and at > out.last.get(e, ("", ""))[0]:
+                out.last[e] = (at, str(x.get("app") or ""))
     except Exception:
         raise MembersError("접속 정보를 읽지 못했습니다.")
     return out
@@ -209,6 +224,29 @@ def short(iso: str) -> str:
     except ValueError:
         return ""
     return f"{t.month}/{t.day} {t.hour:02d}:{t.minute:02d}"
+
+
+def ago(iso: str, now: str = "") -> str:
+    """마지막 접속 → '방금' · '3분 전' · '2시간 전' · '5일 전' · 한 달이 넘으면 날짜(v1.84). 없으면 ''.
+    now 는 서버 시각 — 이 PC 시계가 틀려도 맞게."""
+    from datetime import datetime, timezone
+    def at(s):
+        return datetime.strptime(str(s)[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc)
+    try:
+        t = at(iso)
+        n = at(now) if now else datetime.now(timezone.utc)
+    except ValueError:
+        return ""
+    s = max(0, int((n - t).total_seconds()))
+    if s < 60:
+        return "방금"
+    if s < 3600:
+        return f"{s // 60}분 전"
+    if s < 86400:
+        return f"{s // 3600}시간 전"
+    if s < 31 * 86400:
+        return f"{s // 86400}일 전"
+    return short(iso)
 
 
 # ---------------------------------------------------------------------------

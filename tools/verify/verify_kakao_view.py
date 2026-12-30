@@ -265,14 +265,14 @@ blk = v.log.document().findBlockByNumber(2)
 col = blk.begin().fragment().charFormat().foreground().color().name().upper()
 ok("중단 줄은 빨강(테마의 강조 빨강)", col in (theme._STRONG[False]["red"].upper(), theme._STRONG[True]["red"].upper()), col)
 ok("클립보드 되돌림", QGuiApplication.clipboard().text() == "내 클립보드")
-ok("끝나면 풍선 알림 · 풍선말은 앱 이름으로", tray.shown[-1:] == [("A1Auto — 정상 종료", "성공 2 · 건너뜀 0 · 처리 2건")]
+ok("끝나면 풍선 알림 · 풍선말은 앱 이름으로", tray.shown[-1:] == [("A1Auto — 정상 종료", "성공 2 · 건너뜀 0 · 처리 2건\n마지막으로 보낸 사람: 이영희")]
    and tray.tip == "일정관리기", (tray.shown, tray.tip))
 ok("진행 '2 / 2' · 막대 끝까지", v.lbl_progress.text() == "2 / 2" and v.prog.value() == 1000)
 ok("단추 다시 켜짐", v.btn_start.isEnabled() and v.grp_mode.isEnabled())
 ok("…'▶ 매크로 시작 · INSERT' 로 돌아옴", v.btn_start.caption() == "▶  매크로 시작" and v.btn_start.key() == "INSERT")
 ok("상태 띠 '✓ 정상 종료' · 큰 글 '2 / 2 처리' · 끝난 요약", v.lbl_state.text() == "✓  정상 종료"
    and v.lbl_progress.lbl_big.text() == "2 / 2" and not v.lbl_progress.lbl_unit.isHidden()
-   and v.lbl_progress.lbl_sub.text() == "성공 2 · 건너뜀 0 · 처리 2건", v.lbl_progress.lbl_sub.text())
+   and v.lbl_progress.lbl_sub.text() == "마지막으로 보낸 사람: 이영희  ·  성공 2 · 건너뜀 0 · 처리 2건", v.lbl_progress.lbl_sub.text())
 ok("1초 뒤 카드 '성공: 2' · 속도", wait(lambda: v.lbl_success.text() == "성공: 2", 2.5)
    and v.lbl_speed.text().endswith("건/분"), v.lbl_speed.text())
 ok("…숫자 칸 '2'(초록) · 속도는 숫자만(단위 따로)", v.lbl_success.lbl_num.text() == "2"

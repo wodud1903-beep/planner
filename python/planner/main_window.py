@@ -3347,7 +3347,10 @@ class MainWindow(QMainWindow):
         return items
 
     def open_kb_search(self):
-        """전역 단축키 → 빠른검색 창."""
+        """전역 단축키 → 빠른검색 창. 편집 · 설정 창(모달)이 떠 있으면 띄우지 않는다(v1.84) —
+        뜨기만 하고 눌리지 않아 멈춘 것처럼 보였다."""
+        if QApplication.activeModalWidget() is not None:
+            return
         if getattr(self, "_kb_quick", None) is None:
             self._kb_quick = QuickSearch(self)
             self._kb_quick.extra_find = self._quick_extra
@@ -4925,7 +4928,23 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(300, lambda: self._push_kb_edits(announce=True))
 
     # ---- 휴대폰 인증번호(v1.31) ----
+    def _check_login_lost(self):
+        """구글 로그인이 뒤에서 풀렸으면(비밀번호 변경 · 권한 해제 등) 한 번만 알린다(v1.84).
+
+        예전엔 인증번호 알림과 자동 동기화가 아무 말 없이 멈춰, 며칠 뒤에야 알았다."""
+        if self.gauth.is_connected():
+            self._login_told = False
+            return
+        if not self.gauth.expired or getattr(self, "_login_told", False):
+            return
+        self._login_told = True
+        otp_on = bool(getattr(self.settings, "otp_on", False) and str(getattr(self.settings, "otp_sheet", "") or "").strip())
+        what = ("인증번호 알림 · " if otp_on else "") + "자동 동기화 · 구글 일정이 멈췄습니다."
+        self.sig_toast.emit("구글 로그인이 풀렸습니다", what + "\n위쪽 [Google 로그인] 을 눌러 다시 로그인해 주세요.")
+        self.update_google_status()
+
     def _poll_otp(self):
+        self._check_login_lost()
         s = self.settings
         sid = str(getattr(s, "otp_sheet", "") or "").strip()
         if not getattr(s, "otp_on", False) or not sid:

@@ -190,6 +190,7 @@ class GoogleAuth:
         self.access_token = ""
         self.token_expiry = datetime.min
         self.scopes: list[str] = []      # 실제로 부여받은 권한 목록
+        self.expired = False             # 뒤에서 로그인이 풀렸다(v1.84) — 화면이 한 번 알린다
         self._refresh_lock = threading.Lock()
         self._load()
 
@@ -249,6 +250,7 @@ class GoogleAuth:
         self.access_token = ""
         self.token_expiry = datetime.min
         self.scopes = []
+        self.expired = False             # 스스로 로그아웃한 것 — '풀렸다' 고 알리지 않는다
         self._save()
 
     # ---- 로그인 ----
@@ -322,6 +324,7 @@ class GoogleAuth:
         granted = (j.get("scope", "") or "").split()
         if granted:
             self.scopes = granted
+        self.expired = False
         self._save()
         if not self.refresh_token:
             raise GoogleError("refresh_token 을 받지 못했습니다. 구글 계정 권한을 해제 후 다시 시도하세요.")
@@ -338,6 +341,7 @@ class GoogleAuth:
         if resp.status_code != 200:
             if "invalid_grant" in resp.text:
                 self.refresh_token = ""
+                self.expired = True
                 self._save()
                 raise GoogleError("구글 연결이 만료되었습니다. 다시 로그인하세요.")
             raise GoogleError(f"access_token 갱신 실패: {resp.text}")

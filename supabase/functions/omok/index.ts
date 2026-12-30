@@ -35,7 +35,7 @@
 //   승리 사진: 비공개 저장소(Storage 'omok' 통 · win.jpg — 공개 저장소에는 넣지 않는다)를 이 함수만 읽어 준다.
 //   방 id(무작위 uuid)와 초대함 이름은 이 함수가 확인한 사람에게만 알려 준다. 표는 RLS 로 막아 이 함수만 읽고 쓴다.
 //   접속 표시(v1.68.0 — 회원 목록의 초록 O): 켜 있는 앱이 몇 분마다 알린다.
-//     seen {app, ver, bye?} → {ok}     app = planner | kb. bye 면 지운다(앱을 끌 때). 표 app_online(이메일 · 앱 하나에 한 줄).
+//     seen {app, ver, bye?} → {ok}     app = planner | kb. bye 면 나간 시각을 적는다(앱을 끌 때). 표 app_online(이메일 · 앱 하나에 한 줄).
 //     online                → {online:[{email, app, seen_at}]}   지점장만 · ONLINE_MIN 분 안에 알린 것.
 import { createClient } from "npm:@supabase/supabase-js@2";
 import {
@@ -270,18 +270,24 @@ Deno.serve(async (req) => {
     const app = String(b.app || "");
     if (!ONLINE_APPS.has(app)) return json({ error: "app" }, 400);
     if (b.bye) {
-      await db.from("app_online").delete().eq("email", me).eq("app", app);
+      const now = new Date().toISOString();                 // 줄은 남긴다 — 회원 목록의 '마지막 접속'(v1.84)
+      await db.from("app_online").update({ seen_at: now, left_at: now }).eq("email", me).eq("app", app);
     } else {
       await db.from("app_online").upsert({ email: me, app, ver: String(b.ver || "").slice(0, 20),
-        seen_at: new Date().toISOString() }, { onConflict: "email,app" });
+        seen_at: new Date().toISOString(), left_at: null }, { onConflict: "email,app" });
     }
     return json({ ok: true });
   }
   if (act === "online") {
     if (me !== OWNER) return json({ error: "owner" }, 403);
-    const since = new Date(Date.now() - ONLINE_MIN * 60e3).toISOString();
-    const { data } = await db.from("app_online").select("email,app,seen_at").gte("seen_at", since).limit(500);
-    return json({ online: data || [] });
+    const now = Date.now(), since = now - ONLINE_MIN * 60e3;
+    const { data } = await db.from("app_online").select("email,app,seen_at,left_at").order("seen_at", { ascending: false })
+      .limit(1000);
+    const all = data || [];
+    // online = 지금 켜 있는 것(예전 판 PC 가 읽는 모양 그대로) · last = 모두의 마지막 접속(v1.84) · now = 서버 시각
+    return json({ online: all.filter((r) => !r.left_at && new Date(r.seen_at).getTime() >= since)
+      .map(({ email, app, seen_at }) => ({ email, app, seen_at })),
+      last: all.map(({ email, app, seen_at }) => ({ email, app, seen_at })), now: new Date(now).toISOString() });
   }
   if (act === "list") return json({ rooms: await myRooms(me) });
   if (act === "trophy") {

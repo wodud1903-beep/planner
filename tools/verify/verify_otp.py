@@ -316,6 +316,9 @@ class Fake:
         self.sig_otp = Sig()
         self.lbl_status = QLabel("")
 
+    def _check_login_lost(self):      # 로그인 풀림 알림(v1.84)은 따로 본다
+        pass
+
     def _maybe_clean_otp(self):
         pass
 
