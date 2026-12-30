@@ -1089,6 +1089,10 @@ console.log("[10] kb-v1.28.0 — 직원 정산(권한 준 계정만 · 보고 �
     await c.route("**/www.googleapis.com/**", (r) => r.fulfill({ json: { files: [] } }));
     await c.route("**/sheets.googleapis.com/**", (r) => r.fulfill({ status: 404, json: {} }));
     const log = [];
+    // 서버 흉내 — 진짜처럼 보낸 부분만 바꾸고 저장할 때마다 updated_at 을 새로 찍는다(kb-v1.33.0)
+    const db = structuredClone(mine);
+    log.db = db;
+    let nSaved = 0;
     await c.route("**/functions/v1/settle", (r) => {
       log.push(["login", r.request().headers()["x-google-token"]]);
       if (role !== "staff") return r.fulfill({ status: 403, json: { error: "no_access" } });
@@ -1098,8 +1102,14 @@ console.log("[10] kb-v1.28.0 — 직원 정산(권한 준 계정만 · 보고 �
       const fn = r.request().url().split("/rpc/")[1];
       const body = JSON.parse(r.request().postData() || "{}");
       log.push([fn, body.p_token, body.p_employee_id || "", body.p_data || null]);
-      if (fn === "st_get_settlement") return r.fulfill({ json: mine });
-      if (fn === "st_save_settlement") return r.fulfill({ json: { ...mine, items: body.p_data.items } });
+      if (fn === "st_get_settlement") return r.fulfill({ json: db });
+      if (fn === "st_save_settlement") {
+        const d = body.p_data;
+        if ("items" in d) db.items = d.items;
+        for (const k of ["promo_level", "promo_amount", "card_payment", "memo", "status"]) if (k in d) db.settlement[k] = d[k];
+        db.settlement.updated_at = new Date(Date.now() + ++nSaved).toISOString();
+        return r.fulfill({ json: db });
+      }
       return r.fulfill({ json: {} });
     });
     return [c, log];
@@ -1138,7 +1148,33 @@ console.log("[10] kb-v1.28.0 — 직원 정산(권한 준 계정만 · 보고 �
   const sv = log.filter((x) => x[0] === "st_save_settlement");
   ok("다른 메뉴로 가면 바로 자동 저장(고친 값)", sv.length === n0 + 1 && sv.at(-1)[3].items[0].customer === "다라",
      JSON.stringify(sv.at(-1) || []).slice(0, 120));
+  ok("고친 부분(줄)만 보낸다(kb-v1.33.0)", JSON.stringify(Object.keys(sv.at(-1)[3])) === '["items"]', JSON.stringify(Object.keys(sv.at(-1)[3])));
   ok("자료검색으로 돌아온다", await pg.locator("#split").isVisible() && !(await pg.locator("#settle-view").isVisible()));
+  // 다시 열면 조용히 최신으로 — 다른 곳(PC · 관리자)에서 고친 것이 바로 보인다(kb-v1.33.0)
+  await pg.waitForTimeout(300);
+  log.db.settlement.memo = "관리자 메모";
+  log.db.settlement.updated_at = new Date(Date.now() + 5000).toISOString();
+  const g0 = log.filter((x) => x[0] === "st_get_settlement").length;
+  await pg.click("#views " + tab);
+  for (let i = 0; i < 30 && log.filter((x) => x[0] === "st_get_settlement").length === g0; i++) await pg.waitForTimeout(100);
+  await pg.waitForFunction(() => document.querySelector(".stl textarea[data-f=memo]").value === "관리자 메모", null, { timeout: 3000 }).catch(() => {});
+  ok("[직원 정산] 을 다시 열면 다른 곳에서 고친 것을 받아 온다 · 내가 고친 줄은 그대로",
+     (await pg.locator(".stl textarea[data-f=memo]").inputValue()) === "관리자 메모"
+     && (await pg.locator('.stl input[data-r="0"][data-f="customer"]').inputValue()) === "다라");
+  // [저장] — 묻지 않고 바로 · 제출완료
+  const asked = [];
+  pg.on("dialog", (d) => { asked.push(d.message()); d.accept(); });
+  ok("[저장] 단추(예전 [제출하기] 자리)", (await pg.locator(".stl button[data-k=save]").innerText()).trim() === "저장"
+     && !(await pg.locator(".stl button[data-k=submit]").count()));
+  await pg.click(".stl button[data-k=save]");
+  for (let i = 0; i < 30 && !log.some((x) => x[0] === "st_save_settlement" && x[3].status === "submitted"); i++) await pg.waitForTimeout(100);
+  await pg.waitForTimeout(200);
+  ok("[저장] → 묻지 않고 바로 제출완료 · 관리자 화면에 바로 보인다는 글", !asked.length
+     && JSON.stringify(log.filter((x) => x[0] === "st_save_settlement").at(-1)[3]) === '{"status":"submitted"}'
+     && (await pg.locator('.stl [data-c="state"]').innerText()).includes("관리자 화면에 바로")
+     && (await pg.locator('.stl [data-c="badge"]').innerText()).trim() === "제출완료",
+     await pg.locator('.stl [data-c="state"]').innerText());
+  await pg.click('#views button[data-v="kb"]');
   ok("직원 정산 — 스크립트 오류 없음", errs.length === 0, errs.join(" | "));
   await c.close();
 }

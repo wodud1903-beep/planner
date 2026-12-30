@@ -441,18 +441,52 @@ def import_summary(items, new) -> dict:
     return {"add": add_names, "skip": skip_names, "rows": len(seen)}
 
 
-def payload(items, promo_level, promo_amount, card_payment, memo, status=None, rate=None, desk_fee=None) -> dict:
-    """저장할 내용 — 빈 줄은 서버도 버리지만 여기서도 뺀다."""
+# 저장할 때 보낼 수 있는 부분(v1.79.0) — 고친 부분만 보낸다. 서버(st_save_settlement)는 보내지 않은 칸을 그대로 둔다
+# (items 가 없으면 줄도 그대로). 그래서 관리자가 지급률만 바꾸거나 [저장] 만 눌러도, 그새 직원이 다른 곳에서 고친 줄을
+# 내 화면의 옛 줄로 덮어쓰지 않는다.
+PARTS = ("items", "promo_level", "promo_amount", "card_payment", "memo", "rate", "desk_fee")
+
+
+def payload(items, promo_level, promo_amount, card_payment, memo, status=None, rate=None, desk_fee=None,
+            parts=None) -> dict:
+    """저장할 내용 — 빈 줄은 서버도 버리지만 여기서도 뺀다. parts 를 주면 그 부분만(None 이면 전부)."""
     d = {"promo_level": promo_level or "미달성", "promo_amount": num(promo_amount),
          "card_payment": card_payment if card_payment in CARD_PAYMENT else "미결제", "memo": memo or "",
          "items": [{**{k: str(it.get(k) or "").strip() for k in TEXT_FIELDS},
                     **{k: num(it.get(k)) for k in NUM_FIELDS}} for it in items if not is_blank(it)]}
-    if status:
-        d["status"] = status
     if rate is not None:
         d["rate"] = num(rate)
     if desk_fee is not None:
         d["desk_fee"] = num(desk_fee)
+    if parts is not None:
+        d = {k: v for k, v in d.items() if k in parts}
+    if status:
+        d["status"] = status
+    return d
+
+
+def stamp(b: dict) -> tuple:
+    """정산서가 서버에서 바뀌었나 견줄 표 — 저장할 때마다 서버가 updated_at 을 새로 찍는다(줄 · 메모 · 상태 모두).
+    정산서가 아직 없을 때는 직원 기본값(지급률 · 책상비 · 이름 · 직급)이 화면을 정한다."""
+    s = (b or {}).get("settlement") or {}
+    e = (b or {}).get("employee") or {}
+    if s:
+        return ("s", str(s.get("updated_at") or ""), str(s.get("status") or ""))
+    return ("e", str(e.get("id") or ""), num(e.get("rate")), num(e.get("desk_fee")), str(e.get("name") or ""),
+            str(e.get("rank") or ""))
+
+
+def shape(b: dict) -> dict:
+    """정산서 묶음에서 화면에 보이는 내용만 — 화면과 서버가 같은 내용인가 견줄 때(v1.79.0). 빈 줄 · 앞뒤 공백 ·
+    숫자 꼴(1000 · 1000.0 · "1000") · 줄바꿈 꼴은 같은 것으로 본다."""
+    b = b or {}
+    s = b.get("settlement") or {}
+    e = b.get("employee") or {}
+    memo = str(s.get("memo") or "").replace("\r\n", "\n").replace("\r", "\n")
+    d = payload(b.get("items") or [], s.get("promo_level"), s.get("promo_amount"), s.get("card_payment"), memo,
+                rate=bundle_rate(b), desk_fee=bundle_desk(b))
+    d["status"] = str(s.get("status") or "none")
+    d["who"] = [str(e.get("name") or ""), str(e.get("rank") or "")]
     return d
 
 
@@ -594,6 +628,10 @@ class Session:
 
     def check(self) -> bool | None:
         """이 계정이 정산을 쓸 수 있나 — True / False(권한 없음) / None(서버에 못 닿음 — 지금 모습 그대로 둔다)."""
+        if not _bearer(self.auth):
+            # 구글 토큰을 못 받았다(인터넷이 잠깐 끊겨 새로 받지 못함 등) — 서버가 "권한 없음" 이라 한 것이 아니다.
+            # 모름(None)으로 둔다(v1.79.0 — 예전엔 권한 없음으로 보고 메뉴를 숨기고, 열린 정산 창을 고친 것째 닫았다).
+            return None
         try:
             self.login()
             return True

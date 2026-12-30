@@ -40,12 +40,13 @@ export async function allowed() {
   return asking;
 }
 
-/** [직원 정산] 화면을 연다(처음 한 번 붙이고, 계정이 바뀌면 새로). */
+/** [직원 정산] 화면을 연다(처음 한 번 붙이고, 계정이 바뀌면 새로). 다시 열 때마다 조용히 최신으로 맞춘다
+ *  (kb-v1.33.0 — 떠 있는 동안은 settle.js 가 저절로 새로고침한다. 다른 메뉴에 가 있는 동안은 쉰다). */
 export function open(box, login) {
   if (!view || !box.firstChild) {
     box.innerHTML = "";
     view = settle.mount(box, { api: client(), signIn: login });
-  }
+  } else view.peek(true);
 }
 
 /** 다른 화면으로 갈 때 — 고친 것은 저장을 보낸다. */
