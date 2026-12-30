@@ -370,7 +370,33 @@ def _settle_vectors():
                          st.payload(st.clean_items(c[0]), "과장_9대이상", c[3], c[4], "메모", status=s, rate=r, desk_fee=d)]
                         for c, s, r, d in ((cases[0], None, None, None), (cases[1], "submitted", None, None),
                                            (cases[2], "draft", 0.5, 400000), (cases[3], None, 0.4, 0))],
-            "parse_num": [[t, _parse_num(t)] for t in ("1,234,000", "-50,000", "", "abc", "12.5", "1-2", "₩ 3,000원")]}
+            "parse_num": [[t, _parse_num(t)] for t in ("1,234,000", "-50,000", "", "abc", "12.5", "1-2", "₩ 3,000원")],
+            # 고친 부분만 보내기 · 서버 표 · 내용 견주기(v1.79.0) — 웹과 PC 가 같게
+            "payload_parts": [[[st.clean_items(cases[0][0]), "과장_9대이상", 500000, "3개월", "메모", s, r, d, parts],
+                               st.payload(st.clean_items(cases[0][0]), "과장_9대이상", 500000, "3개월", "메모",
+                                          status=s, rate=r, desk_fee=d, parts=parts)]
+                              for s, r, d, parts in ((None, None, None, ["memo"]), ("draft", None, None, ["items"]),
+                                                     ("submitted", 0.5, 0, []),
+                                                     (None, 0.5, 400000, ["rate", "desk_fee", "promo_amount"]),
+                                                     (None, None, None, ["rate", "card_payment", "promo_level"]),
+                                                     ("submitted", 0.4, 400000, list(st.PARTS)))],
+            "parts": list(st.PARTS),
+            "stamp": [[b, list(st.stamp(b))] for b in bundles + _SYNC_CASES],
+            "shape": [[b, st.shape(b)] for b in bundles + _SYNC_CASES]}
+
+
+# 화면과 서버 정산서를 견주는 자료(v1.79.0) — 빈 줄 · 공백 · 숫자 꼴 · 줄바꿈 꼴이 달라도 같은 내용
+_SYNC_CASES = [
+    {"employee": {"id": "e9", "name": "최지어", "rank": "대리", "rate": 0.4, "desk_fee": 400000},
+     "settlement": {"status": "draft", "updated_at": "2026-12-30T05:00:00+00:00", "rate": "0.4", "desk_fee": 400000.0,
+                    "memo": "가\r\n나\r다", "promo_level": None, "promo_amount": "70000", "card_payment": "모름"},
+     "items": [{"customer": " 가나상사 ", "fee": "1,000,000", "product": "렌트"},
+               {"customer": "", "fee": 0}, {"car_model": "쏘나타", "deduction": -50000.0}]},
+    {"employee": {"id": "e9", "name": "최지어", "rank": "대리", "rate": 0.4, "desk_fee": 400000}, "settlement": {},
+     "items": []},
+    {"employee": {"id": "e8", "rate": "0.5"}, "settlement": None},
+    {},
+]
 
 
 def _parse_num(t):

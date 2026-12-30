@@ -1,9 +1,12 @@
 """직원 정산 창(v1.69.0) — 홈페이지 '직원 정산 관리'의 화면을 앱 안 창으로.
 
-  · 직원: 내 정산서(달마다) — 줄 입력 · 프로모션 · 카판결제 · 메모 → [저장] [제출하기]. 관리자가 확정하면 읽기만.
+  · 직원: 내 정산서(달마다) — 줄 입력 · 프로모션 · 카판결제 · 메모 → 고치면 자동 저장 · [저장] 을 누르면 바로
+    저장하면서 '제출완료' 로 올린다(v1.79.0 — 예전 [제출하기]). 관리자가 확정하면 읽기만.
   · 관리자: [정산 현황](달마다 직원별 합계 · 엑셀(CSV) 저장) · [정산서](직원을 골라 보고 고치기 · 지급률 · 책상비 ·
     [확정하기] [확정 해제]) · [직원 관리](이름 · 직급 · 개별 지급률 · 책상비 · 권한 · 사용).
   · 구글 계정 잇기(권한 주기)는 지점장이 회원 목록에서 — GrantDialog.
+  · 자동 새로고침(v1.79.0): 창이 떠 있는 동안 서버에 바뀐 것이 있나 저절로 본다 — 직원이 저장하면 관리자 현황에
+    바로 보이고, 다른 곳(관리자 · 내 폰)에서 고친 것도 받아 온다. 화면에 고친 것이 남았으면 그것부터 보낸다.
 계산은 settle.py(홈페이지 calc.ts 그대로). 서버에 묻는 일은 뒤에서 돌리고 끝나면 화면에 알린다.
 일정관리기(planner/settle_view.py)와 업무자료검색(kbsearch/settle_view.py)이 같은 파일을 쓴다.
 """
@@ -13,16 +16,17 @@ from __future__ import annotations
 import csv
 import re
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QObject, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QKeySequence, QShortcut
+from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QCursor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QAbstractItemView, QCheckBox, QComboBox, QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QHeaderView,
-    QLabel, QLineEdit, QMenu, QMessageBox, QPlainTextEdit, QPushButton, QStyledItemDelegate, QTableWidget, QTableWidgetItem,
-    QTabWidget, QVBoxLayout, QWidget,
+    QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QHeaderView,
+    QLabel, QLineEdit, QMenu, QMessageBox, QPlainTextEdit, QPushButton, QStyledItemDelegate, QTableWidget,
+    QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
 )
 
 from . import settle as st
@@ -209,6 +213,12 @@ class _ChoiceDelegate(QStyledItemDelegate):
 # 칸 기본 너비 — 창이 넓어지면 이 비율대로 같이 넓어진다(v1.70.0 · 좁으면 이 너비 그대로 · 옆으로 밀기)
 BASE_W = {"no": 40, "db_route": 90, "finance": 104, "product": 110, "customer": 140, "car_model": 104}
 AUTOSAVE_MS = 1200                               # 고치고 이만큼 쉬면 자동 저장(v1.70.0)
+# 자동 새로고침(v1.79.0 지점장: "직원이 저장 누르면 바로 내역 넘어오게") — 창이 떠 있는 동안 서버에 바뀐 것이 있나 본다.
+# 창을 다시 열거나 앞으로 가져올 때는 바로 한 번 묻는다.
+POLL_MS = 10_000                                 # 이 창을 쓰는 중(맨 앞 창)이면 이만큼마다
+POLL_BACK = 6                                    # 보이기만 하고 다른 창을 쓰는 중이면 6번에 한 번(1분)
+IDLE_MS = 5 * 60_000                             # PC 를 이만큼 안 만지면(마우스가 그대로) 쉰다 — 켜 두고 자리를 비운 PC
+REFRESH_GAP = 2.0                                # 창을 앞으로 가져올 때 — 이 초 안에 또 묻지는 않는다
 
 
 def fit_widths(base: list, avail: int) -> list:
@@ -307,12 +317,21 @@ class SettleEditor(QWidget):
         self.status = "none"
         self.rate = 0.0
         self.desk = 0.0
+        self.memo = ""                                  # 메모 — 서버 글 그대로(칸에서 고칠 때만 칸의 글로 바꾼다)
         self.dirty = False
         self.locked = False
         self.deleted: list = []                         # 지운 행 [(자리, 행, 채운 빈 줄)] — [삭제 되돌리기](v1.70.0)
         self._rev = 0                                   # 고칠 때마다 +1 — 저장한 뒤에 또 고쳤나
         self._gen = 0                                   # 불러올 때마다 +1 — 다른 정산서로 넘어갔나
         self._saving = False
+        # 고친 부분만 보낸다(v1.79.0) — 부분 → 마지막으로 고친 _rev. 안 고친 줄 · 칸은 서버 것을 그대로 둔다
+        # (관리자가 지급률만 바꿔도, 그새 직원이 다른 곳에서 고친 줄을 내 화면의 옛 줄로 덮어쓰지 않게).
+        self._parts: dict = {}
+        self._want = None                               # 단추로 올리려던 상태 — 못 보냈으면 다시 보낼 때도 이 상태로
+        self._tok = 0                                   # 저장을 보낼 때마다 +1 — 그 전에 물어 둔 답은 버린다
+        self._seen = None                               # 화면이 따라잡은 서버 정산서의 표(st.stamp)
+        self._asking = False                            # 조용히 묻는 중(자동 새로고침)
+        self._lossy = False                             # 화면이 그대로 못 담는 글이 있다(_apply)
         self._pool = ThreadPoolExecutor(max_workers=1)  # 저장 · 읽기는 한 줄로(보낸 차례대로)
         self._painting = False
         self._relay = _Relay(self)
@@ -462,22 +481,27 @@ class SettleEditor(QWidget):
         bar.addWidget(self.lbl_msg)
         bar.addStretch(1)
         self.btn_reload = QPushButton("다시 불러오기")
-        self.btn_submit = QPushButton("제출하기")
-        # [저장] · [확정하기] 는 뺐다(v1.70.0 지점장: "확정은 필요없어 · 저장은 실시간으로 자동저장").
+        # [저장](v1.79.0 지점장: "아래 저장버튼으로 버튼을 바꿔서 저장누르면 바로 내역 넘어오게") — 예전 [제출하기] 자리.
+        # 고치면 저절로 저장되는 것은 그대로다. 이 단추는 지금 바로 저장하면서 내 정산서를 '제출완료' 로 올린다
+        # (관리자 현황은 저절로 새로고침돼 바로 보인다). 고칠 수 있는 동안은 늘 보인다 — 제출한 뒤에도, 자기
+        # 정산서가 있는 관리자(팀장)에게도. [확정하기] 는 없다(v1.70.0 지점장: "확정은 필요없어").
+        self.btn_save = QPushButton("저장")
+        self.btn_save.setToolTip("지금 바로 저장하고 관리자 화면에 올립니다 (Ctrl+S)\n"
+                                 "고친 내용은 이 단추를 누르지 않아도 자동으로 저장됩니다.")
         # [확정 해제] 는 예전에 확정해 둔 정산서에만 보인다(직원이 다시 고칠 수 있게).
         self.btn_unconfirm = QPushButton("확정 해제")
-        for b, tone in ((self.btn_submit, "blue"),):
+        for b, tone in ((self.btn_save, "blue"),):
             b.setStyleSheet(f"QPushButton {{ background:{theme.fill(tone)}; color:{theme.fill_text()};"
                             f" border:none; border-radius:6px; padding:6px 14px; font-weight:bold; }}"
                             f" QPushButton:hover {{ background:{theme.fill_hover(tone)}; }}"
                             f" QPushButton:disabled {{ background:{theme.c('border')}; }}")
         self.btn_reload.clicked.connect(self.reload)
-        self.btn_submit.clicked.connect(self._submit)
-        self.btn_unconfirm.clicked.connect(lambda: self.save("submitted"))
-        for b in (self.btn_reload, self.btn_submit, self.btn_unconfirm):
+        self.btn_save.clicked.connect(self.commit)
+        self.btn_unconfirm.clicked.connect(lambda: self._save("submitted", done="확정을 해제했습니다."))
+        for b in (self.btn_reload, self.btn_save, self.btn_unconfirm):
             bar.addWidget(b)
         v.addLayout(bar)
-        QShortcut(QKeySequence("Ctrl+S"), self, activated=lambda: self.save())      # 기다리지 않고 바로 저장
+        QShortcut(QKeySequence("Ctrl+S"), self, activated=self.commit)             # [저장] 과 같다
         QShortcut(QKeySequence("Ctrl+Z"), self.tbl, activated=self.undo_delete)
         self._paint_detail(False)
 
@@ -505,13 +529,18 @@ class SettleEditor(QWidget):
         self.set_bundle(b or {})
         self._msg("")
 
-    def set_bundle(self, b: dict):
+    def set_bundle(self, b: dict, keep_rows: int = 0):
         self.bundle = b
+        self._seen = st.stamp(b)                        # 화면이 이 서버 정산서를 따라잡았다
+        self._want = None
+        self._lossy = False
         s = b.get("settlement") or {}
         e = b.get("employee") or {}
         if self.employee_id is None and e.get("id"):
             self.employee_id = e.get("id")
         self.items = st.clean_items(b.get("items") or [])
+        while len(self.items) < keep_rows:              # 보던 줄 수는 그대로(자동 새로고침 — 넣어 둔 빈 줄이 사라지지 않게)
+            self.items.append(st.blank_item())
         self.deleted = []                               # 다른 정산서 · 다시 불러옴 — 되돌릴 것은 없다
         self.status = s.get("status") or "none"
         self.rate = st.bundle_rate(b)
@@ -522,7 +551,8 @@ class SettleEditor(QWidget):
             self.promo_level = s.get("promo_level") or "미달성"
             self.promo_amount = st.num(s.get("promo_amount"))
             self.card = s.get("card_payment") or "미결제"
-            self.ed_memo.setPlainText(s.get("memo") or "")
+            self.memo = s.get("memo") or ""
+            self.ed_memo.setPlainText(self.memo)
             self.ed_memo.setReadOnly(self.locked)
             self.cb_rate.clear()
             rates = list(st.RATES) + ([] if self.rate in st.RATES else [self.rate])
@@ -686,15 +716,26 @@ class SettleEditor(QWidget):
                 self.tbl.setColumnHidden(i, not on)
         self.tbl.fit_columns()
 
+    def is_mine(self) -> bool:
+        """내 정산서인가 — 직원은 늘 내 것(서버도 막는다), 관리자는 자기 정산서를 열었을 때만."""
+        if not self.is_admin:
+            return True
+        me = (getattr(self.s, "me", None) or {}).get("id")
+        return me is not None and self.employee_id == me
+
     def _paint_status(self):
         _badge(self.lbl_status, self.status)
+        mine = self.is_mine()
         if self.locked:
             self._notice("관리자가 확정한 정산서입니다. 수정이 필요하면 관리자에게 요청하세요.", "green")
-        elif not self.is_admin and self.status == "submitted":
-            self._notice("제출된 정산서입니다. 관리자 확정 전까지는 수정 후 다시 저장할 수 있습니다.", "blue")
+        elif mine and self.status == "submitted":
+            self._notice("저장(제출)한 정산서입니다. 더 고쳐도 자동으로 저장되어 관리자 화면에 바로 반영됩니다.", "blue")
+        elif mine and self.status == "draft":
+            self._notice("작성 중인 정산서입니다. 다 쓰면 아래 [저장] 을 눌러 주세요 — '제출완료' 로 바뀌어 "
+                         "관리자 화면에 올라갑니다.", "orange")
         else:
             self.lbl_notice.hide()
-        self.btn_submit.setVisible(not self.is_admin and not self.locked and self.status != "submitted")
+        self.btn_save.setVisible(not self.locked)       # 고칠 수 있는 동안은 늘 — 제출한 뒤에도 · 관리자도(v1.79.0)
         self.btn_import.setVisible(self.can_import())
         self.btn_pick.setVisible(self.can_import())
         self.btn_unconfirm.setVisible(self.is_admin and self.status == "confirmed")
@@ -712,26 +753,28 @@ class SettleEditor(QWidget):
         r, c = cell.row(), cell.column()
         key = COLS[c][0]
         n = len(self.items)
+        part = "items"
         if r < n and COLS[c][2] == "text":
             self.items[r][key] = cell.text()
         elif r < n and COLS[c][2] == "num":
             self.items[r][key] = parse_num(cell.text())
         elif r == n and key == "fee":
             self.promo_amount = parse_num(cell.text())
+            part = "promo_amount"
         else:
             return
-        self._set_dirty(True)
+        self._set_dirty(True, part)
         self._refresh()
 
     def _on_promo_level(self, text):
         if not self._painting:
             self.promo_level = text
-            self._set_dirty(True)
+            self._set_dirty(True, "promo_level")
 
     def _on_card(self, text):
         if not self._painting:
             self.card = text
-            self._set_dirty(True)
+            self._set_dirty(True, "card_payment")
             self._refresh()
 
     def _on_rate(self, _i):
@@ -740,19 +783,20 @@ class SettleEditor(QWidget):
         r = self.cb_rate.currentData()
         if r is not None:
             self.rate = float(r)
-            self._set_dirty(True)
+            self._set_dirty(True, "rate")
             self._refresh()
 
     def _on_desk(self, text):
         if self._painting or not self.is_admin:
             return
         self.desk = parse_num(text)
-        self._set_dirty(True)
+        self._set_dirty(True, "desk_fee")
         self._refresh()
 
     def _on_memo(self):
         if not self._painting:
-            self._set_dirty(True)
+            self.memo = self.ed_memo.toPlainText()
+            self._set_dirty(True, "memo")
 
     def _grow(self, col: int):
         r = len(self.items)
@@ -763,8 +807,7 @@ class SettleEditor(QWidget):
         if self.locked:
             return
         self.items.extend(st.blank_item() for _ in range(k))
-        self._set_dirty(True)
-        self._rebuild()
+        self._rebuild()                                 # 빈 줄은 저장할 것이 아니다(v1.79.0 — 줄만 늘리고 보내지 않는다)
 
     def delete_row(self, r: int | None = None):
         """줄 하나를 지운다 — r 이 없으면 고른 줄([고른 행 삭제] · 오른쪽 단추 메뉴는 그 줄)."""
@@ -781,7 +824,8 @@ class SettleEditor(QWidget):
             self.items.append(st.blank_item())
             pad += 1
         self.deleted.append((r, row, pad))
-        self._set_dirty(True)
+        if not st.is_blank(row):                        # 빈 줄을 지운 것은 저장할 것이 아니다
+            self._set_dirty(True, "items")
         self._rebuild()
         self._msg(f"{r + 1}번 행을 지웠습니다 — [↶ 삭제 되돌리기] 로 되살릴 수 있습니다.")
 
@@ -794,7 +838,8 @@ class SettleEditor(QWidget):
             if self.items and st.is_blank(self.items[-1]):
                 self.items.pop()
         self.items.insert(min(r, len(self.items)), row)
-        self._set_dirty(True)
+        if not st.is_blank(row):
+            self._set_dirty(True, "items")
         self._rebuild()
         self.tbl.setCurrentCell(min(r, len(self.items) - 1), 1)
         self._msg(f"{r + 1}번 행을 되살렸습니다.", good=True)
@@ -825,7 +870,7 @@ class SettleEditor(QWidget):
         out, n = st.fold_incentive_rows(self.items)
         if n:
             self.items = out
-            self._set_dirty(True)
+            self._set_dirty(True, "items")
             self._rebuild()
             self._msg(f"따로 있던 대리점수당 {n}줄을 고객 줄 수수료에 합쳤습니다.", good=True)
         return n
@@ -837,7 +882,7 @@ class SettleEditor(QWidget):
         if not added:
             return 0
         self.items = out
-        self._set_dirty(True)
+        self._set_dirty(True, "items")
         self._rebuild()
         skip = f" · {len(info['skip'])}명은 이미 있어 건너뜀" if info["skip"] else ""
         fold = f" · 대리점수당 {folded}줄은 고객 줄에 합침" if folded else ""
@@ -893,28 +938,49 @@ class SettleEditor(QWidget):
         if not self._put_customers(new, folded):
             QMessageBox.information(self, "정산 불러오기", "고른 고객이 모두 이미 정산서에 있습니다.")
 
-    def _set_dirty(self, on: bool):
+    def _set_dirty(self, on: bool, part: str = ""):
+        """고친 것이 남았나 · 어느 부분인가(part — 모르면 전부). 끄면 고친 부분 표도 비운다."""
         self.dirty = on
         self.lbl_dirty.setVisible(on)
         if on:
             self._rev += 1
+            for p in ((part,) if part else st.PARTS):
+                self._parts[p] = self._rev
             self.lbl_msg.setText("")
             if not self.locked and self.loaded:
                 self._autosave.start()                  # 멈춘 뒤 잠깐 있다가 저장(칠 때마다 다시 센다)
+        else:
+            self._parts.clear()
 
     # ------------------------------------------------------------ 저장
-    def _submit(self):
-        if QMessageBox.question(self, "제출", "정산서를 관리자에게 제출할까요?\n(제출한 뒤에도 계속 수정할 수 있습니다)"
-                                ) == QMessageBox.Yes:
-            self.save("submitted")
+    def commit(self):
+        """[저장] · Ctrl+S(v1.79.0) — 지금 바로 저장한다. 내 정산서면 '제출완료' 로 올린다(관리자 현황이 저절로
+        새로고침돼 바로 보인다). 관리자가 다른 직원 것을 고칠 때는 상태는 그대로 두고 고친 것만 저장한다."""
+        if self.locked or not self.loaded or self.employee_id is None:
+            return
+        self._commit_cell()                             # 고치던 칸을 먼저 넣는다
+        if self.is_mine():
+            self._save("submitted", done="저장했습니다 — 관리자 화면에 바로 보입니다.")
+        elif self.dirty or self._parts:
+            self._save(done="저장했습니다.")
+        else:
+            self._msg(f"바뀐 것이 없습니다 — 이미 저장되어 있습니다. ({datetime.now().strftime('%H:%M')})", good=True)
+
+    def _commit_cell(self):
+        """고치던 칸이 열려 있으면 넣는다(보던 칸은 그대로 둔다)."""
+        t = self.tbl
+        if t.state() == QAbstractItemView.EditingState:
+            r, c = t.currentRow(), t.currentColumn()
+            t.setCurrentCell(-1, -1)
+            t.setCurrentCell(r, c)
 
     def save(self, status: str | None = None):
-        """바로 저장(제출 · 확정 해제 · Ctrl+S). 평소에는 고치면 저절로 저장된다(_save auto)."""
+        """바로 저장(상태를 주면 그 상태로). 평소에는 고치면 저절로 저장되고(_save auto), 단추 · Ctrl+S 는 commit."""
         self._save(status=status)
 
     def flush(self):
         """고친 것이 남았으면 지금 저장을 보낸다(다른 달 · 다른 직원으로 넘어갈 때) — 기다리지 않는다."""
-        if self.dirty and not self.locked and self.loaded:
+        if (self.dirty or self._want) and not self.locked and self.loaded:
             self._save(auto=True, force=True)
             self.dirty = False                          # 보냈다 — 넘어가는 정산서는 다시 보내지 않는다
 
@@ -922,80 +988,171 @@ class SettleEditor(QWidget):
         """창을 닫을 때 — 고친 것을 저장하고 끝날 때까지 기다린다. 못 했으면 False(닫을지 묻는다)."""
         self._autosave.stop()
         self.tbl.setCurrentCell(-1, -1)                 # 고치던 칸을 먼저 넣는다
-        if not (self.dirty and not self.locked and self.loaded and self.employee_id is not None):
+        if not ((self.dirty or self._want) and not self.locked and self.loaded and self.employee_id is not None):
             try:
                 self._pool.submit(lambda: None).result(timeout=30)   # 보낸 자동 저장이 끝날 때까지는 기다린다
             except Exception:
                 pass
             return True
-        data = self._payload(None if self.status != "none" else "draft")
+        data = self._payload(self._want or (None if self.status != "none" else "draft"), parts=set(self._parts))
         eid, m = self.employee_id, self.month
+        self._tok += 1                                  # 그 전에 물어 둔 답(자동 새로고침)은 버린다
         try:
-            self._pool.submit(lambda: self.s.save(eid, m, data)).result(timeout=40)
+            b = self._pool.submit(lambda: self.s.save(eid, m, data)).result(timeout=40)
         except Exception as e:                           # 인터넷 · 서버 — 닫을지 묻는다
+            self._saving = False
             if not ask:
                 return True
             return QMessageBox.question(self, "직원 정산", f"정산서를 저장하지 못했습니다.\n{e}\n\n저장하지 않고 닫을까요?"
                                         ) == QMessageBox.Yes
+        self._saving = False                            # 한 줄로 보내므로 앞서 보낸 저장도 다 끝났다
+        sv_ = (b or {}).get("settlement") or {}
+        if sv_.get("status"):
+            self.status = sv_["status"]
+        self._want = None
         self._set_dirty(False)
         self._autosave.stop()
         return True
 
-    def _payload(self, status):
-        return st.payload(self.items, self.promo_level, self.promo_amount, self.card,
-                          self.ed_memo.toPlainText(), status=status,
-                          rate=self.rate if self.is_admin else None, desk_fee=self.desk if self.is_admin else None)
+    def _payload(self, status, parts=None):
+        return st.payload(self.items, self.promo_level, self.promo_amount, self.card, self.memo, status=status,
+                          rate=self.rate if self.is_admin else None, desk_fee=self.desk if self.is_admin else None,
+                          parts=parts)
 
-    def _save(self, status: str | None = None, auto: bool = False, force: bool = False):
+    def _save(self, status: str | None = None, auto: bool = False, force: bool = False, done: str = ""):
         if self.locked or not self.loaded or self.employee_id is None:
             return
-        if auto and not self.dirty:
+        if auto and not (self.dirty or self._want):
             return
         if auto and self._saving and not force:
             self._autosave.start()                      # 앞 저장이 아직 — 끝난 뒤에 다시
             return
         self._autosave.stop()
         if not auto:
-            self.tbl.setCurrentCell(-1, -1)             # 단추로 저장할 때만 고치던 칸을 먼저 넣는다
+            self._commit_cell()                         # 단추로 저장할 때만 고치던 칸을 먼저 넣는다
+        if status:
+            self._want = status                         # 못 보내면 다시 보낼 때도 이 상태로
+        status = status or self._want
         if status is None and self.status == "none":
             status = "draft"
-        data = self._payload(status)
+        # 고친 부분만 보낸다(v1.79.0) — 안 고친 줄 · 칸은 서버 것을 그대로 둔다(st.PARTS 설명)
+        data = self._payload(status, parts=set(self._parts))
         eid, m, rev, gen = self.employee_id, self.month, self._rev, self._gen
+        self._tok += 1
+        tok = self._tok
         self._saving = True
         self.lbl_dirty.setVisible(True)
-        done = {"submitted": "제출되었습니다.", "confirmed": "확정되었습니다."}.get(status or "", "자동 저장됨")
+        done = done or "자동 저장됨"
 
         def work():
             return self.s.save(eid, m, data)
 
         def ok(b):
-            self._saving = False
+            if tok == self._tok:                        # 가장 나중에 보낸 저장이 끝났다
+                self._saving = False
             if gen != self._gen:                        # 그새 다른 정산서로 넘어갔다 — 화면은 그대로
                 return
-            sv_ = (b or {}).get("settlement") or {}
+            b = b or {}
+            sv_ = b.get("settlement") or {}
             if sv_:
                 self.bundle["settlement"] = sv_
                 self.status = sv_.get("status") or self.status
             elif status:
                 self.status = status
+            if status and self._want == status:
+                self._want = None
             self.locked = self.status == "confirmed" and not self.is_admin
+            for p in [p for p, r in self._parts.items() if r <= rev]:
+                del self._parts[p]                      # 보낸 부분은 저장됐다(그 뒤에 또 고친 부분은 남는다)
             if rev == self._rev:                        # 보낸 뒤로 더 고친 것이 없다
                 self._set_dirty(False)
+            # 서버가 돌려준 정산서와 화면을 견준다 — 내가 안 고친 부분을 다른 곳에서 고쳤으면 받아 온다
+            more = ""
+            if tok == self._tok and sv_ and self._sync(b, mine=True):
+                more = " · 다른 곳에서 고친 내용도 불러왔습니다"
             self._paint_status()
-            self._msg(f"{done} ({datetime.now().strftime('%H:%M')})", good=True)
+            self._msg(f"{done.rstrip('.')}{more} ({datetime.now().strftime('%H:%M')})", good=True)
             self.saved.emit()
 
         def bad(err):
-            self._saving = False
+            if tok == self._tok:
+                self._saving = False
             if gen != self._gen:
                 return
-            self._msg(f"자동 저장하지 못했습니다 — 잠시 뒤 다시 합니다. ({err})", bad=True)
-            if self.dirty:
+            # 확정된 정산서 · 권한 없음은 다시 보내도 같다 — 다시 보내지 않는다
+            fatal = getattr(err, "code", "") in ("locked", "forbidden", "not_found", "no_access")
+            if fatal:
+                self._want = None
+            again = not fatal and (self.dirty or bool(self._parts) or bool(self._want))
+            tail = " — 잠시 뒤 다시 합니다." if again else "." if fatal else " — 다시 눌러 주세요."
+            self._msg(f"저장하지 못했습니다{tail} ({err})", bad=True)
+            if again:
                 self._autosave.start(15000)             # 15초 뒤 다시
         _bg_q(self._pool, self._relay, work, ok, bad)
 
+    # ------------------------------------------------------------ 자동 새로고침(v1.79.0)
+    def refresh(self):
+        """서버에 바뀐 것이 있나 조용히 본다 — 다른 곳(직원 · 관리자 · 내 폰)에서 고친 것을 받아 온다.
+        화면에 고친 것이 남았으면 그것을 보내는 게 먼저다(건드리지 않는다)."""
+        if (not self.loaded or self.employee_id is None or self._asking or self.dirty or self._parts
+                or self._want or self._saving or self._hands_on()):
+            return
+        self._asking = True
+        gen, tok, eid, m = self._gen, self._tok, self.employee_id, self.month
+
+        def ok(b):
+            self._asking = False
+            if gen == self._gen and tok == self._tok and self._sync(b or {}):
+                self._msg(f"다른 곳에서 고친 내용을 불러왔습니다 ({datetime.now().strftime('%H:%M')})", good=True)
+
+        def bad(_err):
+            self._asking = False                        # 조용히 — 다음에 다시 본다
+        _bg_q(self._pool, self._relay, lambda: self.s.get(eid, m), ok, bad)
+
+    def _hands_on(self) -> bool:
+        """칸을 고치는 중이거나 메뉴 · 물음 창이 떠 있다 — 이럴 때는 화면을 바꾸지 않는다(다음에)."""
+        if self.tbl.state() == QAbstractItemView.EditingState:
+            return True
+        app = QApplication.instance()
+        return app is not None and (app.activePopupWidget() is not None or app.activeModalWidget() is not None)
+
+    def _screen(self) -> dict:
+        """지금 화면의 내용을 서버 묶음 꼴로(st.shape 로 견주려고)."""
+        return {"employee": self.bundle.get("employee") or {}, "items": self.items,
+                "settlement": {"status": self.status, "rate": self.rate, "desk_fee": self.desk,
+                               "promo_level": self.promo_level, "promo_amount": self.promo_amount,
+                               "card_payment": self.card, "memo": self.memo}}
+
+    def _sync(self, b: dict, mine: bool = False) -> bool:
+        """서버가 준 정산서 b 에 화면을 맞춘다 → 화면을 바꿨으면 True. 화면에 고친 것이 남았거나(곧 보낸다) 칸을
+        고치는 중이면 그대로 두고 다음에 본다. 내용이 같으면(내가 방금 저장한 것) 표만 새로 적는다."""
+        key = st.stamp(b)
+        if key == self._seen:
+            return False
+        if self.dirty or self._parts or self._want or self._hands_on():
+            return False                                # 보낼 것이 남았다(다시 보내려는 [저장] 포함) — 그것부터
+        if (self._lossy and mine) or st.shape(b) == st.shape(self._screen()):
+            self._seen = key
+            self.bundle = b
+            return False
+        self._apply(b)
+        return True
+
+    def _apply(self, b: dict):
+        """서버에서 온 정산서로 화면을 바꾼다 — 보던 칸 · 자리 · 줄 수는 그대로 둔다."""
+        t = self.tbl
+        r, c = t.currentRow(), t.currentColumn()
+        vs, hs = t.verticalScrollBar().value(), t.horizontalScrollBar().value()
+        self.set_bundle(b, keep_rows=len(self.items))
+        if 0 <= r < t.rowCount() and 0 <= c < t.columnCount():
+            t.setCurrentCell(r, c)
+        t.verticalScrollBar().setValue(vs)
+        t.horizontalScrollBar().setValue(hs)
+        if st.shape(b) != st.shape(self._screen()):
+            self._lossy = True                          # 화면이 그대로 못 담는 글 — 내 저장의 답으로는 다시 그리지 않는다
+
     def _busy(self, on: bool):
-        for b in (self.btn_submit, self.btn_unconfirm, self.btn_reload):
+        for b in (self.btn_save, self.btn_unconfirm, self.btn_reload):
             b.setEnabled(not on)
 
     def _msg(self, text, good=False, bad=False):
@@ -1203,6 +1360,9 @@ class SummaryPage(QWidget):
         self.s = session
         self.month = st.this_month()
         self.sm = {"rows": [], "totals": {}, "averages": {}}
+        self._raw = None                             # 지금 그려 둔 서버 답(자동 새로고침 — 같으면 다시 그리지 않는다)
+        self._seq = 0                                # 물을 때마다 +1 — 늦게 온 옛 답은 버린다
+        self._asking = False
         self._relay = _Relay(self)
         v = QVBoxLayout(self)
         v.setContentsMargins(0, 0, 0, 0)
@@ -1225,6 +1385,9 @@ class SummaryPage(QWidget):
         bar = QHBoxLayout()
         self.lbl_msg = _label("직원 줄을 두 번 누르면 그 사람의 정산서가 열립니다. 마우스를 올리면 메모가 보입니다.", sub=True)
         bar.addWidget(self.lbl_msg, 1)
+        self.lbl_live = _label("", sub=True)         # 자동 새로고침이 마지막으로 서버를 본 때
+        self.lbl_live.setToolTip("창이 떠 있는 동안 저절로 새로고침합니다 — 직원이 [저장] 을 누르면 바로 보입니다.")
+        bar.addWidget(self.lbl_live)
         self.btn_csv = QPushButton("엑셀(CSV) 저장")
         self.btn_csv.clicked.connect(self.save_csv)
         self.btn_reload = QPushButton("새로고침")
@@ -1238,16 +1401,70 @@ class SummaryPage(QWidget):
         self.reload()
 
     def reload(self):
+        """눈에 보이게 다시 — [새로고침] · 달을 바꿀 때."""
         self.btn_reload.setEnabled(False)
         self.lbl_msg.setText("불러오는 중…")
-        m = self.month
-        _bg(self, self._relay, lambda: self.s.admin_month(m), self._loaded, self._failed)
+        self._ask(False)
 
-    def _failed(self, err):
+    def refresh(self, force: bool = False):
+        """조용히 다시(v1.79.0 자동 새로고침) — 바뀐 것이 있을 때만 표를 새로 그린다(보던 줄 · 자리는 그대로).
+        force: 방금 저장했다 — 묻는 중이어도 새로 묻는다(먼저 물은 답은 저장 전 것일 수 있다)."""
+        if self._asking and not force:
+            return
+        self._ask(True)
+
+    def _ask(self, quiet: bool):
+        self._seq += 1
+        seq, m = self._seq, self.month
+        self._asking = True
+        _bg(self, self._relay, lambda: self.s.admin_month(m),
+            lambda b: seq == self._seq and self._got(b or [], quiet),
+            lambda e: seq == self._seq and self._failed(e, quiet))
+
+    def _failed(self, err, quiet: bool = False):
+        self._asking = False
         self.btn_reload.setEnabled(True)
-        self.lbl_msg.setText(str(err))
+        if quiet:                                    # 조용히 물은 것 — 보던 표 · 글은 그대로
+            self.lbl_live.setText("자동 새로고침 — 서버에 닿지 못했습니다(다시 시도합니다)")
+        else:
+            self.lbl_msg.setText(str(err))
+
+    def _got(self, bundles: list, quiet: bool):
+        self._asking = False
+        self.btn_reload.setEnabled(True)
+        self.lbl_live.setText(f"자동 새로고침 · {datetime.now().strftime('%H:%M:%S')} 확인")
+        if quiet and self._raw is not None and bundles == self._raw:
+            return                                   # 바뀐 것이 없다 — 화면은 그대로
+        names = self._changed(bundles) if quiet else []
+        row = self.tbl.currentRow()
+        it = self.tbl.item(row, 0) if row >= 0 else None
+        cur, col = (it.data(Qt.UserRole) if it is not None else None), self.tbl.currentColumn()
+        vs = self.tbl.verticalScrollBar().value()
+        self._loaded(bundles)
+        if cur:                                      # 고른 줄 · 보던 자리는 그대로
+            for r in range(self.tbl.rowCount()):
+                x = self.tbl.item(r, 0)
+                if x is not None and x.data(Qt.UserRole) == cur:
+                    self.tbl.setCurrentCell(r, max(col, 0))
+                    break
+        self.tbl.verticalScrollBar().setValue(vs)
+        if names:
+            self.lbl_msg.setText(f"방금 바뀜 — {', '.join(names)} ({datetime.now().strftime('%H:%M')})")
+
+    def _changed(self, bundles: list) -> list:
+        """앞서 그린 것과 견줘 정산서가 바뀐 직원 이름들(자동 새로고침 때 '방금 바뀜' 으로 알린다)."""
+        old = {(b.get("employee") or {}).get("id"): b for b in self._raw or []}
+        out = []
+        for b in bundles:
+            e = b.get("employee") or {}
+            o = old.get(e.get("id"))
+            if o is not None and (o.get("settlement") != b.get("settlement") or o.get("items") != b.get("items")):
+                out.append(" ".join(x for x in dict.fromkeys([e.get("name") or "", e.get("rank") or ""]) if x))
+        return out
 
     def _loaded(self, bundles):
+        self._asking = False
+        self._raw = bundles or []
         self.btn_reload.setEnabled(True)
         self.lbl_msg.setText("직원 줄을 두 번 누르면 그 사람의 정산서가 열립니다. 마우스를 올리면 메모가 보입니다.")
         self.sm = st.summarize(bundles or [])
@@ -1548,7 +1765,7 @@ class SettleWindow(QWidget):
             self.tabs.addTab(self.staff, "직원 관리")
             v.addWidget(self.tabs, 1)
             self.summary.open_employee.connect(self.open_employee)
-            self.editor.saved.connect(self.summary.reload)
+            self.editor.saved.connect(lambda: self.summary.refresh(force=True))   # 조용히 — 보던 자리 그대로
             self.staff.changed.connect(self._staff_changed)
             self.tabs.currentChanged.connect(self._tab)
             self._staff_list: list = []
@@ -1557,6 +1774,57 @@ class SettleWindow(QWidget):
         else:
             v.addWidget(self.editor, 1)
             self.editor.load(me.get("id"), self.nav.month)
+        # 자동 새로고침(v1.79.0) — 창이 보이는 동안만 돈다(showEvent 에서 켜고 hideEvent 에서 끈다)
+        self._ticks = 0
+        self._mouse = None                           # 마지막으로 본 마우스 자리 · 움직인 때(자리를 비웠나)
+        self._moved = time.monotonic()
+        self._asked = 0.0                            # 마지막으로 물은 때
+        self._poll = QTimer(self)
+        self._poll.setInterval(POLL_MS)
+        self._poll.timeout.connect(self._tick)
+
+    # 자동 새로고침
+    def refresh(self, force: bool = False):
+        """지금 보는 화면(현황 · 정산서)을 서버 것으로 조용히 맞춘다. 창을 다시 열 때 · 앞으로 가져올 때 · 탭을 바꿀 때 ·
+        떠 있는 동안 저절로. 방금 물었으면(REFRESH_GAP) 또 묻지 않는다."""
+        now = time.monotonic()
+        if not force and now - self._asked < REFRESH_GAP:
+            return
+        self._asked = now
+        if not self.is_admin:
+            self.editor.refresh()
+        elif self.tabs.currentIndex() == 0:
+            self.summary.refresh()
+        elif self.tabs.currentIndex() == 1:
+            self.editor.refresh()
+
+    def _tick(self):
+        if not self.isVisible() or self.isMinimized():
+            return
+        now, pos = time.monotonic(), QCursor.pos()
+        if pos != self._mouse:
+            self._mouse, self._moved = pos, now
+        if (now - self._moved) * 1000 > IDLE_MS:     # PC 를 안 만진 지 오래 — 쉰다(돌아와 창을 누르면 바로 묻는다)
+            return
+        self._ticks += 1
+        if self.isActiveWindow() or self._ticks % POLL_BACK == 0:
+            self.refresh()
+
+    def showEvent(self, ev):                    # noqa: N802
+        super().showEvent(ev)
+        self._moved = time.monotonic()
+        self._poll.start()
+        self.refresh()                           # 다시 열 때마다 최신으로(처음 열 때는 불러오는 중이라 건너뛴다)
+
+    def hideEvent(self, ev):                    # noqa: N802
+        super().hideEvent(ev)
+        self._poll.stop()
+
+    def changeEvent(self, ev):                  # noqa: N802
+        super().changeEvent(ev)
+        if ev.type() == QEvent.ActivationChange and self.isActiveWindow() and self.isVisible():
+            self._moved = time.monotonic()
+            self.refresh()                       # 창을 앞으로 가져왔다
 
     # 관리자
     def _load_staff_list(self):
@@ -1584,6 +1852,8 @@ class SettleWindow(QWidget):
             self.staff.reload()
         if self.is_admin and i == 1 and self.editor.employee_id is None and self._staff_list:
             self.open_employee(self._staff_list[0].get("id"))
+        elif self.is_admin and i in (0, 1):
+            self.refresh(force=True)             # 탭을 바꿀 때마다 최신으로(조용히)
 
     def _pick(self, _i):
         eid = self.cb_emp.currentData()
