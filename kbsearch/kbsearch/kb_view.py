@@ -27,7 +27,7 @@ from PySide6.QtWidgets import (
     QTextEdit, QVBoxLayout, QWidget,
 )
 
-from . import config, crashlog, kb, kb_files, searchcombo, theme
+from . import config, crashlog, kb, kb_files, kb_shared, searchcombo, theme
 from .clipfiles import file_mime
 from .kb_attach import AttachList, AttachViewer
 from .livesearch import LiveLineEdit
@@ -864,6 +864,23 @@ class KbEditDialog(QDialog):
         self._fill()
         self._sync_seed_btn()
         self.select_item(select)
+        self._stash()
+        self._saved_shape = self._shape_all()
+
+    # ---- 저장하지 않고 닫기(kb-v1.34) ----
+    def _shape_all(self) -> list:
+        """세 묶음의 지금 모양 — 바뀐 것이 있는지 견준다(아직 안 넣은 첨부도 센다)."""
+        return [[(kb_shared.shape(it), sum(1 for a in it.get("files") or [] if not a.get("id")))
+                 for it in lst] for lst in (self.shared, self.local, self.mine)]
+
+    def reject(self) -> None:
+        """[취소] · Esc · X — 쓰던 내용이 있으면 한 번 묻는다."""
+        self._stash()
+        if self._shape_all() != self._saved_shape and QMessageBox.question(
+                self, config.APP_NAME, "저장하지 않은 내용이 있습니다.\n저장하지 않고 닫을까요?",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
+        super().reject()
 
     def select_item(self, item) -> bool:
         """그 자료를 골라 둔다(자료검색에서 보던 것). 못 찾으면 그대로(맨 위)."""

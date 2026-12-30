@@ -38,7 +38,7 @@ import json
 import os
 from dataclasses import dataclass, field
 
-from . import config, google_auth, kb, kb_files, sheets_kb
+from . import config, google_auth, kb, kb_files, kb_shared, sheets_kb
 
 MINE_KEY = kb.MINE_FILE             # 묶음 안의 칸 이름 — 일정관리기와 같다(kb_mine.json)
 EDITS_FILE = "kb_edits.json"        # 고친 심사서류 3종 — 웹 업무자료검색과 주고받는다(kb-v1.6.0)
@@ -469,10 +469,32 @@ def _flush_queue(auth) -> None:
 # ---------------------------------------------------------------------------
 # 한 번 동기화
 # ---------------------------------------------------------------------------
-def run(auth, push_shared: bool = False) -> Result:
+def plan_push(auth, shared: list | None = None, prefer_mine: bool = True) -> dict:
+    """[시트로 올리기] 전에 — 시트를 **지금 다시 읽어** 내가 고친 자료만 얹은 목록을 만든다(kb-v1.34).
+
+    예전엔 이 PC 에 받아 둔 목록으로 시트 전체를 바꿔, 그 사이 다른 관리자가 넣은 자료 · 첨부가 사라졌다.
+    반환 {"now": 지금 시트, "items": 올릴 목록, "clash": 둘 다 고친 제목, "lost": 시트에서 없어질 제목}
+    """
+    mine = kb.load_shared() if shared is None else shared
+    try:
+        now = sheets_kb.read_kb(auth) or []
+    except google_auth.GoogleError as e:
+        raise SyncError(f"시트의 공통 자료를 확인하지 못해 올리지 않았습니다:\n{e}")
+    base = kb.load_shared_base()
+    if base is None:                    # 옛 판에서 고친 것 — 무엇을 고쳤는지 모른다. 예전처럼 통째로(대신 알린다)
+        items, clash = [dict(x) for x in mine], []
+    else:
+        items, clash = kb_shared.merge(now, base, kb_shared.tag(mine), prefer_mine)
+    left = {t for t, _n in kb_shared.keys(items)}
+    return {"now": now, "items": items, "clash": clash,
+            "lost": [t for t, _n in kb_shared.keys(now) if t not in left]}
+
+
+def run(auth, push_shared: bool = False, prefer_mine: bool = True) -> Result:
     """동기화 한 번. 실패하면 SyncError(이미 끝낸 단계는 이 PC 에 반영돼 있다).
 
     push_shared=True 는 관리자가 '이 PC 의 공통 자료를 시트로 올린다' 고 고른 경우다.
+    prefer_mine: 다른 관리자와 같은 자료를 고쳤을 때 내 것으로 할까(plan_push).
     """
     res = Result(account=getattr(auth, "email", "") or "")
     admin = config.is_admin(res.account)
@@ -485,11 +507,16 @@ def run(auth, push_shared: bool = False) -> Result:
         shared, n = _upload_locals(auth, shared, True, done)
         res.uploaded += n
         kb.save_shared(shared)          # 올라간 첨부 id 를 먼저 이 PC 에 남긴다
+        plan = plan_push(auth, shared, prefer_mine)
+        shared = plan["items"]
         try:
-            sheets_kb.write_kb(auth, shared)
+            if not kb_shared.same_list(plan["now"], shared):
+                sheets_kb.write_kb(auth, shared)
         except google_auth.GoogleError as e:
             raise SyncError(f"공통 자료를 시트에 올리지 못했습니다:\n{e}")
+        kb.save_shared(shared)          # 다른 관리자가 넣은 자료까지 합친 목록
         kb.update_meta(shared_dirty=False)
+        kb.clear_shared_base()
         res.shared_pushed = len(shared)
     else:
         try:
@@ -503,6 +530,7 @@ def run(auth, push_shared: bool = False) -> Result:
         if got:
             _drop_unused_locals(kb.load_shared(), got)
             kb.save_shared(got)
+            kb.clear_shared_base()
             kb.update_meta(shared_dirty=False,
                            shared_at=datetime.datetime.now().isoformat(timespec="seconds"))
             res.shared_pulled = len(got)

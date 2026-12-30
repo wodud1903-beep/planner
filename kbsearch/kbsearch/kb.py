@@ -35,6 +35,7 @@ from . import config, hangul
 from .kb_seed import DEFAULTS
 
 SHARED_FILE = "kb_shared.json"
+SHARED_BASE_FILE = "kb_shared_base.json"      # 올리지 않은 공통 자료를 고치기 시작할 때 보던 목록(kb-v1.34)
 MINE_FILE = "kb_mine.json"
 LOCAL_FILE = "kb_local.json"
 META_FILE = "kb_meta.json"
@@ -219,9 +220,26 @@ def load_shared() -> list:
 
 def save_shared(items: list, edited: bool = False) -> None:
     """공통 자료를 저장한다. edited=True 면 이 PC 에서 고친 것(관리자) — 시트로 올릴 것."""
+    if edited and not load_meta().get("shared_dirty"):
+        # 고치기 전에 보던 목록을 남긴다(kb-v1.34) — 올릴 때 이것과 견줘 **내가 고친 자료만** 시트에 얹는다
+        _save_file(SHARED_BASE_FILE, load_shared())
     _save_file(SHARED_FILE, items)
     if edited:
         update_meta(shared_dirty=True, pending=True)
+
+
+def load_shared_base() -> list | None:
+    """올리지 않은 공통 자료를 고치기 시작할 때 보던 목록. 없으면(옛 판에서 고침) None."""
+    p = config.data_file(SHARED_BASE_FILE)
+    return _load_file(SHARED_BASE_FILE) if p.exists() else None
+
+
+def clear_shared_base() -> None:
+    """다 올렸거나 시트 내용으로 바꿨다 — 견줄 목록을 지운다."""
+    try:
+        config.data_file(SHARED_BASE_FILE).unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 def load_mine() -> list:

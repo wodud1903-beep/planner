@@ -192,6 +192,59 @@ ok("시트 G열에 진짜 id", g.put_values and "local-" not in json.dumps(g.put
    and json.loads(g.put_values[1][6])["files"][0]["id"] in g.public)
 ok("표시 지움", kb.load_meta().get("shared_dirty") is False)
 
+print("[10-2] 올리기 전에 시트를 다시 읽어 내가 고친 것만 (kb-v1.34 · 카-1 · 제-16)")
+g = fresh()
+ADM = FakeAuth(config.KB_ADMINS[0])
+FX = {"id": "FX1", "name": "표.png", "mime": "image/png", "size": 3}
+
+
+def put_sheet(*rows):
+    g.kb_rows = [["심사서류", "", t, "", b, ""] for t, b, _f in rows]
+    g.kb_g = [sheets_kb._files_cell(t, f or []) for t, _b, f in rows]
+
+
+put_sheet(("가", "1", [FX]), ("나", "2", None))
+sync.run(ADM)
+ok("받기", [x["title"] for x in kb.load_shared()] == ["가", "나"] and kb.load_shared()[0]["files"][0]["id"] == "FX1")
+mine = kb.load_shared()
+mine[1]["body"] = "내가 고침"
+kb.save_shared(mine, edited=True)
+mine = kb.load_shared()
+mine.append(memo("내가 넣음"))
+kb.save_shared(mine, edited=True)                       # 두 번 고쳐도 기준은 처음 받은 목록
+put_sheet(("가", "1", [FX]), ("나", "2", None), ("낮에 넣은 자료", "3", None))
+plan = sync.plan_push(ADM)
+ok("무엇이 바뀌는지 미리 안다", not plan["lost"] and not plan["clash"]
+   and [x["title"] for x in plan["items"]] == ["가", "나", "낮에 넣은 자료", "내가 넣음"], [x["title"] for x in plan["items"]])
+ok("확인만으로는 시트에 쓰지 않는다", g.put_values is None)
+res = sync.run(ADM, push_shared=True)
+sent = json.dumps(g.put_values, ensure_ascii=False)
+ok("다른 관리자가 넣은 자료 · 첨부가 남는다", "낮에 넣은 자료" in sent and "FX1" in sent and "내가 고침" in sent and "내가 넣음" in sent)
+ok("이 PC 에도 합친 목록 · 다음 기준은 새로", "낮에 넣은 자료" in [x["title"] for x in kb.load_shared()] and kb.load_shared_base() is None)
+
+mine = kb.load_shared()
+mine[0]["body"] = "내 것"
+kb.save_shared(mine, edited=True)
+put_sheet(("가", "남의 것", [FX]), ("나", "내가 고침", None))
+ok("둘 다 고친 자료를 알린다", sync.plan_push(ADM)["clash"] == ["가"])
+sync.run(ADM, push_shared=True, prefer_mine=False)
+ok("[겹친 것은 시트 것 그대로]", [x["body"] for x in kb.load_shared() if x["title"] == "가"] == ["남의 것"])
+
+print("[10-3] 첨부 칸만 못 읽으면 — '첨부 없음' 으로 받지 않는다 (카-1)")
+g.g_code = 429
+before = json.dumps(kb.load_shared(), ensure_ascii=False)
+sync.run(ADM)
+ok("공개 주소로 다시 읽어 첨부까지 받는다", json.dumps(kb.load_shared(), ensure_ascii=False) == before and "FX1" in before)
+g.public_csv = "html"                         # 그 길도 막혔으면
+try:
+    sync.run(ADM)
+    e = None
+except sync.SyncError as ex:
+    e = ex
+ok("동기화가 실패로 끝난다", e is not None, e)
+ok("받아 둔 자료 · 첨부가 그대로", json.dumps(kb.load_shared(), ensure_ascii=False) == before)
+g.g_code, g.public_csv = 200, "ok"
+
 print("[11] 관리자가 아니면 올리지 않는다")
 g = fresh()
 g.kb_rows = [["캐피탈", "", "시트 것", "", "", ""]]
@@ -339,6 +392,9 @@ ok("내 메모의 같은 그림은 올리되 이 PC 사본은 남긴다",
 sync.reset_mine_for_account()
 ok("계정을 바꿔 메모를 비워도 이 PC 첨부는 남는다", kb_files.cached(la) is not None)
 kb.save_shared(kb.load_shared(), edited=True)
+sync.run(FakeAuth(config.KB_ADMINS[0]), push_shared=True)
+ok("고친 것이 없으면 시트에 쓰지 않는다(kb-v1.34)", g.put_values is None and not kb.load_meta().get("shared_dirty"))
+kb.save_shared(kb.load_shared() + [memo("새 공지")], edited=True)
 sync.run(FakeAuth(config.KB_ADMINS[0]), push_shared=True)
 sent = json.dumps(g.put_values, ensure_ascii=False)
 ok("관리자가 올려도 시트로 가는 것은 원본", g.put_values and FAX_NEW not in sent and FAX_OLD in sent)

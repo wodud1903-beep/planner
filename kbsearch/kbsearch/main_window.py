@@ -28,7 +28,7 @@ from PySide6.QtWidgets import (
     QPushButton, QSystemTrayIcon, QVBoxLayout, QWidget,
 )
 
-from . import config, hotkey, kb, kb_files, otp, otp_popup, sheets_kb, switch, sync, theme, updater
+from . import busy, config, hotkey, kb, kb_files, kb_shared, otp, otp_popup, sheets_kb, switch, sync, theme, updater
 from . import google_auth
 from .google_auth import GoogleAuth, LoginCancelled
 from .kakao_macro_view import KakaoMacroWindow
@@ -1069,21 +1069,33 @@ class MainWindow(QMainWindow):
                 return
 
         # 관리자가 이 PC 에서 고친 공통 자료가 있다 — 올릴지 묻는다
-        push = False
+        push, prefer_mine = False, True
         if meta.get("shared_dirty"):
             if config.is_admin(email):
+                # 올리기 전에 시트를 지금 다시 읽어 무엇이 바뀌는지 보여 준다(kb-v1.34, 제-16)
+                try:
+                    plan = busy.call(lambda: sync.plan_push(self.gauth), "시트의 공통 자료를 확인하는 중…", self)
+                except Exception as e:
+                    QMessageBox.warning(self, config.APP_NAME, "동기화하지 못했습니다.\n\n" + str(e)
+                                        + "\n\n이 PC 에서 고친 공통 자료는 그대로 있습니다.")
+                    self._set_msg("동기화하지 못했습니다.", "bad")
+                    return
                 box = QMessageBox(self)
                 box.setWindowTitle(config.APP_NAME)
-                box.setIcon(QMessageBox.Question)
-                box.setText("이 PC 에서 고친 회사 공통 자료가 있습니다.\n\n"
-                            "시트로 올리면 시트의 '업무자료' 가 이 내용으로 바뀌고,\n"
-                            "모든 직원(일정관리기 포함)이 이 내용을 받습니다.")
+                box.setIcon(QMessageBox.Warning if plan["lost"] or plan["clash"] else QMessageBox.Question)
+                box.setText(self._push_text(plan))
                 b_push = box.addButton("시트로 올리기", QMessageBox.AcceptRole)
+                b_theirs = (box.addButton("겹친 것은 시트 것 그대로 두고 올리기", QMessageBox.AcceptRole)
+                            if plan["clash"] else None)
                 b_pull = box.addButton("올리지 않고 시트 내용 받기", QMessageBox.AcceptRole)
-                box.addButton("취소", QMessageBox.RejectRole)
+                b_no = box.addButton("취소", QMessageBox.RejectRole)
+                if kb_shared.shrinks(plan["now"], plan["items"]) or plan["clash"]:
+                    box.setDefaultButton(b_no)
                 box.exec()
                 if box.clickedButton() is b_push:
                     push = True
+                elif b_theirs is not None and box.clickedButton() is b_theirs:
+                    push, prefer_mine = True, False
                 elif box.clickedButton() is not b_pull:
                     self._set_msg("동기화를 취소했습니다.")
                     return
@@ -1099,10 +1111,27 @@ class MainWindow(QMainWindow):
 
         def work():
             try:
-                self.sig_sync.emit(sync.run(self.gauth, push_shared=push), "")
+                self.sig_sync.emit(sync.run(self.gauth, push_shared=push, prefer_mine=prefer_mine), "")
             except Exception as e:
                 self.sig_sync.emit(None, str(e))
         threading.Thread(target=work, daemon=True).start()
+
+    @staticmethod
+    def _push_text(plan: dict) -> str:
+        """[시트로 올리기] 를 묻는 글 — 시트가 어떻게 바뀌는지(건수 · 첨부 수 · 없어지는 자료 · 겹친 자료)."""
+        def names(ts):
+            return "\n".join("  · " + t for t in ts[:6]) + (f"\n  … 외 {len(ts) - 6}건" if len(ts) > 6 else "")
+        out = ["이 PC 에서 고친 회사 공통 자료가 있습니다.\n",
+               "시트로 올리면 내가 고친 자료만 시트의 '업무자료' 에 반영되고,\n"
+               "모든 직원(일정관리기 포함)이 이 내용을 받습니다.\n",
+               "시트가 이렇게 바뀝니다 — " + kb_shared.summary(plan["now"], plan["items"])]
+        if plan["lost"]:
+            out.append("\n⚠ 시트에서 없어지는 자료:\n" + names(plan["lost"]))
+        if plan["clash"]:
+            out.append("\n⚠ 그 사이 다른 관리자도 고친 자료(올리면 내 것으로 바뀝니다):\n" + names(plan["clash"]))
+        if kb_shared.count_files(plan["items"]) < kb_shared.count_files(plan["now"]):
+            out.append("\n⚠ 첨부가 줄어듭니다 — 일부러 뺀 것이 맞는지 확인하세요.")
+        return "\n".join(out)
 
     def _on_sync(self, res, err: str) -> None:
         self._busy = False

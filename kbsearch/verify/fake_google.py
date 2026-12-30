@@ -60,6 +60,7 @@ class FakeGoogle:
         # 공개 CSV(로그인 없이 읽기) — "ok" | "html"(잠긴 시트: 로그인 화면) | "firsttab"(탭 이름 틀림)
         self.public_csv = "ok"
         self.public_reads = 0
+        self.g_code = 200               # G(첨부) 칸 읽기 응답
         # 드라이브 앱 전용 공간
         self.appdata = {}               # id → {"name", "content"}
         self.appdata_find_code = 200
@@ -130,6 +131,8 @@ class FakeGoogle:
             if self.sheet_code != 200:
                 return Resp(self.sheet_code, {"error": {"message": "The caller does not have permission"}})
             if "!G" in rng:
+                if self.g_code != 200:      # 첨부 칸만 못 읽는 순간(kb-v1.34)
+                    return Resp(self.g_code, {"error": {"message": "Quota exceeded"}})
                 return Resp(200, {"values": [[x] for x in self.kb_g]})
             return Resp(200, {"values": self.kb_rows})
         if method == "GET":           # 시트 정보

@@ -224,6 +224,8 @@ from PySide6.QtCore import QMimeData, QUrl  # noqa: E402
 from PySide6.QtGui import QDragEnterEvent, QDragMoveEvent, QDropEvent, QGuiApplication  # noqa: E402
 from kbsearch import config  # noqa: E402
 from kbsearch.kb_view import KbEditDialog  # noqa: E402
+from PySide6.QtWidgets import QMessageBox as _QMB  # noqa: E402
+_QMB.question = staticmethod(lambda *a, **k: _QMB.Yes)      # 닫을 때 '저장하지 않고 닫을까요?'(v1.34) — 예
 three = []
 for i, nm in enumerate(("근보증서 예시.png", "신분증 앞.png", "약정서.pdf")):
     a = {"id": f"ROW{i}", "name": nm, "size": 1000,

@@ -146,7 +146,11 @@ def _files_from(cell: str, title: str) -> list:
 
 def read_kb(auth: GoogleAuth, sheet_id: str = config.KB_SHEET_ID,
             tab: str = config.KB_TAB):
-    """공통 업무자료를 읽는다. 탭이 없거나 비었으면 None, 못 읽으면 GoogleError."""
+    """공통 업무자료를 읽는다. 탭이 없거나 비었으면 None, 못 읽으면 GoogleError.
+
+    첨부(G) 칸만 못 읽은 것도 오류다(kb-v1.34) — 예전엔 '첨부 없음' 으로 받아 두고 "동기화 완료" 라 했고,
+    그 상태에서 관리자가 [시트로 올리기] 를 하면 시트의 첨부 연결이 전부 지워졌다.
+    """
     url = config.SHEETS_VALUES_URL.format(sheet_id=sheet_id, rng=_rng(tab, KB_COLS))
     r = _http().get(url, headers=_headers(auth), timeout=20)
     if _missing_tab(r):
@@ -154,16 +158,25 @@ def read_kb(auth: GoogleAuth, sheet_id: str = config.KB_SHEET_ID,
     check(r)
     rows = (r.json() or {}).get("values", [])
     gcol: list = []
-    try:
-        rg = _http().get(config.SHEETS_VALUES_URL.format(
-            sheet_id=sheet_id, rng=_rng(tab, f"{KB_FILES_COL}1:{KB_FILES_COL}")),
-            headers=_headers(auth), timeout=20)
-        if rg.status_code == 200:
-            gcol = [str((x[0] if x else "") or "")
-                    for x in (rg.json() or {}).get("values", [])]
-    except Exception:
-        gcol = []
+    rg = _http().get(config.SHEETS_VALUES_URL.format(
+        sheet_id=sheet_id, rng=_rng(tab, f"{KB_FILES_COL}1:{KB_FILES_COL}")),
+        headers=_headers(auth), timeout=20)
+    if not (rg.status_code == 400 and _no_files_col(auth, sheet_id, tab)):
+        check(rg)
+        gcol = [str((x[0] if x else "") or "") for x in (rg.json() or {}).get("values", [])]
     return items_from_rows(rows, gcol)
+
+
+def _no_files_col(auth: GoogleAuth, sheet_id: str, tab: str) -> bool:
+    """그 탭에 첨부(G) 열이 아예 없나 — 옛 시트. 이때만 첨부 없이 받는다."""
+    r = _http().get(config.SHEETS_BASE_URL.format(sheet_id=sheet_id), headers=_headers(auth), timeout=20,
+                    params={"fields": "sheets(properties(sheetId,title,gridProperties(columnCount)))"})
+    check(r)
+    for sh in (r.json() or {}).get("sheets", []):
+        p = sh.get("properties", {}) or {}
+        if p.get("title") == tab:
+            return int((p.get("gridProperties") or {}).get("columnCount") or 1000) < 7
+    return False
 
 
 def items_from_rows(rows: list, gcol: list) -> list | None:
