@@ -367,6 +367,16 @@ console.log("\n[고객관리 시트 만들기 — v1.47] (PC sheet_maker 와 같
     eq(`저장 내용(${status || "-"})`, ST.payload(items, lv, amt, card, memo, { status, rate, deskFee: desk }), want);
   }
   for (const [t, w] of V.settle.parse_num) eq(`parseNum(${t})`, ST.parseNum(t), w);
+  // 고친 부분만 보내기 · 서버 표 · 내용 견주기(v1.79.0) — PC settle.py 와 같게
+  eq("정산서의 부분들", ST.PARTS, V.settle.parts);
+  for (const [[items, lv, amt, card, memo, status, rate, desk, parts], want] of V.settle.payload_parts) {
+    eq(`고친 부분만(${parts.join("+") || "없음"} · ${status || "-"})`,
+       ST.payload(items, lv, amt, card, memo, { status, rate, deskFee: desk, parts }), want);
+  }
+  eq("부분을 Set 으로 줘도 같다", ST.payload([], "", 0, "", "x", { parts: new Set(["memo"]) }), { memo: "x" });
+  for (const [b, want] of V.settle.stamp) eq(`서버 표(${want[0]} ${want[1]})`, ST.stamp(b), want);
+  for (const [b, want] of V.settle.shape) eq(`내용 견주기(${want.who.join(" ") || "-"} · ${want.status})`, ST.shape(b), want);
+  eq("자동 새로고침 — 10초 · 뒤에 있으면 여섯 번에 한 번", [ST.POLL_MS, ST.POLL_BACK], [10000, 6]);
   eq("편집 줄은 다섯 줄 이상", [ST.editItems([]).length, ST.editItems(Array(7).fill({ fee: 1 })).length], [5, 7]);
   eq("지급률은 40% · 50%", ST.RATES, [0.4, 0.5]);
 

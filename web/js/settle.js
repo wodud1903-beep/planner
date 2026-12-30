@@ -115,9 +115,14 @@ export function parseNum(text) {
   const v = Number.isFinite(f) ? f : 0;
   return neg ? -v : v;
 }
-/** 저장할 내용 — PC settle.payload 와 같다(빈 줄은 뺀다). */
-export function payload(items, promoLevel, promoAmount, cardPayment, memo, { status = null, rate = null, deskFee = null } = {}) {
-  const d = {
+/** 정산서의 부분들(v1.79.0) — 저장할 때 고친 부분만 보낸다(PC settle.PARTS 와 같다). 서버는 안 온 부분을 그대로 둔다.
+ *  그래서 오래 열어 둔 화면이 다른 곳(직원 · 관리자 · 내 폰)에서 그새 고친 부분을 옛 내용으로 덮어쓰지 않는다. */
+export const PARTS = ["items", "promo_level", "promo_amount", "card_payment", "memo", "rate", "desk_fee"];
+
+/** 저장할 내용 — PC settle.payload 와 같다(빈 줄은 뺀다). parts 를 주면 그 부분만(null 이면 전부). */
+export function payload(items, promoLevel, promoAmount, cardPayment, memo,
+                        { status = null, rate = null, deskFee = null, parts = null } = {}) {
+  let d = {
     promo_level: promoLevel || "미달성", promo_amount: num(promoAmount),
     card_payment: cardPayment in CARD_PAYMENT ? cardPayment : "미결제", memo: memo || "",
     items: items.filter((it) => !isBlank(it)).map((it) => {
@@ -127,9 +132,13 @@ export function payload(items, promoLevel, promoAmount, cardPayment, memo, { sta
       return o;
     }),
   };
-  if (status) d.status = status;
   if (rate != null) d.rate = num(rate);
   if (deskFee != null) d.desk_fee = num(deskFee);
+  if (parts != null) {
+    const keep = new Set(parts);
+    d = Object.fromEntries(Object.entries(d).filter(([k]) => keep.has(k)));
+  }
+  if (status) d.status = status;
   return d;
 }
 
@@ -203,6 +212,25 @@ export function isToday(iso, now = new Date()) {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return false;
   return d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
+}
+
+/** 정산서가 서버에서 바뀌었나 견줄 표(PC settle.stamp) — 저장할 때마다 서버가 updated_at 을 새로 찍는다.
+ *  정산서가 아직 없으면 직원 기본값(지급률 · 책상비 · 이름 · 직급)이 화면을 정한다. */
+export function stamp(b) {
+  const s = (b && b.settlement) || {}, e = (b && b.employee) || {};
+  if (Object.keys(s).length) return ["s", String(s.updated_at || ""), String(s.status || "")];
+  return ["e", String(e.id || ""), num(e.rate), num(e.desk_fee), String(e.name || ""), String(e.rank || "")];
+}
+/** 정산서 묶음에서 화면에 보이는 내용만(PC settle.shape) — 화면과 서버가 같은 내용인가 견줄 때.
+ *  빈 줄 · 앞뒤 공백 · 숫자 꼴(1000 · "1000") · 줄바꿈 꼴은 같은 것으로 본다. */
+export function shape(b) {
+  const s = (b && b.settlement) || {}, e = (b && b.employee) || {};
+  const memo = String(s.memo || "").replace(/\r\n?/g, "\n");
+  const d = payload((b && b.items) || [], s.promo_level, s.promo_amount, s.card_payment, memo,
+    { rate: bundleRate(b), deskFee: bundleDesk(b) });
+  d.status = String(s.status || "none");
+  d.who = [String(e.name || ""), String(e.rank || "")];
+  return d;
 }
 
 // ------------------------------------------------------------------ 서버
@@ -366,6 +394,10 @@ const CSS = `
 .stl .stl-ok{color:#2e7d32;font-size:13px}.stl .stl-err{color:var(--stl-bad);font-size:13px}
 .stl .stl-notice{border-radius:8px;padding:8px 12px;margin:0 0 10px;background:var(--stl-head);font-size:13.5px}
 .stl button.stl-b.pri{background:#2c6fb5;color:#fff;border-color:transparent;font-weight:700}
+.stl button.stl-b.save{min-width:96px;min-height:38px;font-size:15px}
+.stl .stl-live{font-size:12px;opacity:.65}
+.stl .stl-news{border-radius:8px;padding:7px 12px;margin:0 0 10px;background:rgba(46,125,50,.12);color:#2e7d32;
+  font-size:13.5px;font-weight:600}
 `;
 
 function addCss(doc) {
@@ -553,19 +585,28 @@ function payHtml(w) {
 let _uid = 0;
 
 /**
- * 직원 정산 화면을 el 에 붙인다(보고 고치기 · 자동 저장).
+ * 직원 정산 화면을 el 에 붙인다(보고 고치기 · 자동 저장 · [저장] · 자동 새로고침).
  *   getToken()  구글 접근 토큰(문자열) | null(로그인 전)
  *   signIn()    (있으면) 로그인 단추
- * 돌려주는 것: {refresh(), flush(keepalive)} — 계정이 바뀌면 refresh, 화면을 떠날 때 flush.
+ *   pollMs      자동 새로고침 간격(0 이면 끈다) — 화면이 보이는 동안만 서버를 다시 본다
+ * 돌려주는 것: {refresh(), flush(keepalive), peek(), tick()} — 계정이 바뀌면 refresh, 화면을 떠날 때 flush,
+ *   peek 은 조용한 새로고침(바뀐 것만 다시 그린다), tick 은 자동 새로고침 한 번.
  */
-export function mount(el, { getToken, signIn = null, api = null, now = () => new Date(), autosaveMs = AUTOSAVE_MS } = {}) {
+export const POLL_MS = 10000;          // 화면을 보고 있을 때(PC settle_view.POLL_MS 와 같다)
+export const POLL_BACK = 6;            // 다른 창을 쓰는 중이면 이만큼에 한 번(1분)
+export const IDLE_MS = 30 * 60000;     // 화면을 이만큼 안 만졌으면 쉰다(만지면 바로 다시 본다)
+const REFRESH_GAP = 2000;              // 방금 물었으면 또 묻지 않는다
+const hhmm = (t) => `${String(t.getHours()).padStart(2, "0")}:${String(t.getMinutes()).padStart(2, "0")}`;
+
+export function mount(el, { getToken, signIn = null, api = null, now = () => new Date(), autosaveMs = AUTOSAVE_MS,
+                            pollMs = POLL_MS } = {}) {
   const doc = el.ownerDocument || document;
   addCss(doc);
   el.classList.add("stl");
   const uid = `stl${++_uid}`;
   const c = api || client(getToken);
   const st = { month: thisMonth(now()), view: "", eid: null, sm: null, busy: false, err: "", need: false, data: null,
-               seq: 0 };
+               seq: 0, live: "", news: "" };
   let E = null;                      // 고치는 정산서 {eid, month, items, promoLevel, ...}
   let queue = Promise.resolve();     // 저장 · 읽기는 한 줄로(보낸 차례대로)
   let timer = 0;
@@ -583,6 +624,7 @@ export function mount(el, { getToken, signIn = null, api = null, now = () => new
       ${admin ? `<button type="button" class="stl-b" data-k="sum" aria-pressed="${st.view === "sum"}">정산 현황</button>
         <select data-k="emp" aria-label="직원"><option value="">직원 정산서…</option>${emps.map((x) =>
           `<option value="${esc(x.id)}"${st.view === "sheet" && x.id === st.eid ? " selected" : ""}>${x.team ? esc(`[${teamLabel(x.team)}] `) : ""}${esc(personText(x))}</option>`).join("")}</select>` : ""}
+      <span class="stl-live" data-c="live" title="화면이 떠 있는 동안 저절로 새로고침합니다 — 직원이 [저장] 을 누르면 바로 보입니다.">${esc(st.live)}</span>
       <button type="button" class="stl-b" data-k="reload"${st.busy ? " disabled" : ""}>${st.busy ? "불러오는 중…" : "다시 불러오기"}</button></div>`;
   }
 
@@ -594,14 +636,24 @@ export function mount(el, { getToken, signIn = null, api = null, now = () => new
           promoLevel: s.promo_level || "미달성", promoAmount: num(s.promo_amount),
           card: s.card_payment in CARD_PAYMENT ? s.card_payment : "미결제", memo: s.memo || "",
           rate: bundleRate(b), desk: bundleDesk(b), status, locked: status === "confirmed" && !c.isAdmin,
-          dirty: false, rev: 0, deleted: [], cur: -1, msg: "", tone: "", saving: false };
+          dirty: false, rev: 0, deleted: [], cur: -1, msg: "", tone: "", saving: 0,
+          parts: {},                 // 고친 부분 → 그때의 rev(저장되면 지운다)
+          want: null,                // [저장] 으로 올리려던 상태 — 못 보냈으면 다시 보낼 때도 이 상태로
+          tok: 0,                    // 저장을 보낼 때마다 +1 — 그 전에 물어 둔 답(자동 새로고침)은 버린다
+          seen: JSON.stringify(stamp(b)) };
   }
+  /** 내 정산서인가 — 직원은 늘 내 것, 관리자는 자기 정산서를 열었을 때만(PC is_mine). */
+  const isMine = () => !c.isAdmin || (!!E && !!(c.me || {}).id && E.eid === c.me.id);
 
   function sheetEditHtml() {
     const dis = E.locked ? " disabled" : "";
     const rates = RATES.includes(E.rate) ? RATES : [...RATES, E.rate];
-    const notice = !c.isAdmin && E.status === "submitted"
-      ? '<p class="stl-notice">제출한 정산서입니다. 관리자 확정 전까지는 계속 고칠 수 있습니다(자동 저장).</p>' : "";
+    const mine = isMine();
+    const notice = mine && E.status === "submitted"
+      ? '<p class="stl-notice">저장(제출)한 정산서입니다. 더 고쳐도 자동으로 저장되어 관리자 화면에 바로 반영됩니다.</p>'
+      : mine && E.status === "draft"
+        ? "<p class=\"stl-notice\">작성 중인 정산서입니다. 다 쓰면 아래 [저장] 을 눌러 주세요 — '제출완료' 로 바뀌어 관리자 화면에 올라갑니다.</p>"
+        : "";
     return `${notice}<div class="stl-kpis" data-c="kpi"></div>
     <div class="stl-bar"><h3 class="stl-t">수수료 지급 정산서</h3>
       <span>${esc(E.emp.name || "")} ${esc(E.emp.rank || "")} · ${esc(monthLabel(E.month))}</span>
@@ -627,8 +679,8 @@ export function mount(el, { getToken, signIn = null, api = null, now = () => new
       <div class="stl-box"><h4>지급액 계산</h4><div class="stl-pay" data-c="pay"></div></div>
     </div>
     <div class="stl-foot"><span data-c="state"></span><span class="stl-grow"></span>
-      ${!c.isAdmin && !E.locked && E.status !== "submitted" ? '<button type="button" class="stl-b pri" data-k="submit">제출하기</button>' : ""}
-      ${c.isAdmin && E.status === "confirmed" ? '<button type="button" class="stl-b" data-k="unconfirm">확정 해제</button>' : ""}</div>`;
+      ${c.isAdmin && E.status === "confirmed" ? '<button type="button" class="stl-b" data-k="unconfirm">확정 해제</button>' : ""}
+      ${!E.locked ? '<button type="button" class="stl-b pri save" data-k="save" title="지금 바로 저장합니다 — 관리자 화면에 바로 보입니다">저장</button>' : ""}</div>`;
   }
 
   const q = (sel) => el.querySelector(sel);
@@ -656,55 +708,187 @@ export function mount(el, { getToken, signIn = null, api = null, now = () => new
   function paintState() {
     const box = q('[data-c="state"]');
     if (!box || !E) return;
-    if (E.dirty) box.innerHTML = '<span class="stl-dirty">● 저장 중…</span>';
+    // 저장을 못 했다는 글은 고친 것이 남아 있어도 보인다(예전엔 '저장 중…' 에 가려 실패한 줄을 몰랐다 — v1.79.0)
+    if (E.msg && E.tone === "bad") box.innerHTML = `<span class="stl-err">${esc(E.msg)}</span>`;
+    else if (E.dirty) box.innerHTML = '<span class="stl-dirty">● 저장 중…</span>';
     else box.innerHTML = E.msg ? `<span class="${E.tone === "bad" ? "stl-err" : "stl-ok"}">${esc(E.msg)}</span>` : "";
     const b = q('[data-c="badge"]');
     if (b) { b.className = `stl-badge ${E.status}`; b.textContent = STATUS_LABEL[E.status] || E.status; }
   }
 
-  function markDirty() {
+  /** 고쳤다 — part 는 고친 부분(PARTS 가운데 하나 · 모르면 전부). 잠깐 뒤 저절로 저장한다. */
+  function markDirty(part = "") {
     E.dirty = true; E.rev++; E.msg = "";
+    for (const p of part ? [part] : PARTS) E.parts[p] = E.rev;
+    touch();
     clearTimeout(timer);
     timer = setTimeout(() => save(), autosaveMs);
     recalc();
   }
+  const hasParts = (ed) => Object.keys(ed.parts).length > 0;
 
-  /** 지금 저장을 보낸다(자동 저장 · 제출 · 넘어가기 · 닫기). status 를 주면 그 상태로. */
-  function save(status = null, { keepalive = false } = {}) {
+  /** 지금 저장을 보낸다(자동 저장 · [저장] · 넘어가기 · 닫기). status 를 주면 그 상태로. 고친 부분만 보낸다. */
+  function save(status = null, { keepalive = false, done = "" } = {}) {
     clearTimeout(timer);
-    if (!E || E.locked || (!E.dirty && !status)) return queue;
+    if (!E || E.locked) return queue;
+    if (status) E.want = status;              // 못 보내면 다시 보낼 때도 이 상태로
+    if (!E.dirty && !E.want) return queue;
     const ed = E;
-    let st2 = status;
+    let st2 = status || ed.want;
     if (!st2 && ed.status === "none") st2 = "draft";
     const data = payload(ed.items, ed.promoLevel, ed.promoAmount, ed.card, ed.memo,
-      { status: st2, rate: c.isAdmin ? ed.rate : null, deskFee: c.isAdmin ? ed.desk : null });
-    const rev = ed.rev;
-    ed.saving = true;
+      { status: st2, rate: c.isAdmin ? ed.rate : null, deskFee: c.isAdmin ? ed.desk : null,
+        parts: Object.keys(ed.parts) });
+    const rev = ed.rev, was = ed.status;
+    ed.saving++;
+    ed.tok++;
     if (!status) ed.dirty = !keepalive;       // 닫는 중에 보낸 것은 다시 보내지 않는다
-    const done = status !== "submitted" ? "자동 저장됨" : c.isAdmin ? "확정을 해제했습니다" : "제출했습니다";
+    const said = done || "자동 저장됨";
     return later(() => c.save(ed.eid, ed.month, data, { keepalive }).then((b) => {
-      ed.saving = false;
+      ed.saving--;
       const sv = (b && b.settlement) || {};
       if (sv.status) ed.status = sv.status; else if (st2) ed.status = st2;
+      if (st2 && ed.want === st2) ed.want = null;
       ed.locked = ed.status === "confirmed" && !c.isAdmin;
+      for (const p of Object.keys(ed.parts)) if (ed.parts[p] <= rev) delete ed.parts[p];   // 보낸 부분은 저장됐다
       if (rev === ed.rev) ed.dirty = false;
-      const t = now();
-      ed.msg = `${done} (${String(t.getHours()).padStart(2, "0")}:${String(t.getMinutes()).padStart(2, "0")})`;
-      ed.tone = "";
-      if (ed === E) { if (status) paint(); else paintState(); }
+      if (ed !== E) return;
+      // 서버가 돌려준 정산서와 화면을 견준다 — 내가 안 고친 부분을 다른 곳에서 고쳤으면 받아 온다
+      const more = !ed.saving && sv.status && sync(b) ? " · 다른 곳에서 고친 내용도 불러왔습니다" : "";
+      E.msg = `${said}${more} (${hhmm(now())})`;
+      E.tone = "";
+      // 상태가 바뀌면 안내 · 단추가 달라진다 — 다만 입력칸을 쓰는 중(자동 저장)이면 칸이 날아가지 않게 글만 바꾼다
+      if (!more && (E.status !== was || E.locked) && (status || !handsOn())) rebuild(); else paintState();
     }, (e) => {
-      ed.saving = false;
-      ed.dirty = true;
-      ed.msg = `저장하지 못했습니다 — 잠시 뒤 다시 합니다. (${e.message || e})`;
+      ed.saving--;
+      // 확정된 정산서 · 권한 없음은 다시 보내도 같다 — 다시 보내지 않는다
+      const fatal = ["locked", "forbidden", "not_found", "no_access"].includes(e && e.code);
+      if (fatal) ed.want = null; else ed.dirty = true;
+      ed.msg = `저장하지 못했습니다${fatal ? "." : " — 잠시 뒤 다시 합니다."} (${(e && e.message) || e})`;
       ed.tone = "bad";
-      if (ed === E) { paintState(); clearTimeout(timer); timer = setTimeout(() => save(), 15000); }
+      if (ed === E) {
+        paintState();
+        clearTimeout(timer);
+        if (!fatal) timer = setTimeout(() => save(), 15000);
+      }
     }));
+  }
+
+  /** [저장](v1.79.0 · 예전 [제출하기] 자리) — 지금 바로 저장한다. 내 정산서면 '제출완료' 로 올린다(관리자 현황이
+   *  저절로 새로고침돼 바로 보인다). 관리자가 다른 직원 것을 고칠 때는 상태는 그대로 두고 고친 것만 저장한다. */
+  function commit() {
+    if (!E || E.locked) return queue;
+    if (isMine()) return save("submitted", { done: "저장했습니다 — 관리자 화면에 바로 보입니다" });
+    if (E.dirty || hasParts(E)) return save(null, { done: "저장했습니다" });
+    E.msg = `바뀐 것이 없습니다 — 이미 저장되어 있습니다. (${hhmm(now())})`; E.tone = "";
+    paintState();
+    return queue;
   }
 
   /** 고친 것이 남았으면 저장을 보낸다(다른 달 · 직원 · 화면으로 넘어갈 때). */
   function flush(keepalive = false) {
-    if (E && E.dirty && !E.locked) return save(null, { keepalive });
+    if (E && (E.dirty || E.want) && !E.locked) return save(null, { keepalive });
     return queue;
+  }
+
+  // ---------------------------------------------------------------- 자동 새로고침(v1.79.0)
+  /** 입력칸을 쓰는 중인가 — 이럴 때는 화면을 바꾸지 않는다(다음에). */
+  function handsOn() {
+    const a = doc.activeElement;
+    return !!(a && a !== el && el.contains(a) && /^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName));
+  }
+  /** 지금 화면의 내용을 서버 묶음 꼴로(shape 로 견주려고). */
+  const screen = () => ({ employee: E.emp, items: E.items,
+    settlement: { status: E.status, rate: E.rate, desk_fee: E.desk, promo_level: E.promoLevel,
+                  promo_amount: E.promoAmount, card_payment: E.card, memo: E.memo } });
+  /** 서버가 준 정산서 b 에 화면을 맞춘다 → 화면을 바꿨으면 true. 화면에 고친 것이 남았거나(곧 보낸다) 입력칸을
+   *  쓰는 중이면 그대로 두고 다음에 본다. 내용이 같으면(내가 방금 저장한 것) 표만 새로 적는다. */
+  function sync(b) {
+    if (!E || !b) return false;
+    const key = JSON.stringify(stamp(b));
+    if (key === E.seen) return false;
+    if (E.dirty || hasParts(E) || E.want || handsOn()) return false;   // 보낼 것이 남았다 — 그것부터
+    if (JSON.stringify(shape(b)) === JSON.stringify(shape(screen()))) { E.seen = key; st.data = b; return false; }
+    const keep = E.items.length, cur = E.cur;        // 늘려 둔 줄 수 · 고른 줄은 그대로
+    st.data = b;
+    startEdit(b);
+    while (E.items.length < keep) E.items.push(blankItem());
+    E.cur = cur < E.items.length ? cur : -1;
+    rebuild();
+    return true;
+  }
+  /** 앞서 그린 현황과 견줘 정산서가 바뀐 직원 이름들. */
+  function changedNames(old, bundles) {
+    const by = new Map((old || []).map((b) => [((b || {}).employee || {}).id, b]));
+    const out = [];
+    for (const b of bundles) {
+      const e = (b || {}).employee || {}, o = by.get(e.id);
+      if (o && (JSON.stringify(o.settlement) !== JSON.stringify(b.settlement)
+                || JSON.stringify(o.items) !== JSON.stringify(b.items))) out.push(personText(e));
+    }
+    return out;
+  }
+  let asking = false, asked = 0, ticks = 0, moved = Date.now();
+  function setLive(text) {
+    st.live = text;
+    const box = q('[data-c="live"]');
+    if (box) box.textContent = text;
+  }
+  /** 조용한 새로고침 — 서버에 바뀐 것이 있나 보고, 있을 때만 다시 그린다(보던 자리 그대로). */
+  async function peek(force = false) {
+    if (asking || st.busy || st.err || !c.me || !st.data || !shown()) return false;
+    if (!force && Date.now() - asked < REFRESH_GAP) return false;
+    const my = st.seq, m = st.month, view = st.view;
+    const stale = () => my !== st.seq || m !== st.month || view !== st.view;
+    const stampLive = () => { const t = now(); setLive(`자동 새로고침 · ${hhmm(t)}:${String(t.getSeconds()).padStart(2, "0")}`); };
+    try {
+      if (view === "sum") {
+        asking = true; asked = Date.now();
+        await queue;
+        const bundles = await c.adminMonth(m);
+        if (stale()) return false;
+        stampLive();
+        if (JSON.stringify(bundles) === JSON.stringify(st.data)) return false;
+        const names = changedNames(st.data, bundles);
+        st.sm = summarize(bundles); st.data = bundles;
+        st.news = names.length ? `방금 바뀜 — ${names.join(", ")} (${hhmm(now())})` : "";
+        rebuild();
+        return true;
+      }
+      if (view === "sheet" && E) {
+        // 화면에 고친 것이 남았으면 그것을 보내는 게 먼저다(묻지도 않는다)
+        if (E.dirty || E.saving || hasParts(E) || E.want || handsOn()) return false;
+        const ed = E, tok = ed.tok;
+        asking = true; asked = Date.now();
+        await queue;
+        const b = await c.get(ed.eid, ed.month);
+        if (stale() || ed !== E || tok !== ed.tok) return false;
+        stampLive();
+        if (!sync(b)) return false;
+        E.msg = `다른 곳에서 고친 내용을 불러왔습니다 (${hhmm(now())})`; E.tone = "";
+        paintState();
+        return true;
+      }
+    } catch (e) {
+      setLive("자동 새로고침 — 서버에 닿지 못했습니다");      // 조용히 — 보던 화면은 그대로 · 다음에 다시
+    } finally { asking = false; }
+    return false;
+  }
+  /** 화면이 실제로 보이나(다른 메뉴로 가 숨겨 두었거나 떼어 냈으면 묻지 않는다). */
+  const shown = () => el.isConnected && doc.visibilityState !== "hidden" && el.getClientRects().length > 0;
+  function tick() {
+    if (!shown()) return false;
+    if (Date.now() - moved > IDLE_MS) return false;         // 오래 안 만졌다 — 쉰다(만지면 바로 다시 본다)
+    ticks++;
+    const front = typeof doc.hasFocus !== "function" || doc.hasFocus();
+    if (!front && ticks % POLL_BACK) return false;          // 다른 창을 쓰는 중이면 드문드문
+    peek();
+    return true;
+  }
+  function touch() {
+    const idle = Date.now() - moved > IDLE_MS;
+    moved = Date.now();
+    if (idle) peek();
   }
 
   function onInput(ev) {
@@ -722,7 +906,7 @@ export function mount(el, { getToken, signIn = null, api = null, now = () => new
     else if (f === "rate" && c.isAdmin) E.rate = Number(t.value);
     else if (f === "desk" && c.isAdmin) E.desk = parseNum(t.value);
     else return;
-    markDirty();
+    markDirty(t.dataset.r != null ? "items" : f === "desk" ? "desk_fee" : f);   // 고친 부분만 보낸다
   }
   function onChange(ev) {                 // 숫자 칸 — 칸을 떠나면 쉼표를 넣어 보인다
     const t = ev.target;
@@ -758,7 +942,7 @@ export function mount(el, { getToken, signIn = null, api = null, now = () => new
   function addRows(k) {
     if (!E || E.locked) return;
     for (let i = 0; i < k; i++) E.items.push(blankItem());
-    markDirty(); rebuild();
+    rebuild();                              // 빈 줄만 늘린 것은 저장할 것이 아니다(v1.79.0)
   }
   function delRow() {
     if (!E || E.locked) return;
@@ -769,7 +953,8 @@ export function mount(el, { getToken, signIn = null, api = null, now = () => new
     while (E.items.length < MIN_ROWS) { E.items.push(blankItem()); pad++; }
     E.deleted.push([r, row, pad]);
     E.cur = -1;
-    markDirty(); rebuild();
+    if (!isBlank(row)) markDirty("items");  // 빈 줄을 지운 것은 저장할 것이 아니다
+    rebuild();
     E.msg = `${r + 1}번 행을 지웠습니다 — [↶ 삭제 되돌리기] 로 되살릴 수 있습니다.`; E.tone = ""; paintState();
   }
   function undo() {
@@ -778,7 +963,8 @@ export function mount(el, { getToken, signIn = null, api = null, now = () => new
     for (let i = 0; i < pad; i++) if (E.items.length && isBlank(E.items[E.items.length - 1])) E.items.pop();
     E.items.splice(Math.min(r, E.items.length), 0, row);
     E.cur = r;
-    markDirty(); rebuild();
+    if (!isBlank(row)) markDirty("items");
+    rebuild();
   }
 
   // ---------------------------------------------------------------- 그리기 · 불러오기
@@ -788,7 +974,7 @@ export function mount(el, { getToken, signIn = null, api = null, now = () => new
       main = `<p class="stl-msg bad">${esc(st.err)}</p>`
         + (st.need && signIn ? '<p class="stl-msg"><button type="button" class="stl-b" data-k="signin">구글 로그인</button></p>' : "");
     } else if (!st.data) main = '<p class="stl-msg">불러오는 중…</p>';
-    else if (st.view === "sum") main = summaryHtml(st.sm, st.month, now());
+    else if (st.view === "sum") main = (st.news ? `<p class="stl-news">${esc(st.news)}</p>` : "") + summaryHtml(st.sm, st.month, now());
     else if (E && E.locked) main = sheetHtml(st.data, st.month);
     else if (E) main = sheetEditHtml();
     el.innerHTML = (c.me ? bar() : "") + main;
@@ -810,9 +996,8 @@ export function mount(el, { getToken, signIn = null, api = null, now = () => new
     else if (k === "add5") addRows(5);
     else if (k === "del") delRow();
     else if (k === "undo") undo();
-    else if (k === "submit") {
-      if (typeof confirm !== "function" || confirm("정산서를 관리자에게 제출할까요?\n(확정 전까지는 계속 고칠 수 있습니다)")) save("submitted");
-    } else if (k === "unconfirm") save("submitted");
+    else if (k === "save") commit();
+    else if (k === "unconfirm") save("submitted", { done: "확정을 해제했습니다" });
   }
 
   function go(m) { flush(); st.month = m; load(); }
@@ -821,7 +1006,7 @@ export function mount(el, { getToken, signIn = null, api = null, now = () => new
   async function load() {
     const my = ++st.seq;
     clearTimeout(timer);
-    st.busy = true; st.err = ""; st.need = false;
+    st.busy = true; st.err = ""; st.need = false; st.news = "";
     paint();
     try {
       await queue;                                       // 보낸 저장이 끝난 뒤에 읽는다(방금 고친 것이 보이게)
@@ -851,15 +1036,30 @@ export function mount(el, { getToken, signIn = null, api = null, now = () => new
 
   // 화면을 닫거나 다른 앱으로 가면 고친 것을 끝까지 보낸다(keepalive)
   const bye = () => { flush(true); };
-  const vis = () => { if (doc.visibilityState === "hidden") flush(true); };
+  // 화면으로 돌아오면(다른 앱 · 다른 탭에서) 바로 최신으로 — 떠 있는 동안은 pollMs 마다
+  const back = () => { moved = Date.now(); peek(); };
+  const vis = () => { if (doc.visibilityState === "hidden") flush(true); else back(); };
+  const ACTS = ["pointerdown", "keydown", "touchstart", "wheel"];
   addEventListener("pagehide", bye);
+  addEventListener("focus", back);
   doc.addEventListener("visibilitychange", vis);
+  for (const k of ACTS) doc.addEventListener(k, touch, { passive: true, capture: true });
+  const poll = pollMs > 0 ? setInterval(tick, pollMs) : 0;
 
   load();
   return {
     refresh() { flush(); c.reset(); st.view = ""; st.sm = null; st.data = null; E = null; load(); },
     flush,
-    detach() { flush(true); removeEventListener("pagehide", bye); doc.removeEventListener("visibilitychange", vis); },
+    peek,
+    tick,
+    detach() {
+      flush(true);
+      clearInterval(poll);
+      removeEventListener("pagehide", bye);
+      removeEventListener("focus", back);
+      doc.removeEventListener("visibilitychange", vis);
+      for (const k of ACTS) doc.removeEventListener(k, touch, { capture: true });
+    },
     get state() { return st; },
     get editor() { return E; },
   };

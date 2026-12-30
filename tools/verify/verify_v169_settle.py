@@ -222,6 +222,7 @@ class Fake:
         self.me = me
         self.token = "T"
         self.status = status
+        self.kept = {}                         # 저장한 부분 — 서버처럼 보낸 부분만 바뀐다(v1.79.0)
         self.saved = []
         self.emp_saved = []
         self.emps = [dict(E1, email="hong@example.com"), dict(E2, email=None),
@@ -237,15 +238,16 @@ class Fake:
 
     def get(self, eid, m):
         e = next((x for x in self.emps if x["id"] == eid), self.emps[0])
-        return {"employee": e, "settlement": dict(S1, status=self.status), "items": CASES[0]["items"]}
+        s = dict(S1, status=self.status)
+        s.update({k: v for k, v in self.kept.items() if k != "items"})
+        return {"employee": e, "settlement": s, "items": self.kept.get("items", CASES[0]["items"])}
 
     def save(self, eid, m, data):
         self.saved.append((eid, m, data))
         if data.get("status"):
             self.status = data["status"]
-        b = self.get(eid, m)
-        b["items"] = data["items"]
-        return b
+        self.kept.update({k: v for k, v in data.items() if k != "status"})
+        return self.get(eid, m)
 
     def admin_month(self, m):
         return [self.get("e1", m), {"employee": E2, "settlement": None, "items": []}]
@@ -283,8 +285,9 @@ ok("계산 상세 칸은 처음엔 숨김", ed.tbl.isColumnHidden(sv.COL["I"]) a
 ed.chk_detail.setChecked(True)
 ok("[계산 상세 보기] 를 켜면 보인다", not ed.tbl.isColumnHidden(sv.COL["I"]))
 ok("직원은 지급률 · 책상비를 못 바꾼다", not ed.cb_rate.isEnabled() and ed.ed_desk.isReadOnly())
-ok("직원 — [제출하기] · 확정 단추 없음(v1.70.0 자동 저장 — [저장] 단추도 없다)", not ed.btn_submit.isHidden()
-   and ed.btn_unconfirm.isHidden() and not hasattr(ed, "btn_save") and not hasattr(ed, "btn_confirm"))
+ok("직원 — [저장] 단추(v1.79.0 · 예전 [제출하기] 자리) · 확정 단추 없음", not ed.btn_save.isHidden()
+   and ed.btn_save.text() == "저장" and ed.btn_unconfirm.isHidden() and not hasattr(ed, "btn_submit")
+   and not hasattr(ed, "btn_confirm"))
 ed.tbl.item(4, sv.COL["fee"]).setText("1,000,000")
 ok("칸을 고치면 바로 다시 계산 · 저장 중 표시", ed.items[4]["fee"] == 1000000 and ed.dirty
    and ed.k_final.value.text() != st.won(801262) + "원")
@@ -296,21 +299,32 @@ ed.cb_card.setCurrentText("미결제")
 ok("카판결제 고르면 공제가 바뀐다", ed.calc["cardDeduction"] == 0)
 ed.add_rows(1)
 ok("+ 행 추가", len(ed.items) == 6 and ed.tbl.rowCount() == 9)
+ok("빈 줄만 늘린 것은 저장할 것이 아니다(v1.79.0)", "items" in ed._parts and len(ed._parts) == 3, ed._parts)
 ed.save()
 ok("저장 — 내 정산서 · 빈 줄 빼고 · 지급률은 보내지 않는다", pump(lambda: fs.saved and not ed.dirty)
    and fs.saved[-1][0] == "e1" and len(fs.saved[-1][2]["items"]) == 5 and "rate" not in fs.saved[-1][2]
    and "status" not in fs.saved[-1][2])
+ok("고친 부분만 보낸다(v1.79.0) — 줄 · 프로모션 금액 · 카판결제(안 고친 메모 · 프로모션 등급은 서버 것 그대로)",
+   sorted(fs.saved[-1][2]) == ["card_payment", "items", "promo_amount"], sorted(fs.saved[-1][2]))
 ok("저장했다는 글", "저장" in ed.lbl_msg.text())
-ed._submit()
-ok("[제출하기] → submitted", pump(lambda: fs.status == "submitted") and fs.saved[-1][2]["status"] == "submitted")
-ok("제출 뒤 안내", pump(lambda: not ed.lbl_notice.isHidden()) and "제출" in ed.lbl_notice.text())
+asked = []
+QMessageBox.question = staticmethod(lambda *a, **k: (asked.append(a), QMessageBox.Yes)[1])
+ok("작성 중 안내 — 다 쓰면 [저장]", not ed.lbl_notice.isHidden() and "[저장]" in ed.lbl_notice.text())
+ed.btn_save.click()
+ok("[저장] → 묻지 않고 바로 submitted(제출완료)", pump(lambda: fs.status == "submitted")
+   and fs.saved[-1][2] == {"status": "submitted"} and not asked, fs.saved[-1][2])
+ok("저장 뒤 안내 · 관리자 화면에 바로 보인다는 글", pump(lambda: not ed.lbl_notice.isHidden())
+   and "제출" in ed.lbl_notice.text() and "관리자 화면에 바로" in ed.lbl_msg.text(), ed.lbl_msg.text())
+ok("[저장] 은 제출한 뒤에도 그대로 보인다(또 고치고 또 누를 수 있다)", not ed.btn_save.isHidden())
+ok("저장한 뒤 화면은 그대로(되돌아가지 않는다)", ed.items[4]["fee"] == 1000000 and ed.items[4]["product"] == "렌트")
+QMessageBox.question = staticmethod(lambda *a, **k: QMessageBox.Yes)
 w.close()
 
 fs2 = Fake(E1, "confirmed")
 w2 = sv.SettleWindow(fs2)
 ed2 = w2.editor
 pump(lambda: ed2.loaded)
-ok("확정된 정산서 — 직원은 읽기만", ed2.locked and ed2.btn_submit.isHidden()
+ok("확정된 정산서 — 직원은 읽기만([저장] 도 숨김)", ed2.locked and ed2.btn_save.isHidden()
    and not (ed2.tbl.item(0, sv.COL["fee"]).flags() & Qt.ItemIsEditable) and not ed2.cb_promo.isEnabled()
    and ed2.bar_rows.isHidden())
 ed2.save()
@@ -331,12 +345,22 @@ wa.summary._open(0, 0)
 ea = wa.editor
 ok("현황 줄을 두 번 누르면 그 직원 정산서", wa.tabs.currentIndex() == 1 and pump(lambda: ea.loaded)
    and ea.employee_id == "e1")
-ok("관리자 — 지급률 · 책상비 · 확정 단추 없음(v1.70.0)", ea.cb_rate.isEnabled() and not ea.ed_desk.isReadOnly()
-   and ea.btn_submit.isHidden() and ea.btn_unconfirm.isHidden())
+ok("관리자 — 지급률 · 책상비 · 확정 단추 없음(v1.70.0) · [저장] 은 보인다(v1.79.0)", ea.cb_rate.isEnabled()
+   and not ea.ed_desk.isReadOnly() and not ea.btn_save.isHidden() and ea.btn_unconfirm.isHidden())
+n_sent = len(fa.saved)
+ea.btn_save.click()
+pump(ms=150)
+ok("관리자가 다른 직원 것에서 [저장] — 고친 것이 없으면 보내지 않는다(최근 수정이 바뀌지 않게)",
+   len(fa.saved) == n_sent and "바뀐 것이 없" in ea.lbl_msg.text(), ea.lbl_msg.text())
 ok("지급률은 40% · 50% 만(v1.70.0)", [ea.cb_rate.itemData(i) for i in range(ea.cb_rate.count())] == [0.4, 0.5])
 ea.cb_rate.setCurrentIndex(ea.cb_rate.findData(0.5))
-ok("지급률을 바꾸면 자동 저장 — 지급률 · 책상비도 보낸다", pump(lambda: fa.saved and not ea.dirty)
-   and fa.saved[-1][2]["rate"] == 0.5 and "desk_fee" in fa.saved[-1][2])
+ok("지급률을 바꾸면 자동 저장 — 고친 지급률만 보낸다(직원이 그새 고친 줄을 덮어쓰지 않게 · v1.79.0)",
+   pump(lambda: fa.saved and not ea.dirty) and fa.saved[-1][2] == {"rate": 0.5}, fa.saved[-1][2] if fa.saved else None)
+ea.tbl.item(0, sv.COL["car_model"]).setText("쏘렌토")
+ea.btn_save.click()
+ok("다른 직원 것을 고치고 [저장] — 바로 보내되 상태는 건드리지 않는다", pump(lambda: len(fa.saved) == n_sent + 2 and not ea.dirty)
+   and "status" not in fa.saved[-1][2] and fa.saved[-1][2]["items"][0]["car_model"] == "쏘렌토"
+   and fa.status == "submitted", fa.saved[-1][2])
 fa.status = "confirmed"
 ea.reload()
 ok("예전에 확정한 정산서 — [확정 해제] 만 보인다", pump(lambda: not ea.btn_unconfirm.isHidden()) and not ea.locked)

@@ -221,8 +221,9 @@ fs = Fake(E1)
 w6 = sv.SettleWindow(fs)
 e6 = w6.editor
 pump(lambda: e6.loaded)
-ok("[저장] · [확정하기] 단추가 없다", not hasattr(e6, "btn_save") and not hasattr(e6, "btn_confirm")
-   and not any(b.text() in ("확정하기", "저장 (Ctrl+S)") for b in w6.findChildren(sv.QPushButton)))
+ok("[확정하기] · [제출하기] 단추가 없다 · [저장] 은 있다(v1.79.0 — 예전 [제출하기] 자리)", e6.btn_save.text() == "저장"
+   and not hasattr(e6, "btn_confirm") and not hasattr(e6, "btn_submit")
+   and not any(b.text() in ("확정하기", "제출하기") for b in w6.findChildren(sv.QPushButton)))
 e6.tbl.item(0, sv.COL["car_model"]).setText("그랜저")
 ok("고치자마자는 아직 보내지 않는다(잠깐 기다린다)", not fs.saved and e6.dirty)
 ok("잠깐 뒤 저절로 저장", pump(lambda: fs.saved and not e6.dirty, 4000)
