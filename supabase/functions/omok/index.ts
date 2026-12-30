@@ -26,6 +26,8 @@
 //     당구 4구(v1.61) — bil_shot {room, vx, vy, spin} : 같은 방식(v1.84 — result · hits 는 보지 않는다).
 //       state = {balls, score:{b,w}, shot, seq, last:{by, kind, pts}}. 득점(빨강 둘)이면 차례 유지, 파울(상대 수구) −1,
 //       BIL_TARGET 점 먼저 내면 승. spin:[sx, sy](v1.62 당점)을 shot 에 같이 둔다 — 상대 PC 가 같은 회전으로 다시 그린다.
+//     판 놀이 넷(v1.85 — 리버시 reversi · 다트 darts · 윷놀이 yut · 같은 그림 찾기 pairs) — play {room, seq, …값} 하나로.
+//       규칙 · 운은 games.ts 가 정한다. seq 는 이 PC 가 보고 있는 수 번호(다르면 'conflict' — 두 번 눌러도 한 번만).
 //   닉네임(v1.63): nick_set {nick} → {nick}(빈 글이면 지움 · 다른 사람이 쓰면 'nick_taken' · 못 쓰는 글 'nick_bad')
 //     · nicks {emails:[…]} → {nicks:{이메일: 닉네임}}(초대 고르기 — 이미 아는 이메일만 묻는다)
 //     · hello 에 내 nick · 방마다 nicks(방장 · 상대 · 초대받은 사람). 바꾸면 내 방들에 다시 알린다.
@@ -44,6 +46,7 @@ import {
   alive, alkInit, alkShot, BIL_CUE, BIL_TARGET, bilInit, bilJudge, bilShot, bilSpin, cleanChat, cleanNick, doubleThree,
   five, leaveLoses, SIZE,
 } from "./rules.ts";
+import { hideState, PLAY, playGame, startGame } from "./games.ts";
 
 const SB_URL = Deno.env.get("SUPABASE_URL")!;
 const KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
@@ -106,8 +109,9 @@ async function broadcast(messages: { topic: string; event: string; payload: unkn
 // deno-lint-ignore no-explicit-any
 type Row = Record<string, any>;
 
-const GAMES = new Set(["omok", "alkkagi", "carom"]);
-const fresh = (game: string) => game === "alkkagi" ? { stones: alkInit(), shot: null, seq: 0 }
+const GAMES = new Set(["omok", "alkkagi", "carom", ...PLAY]);       // 표 omok_rooms 의 game 제약(omok_games_four.sql)과 같다
+const rnd = () => crypto.getRandomValues(new Uint32Array(1))[0] / 2 ** 32;
+const fresh = (game: string) => PLAY.has(game) ? startGame(game, rnd) : game === "alkkagi" ? { stones: alkInit(), shot: null, seq: 0 }
   : game === "carom" ? { balls: bilInit(), score: { b: 0, w: 0 }, shot: null, seq: 0, last: null } : null;
 
 function view(r: Row, nicks: Record<string, string> = {}) {
@@ -118,7 +122,7 @@ function view(r: Row, nicks: Record<string, string> = {}) {
     id: r.id, host: r.host, guest: r.guest, invited: r.invited || [], status: r.status,
     black: r.black, white: r.white, moves: r.moves || [], turn: r.turn, winner: r.winner,
     round: r.round, updated_at: r.updated_at, created_at: r.created_at, topic: roomTopic(r.id),
-    game: r.game || "omok", state: r.state || null, nicks: nk,
+    game: r.game || "omok", state: hideState(r.state), nicks: nk,
   };
 }
 
@@ -300,7 +304,8 @@ Deno.serve(async (req) => {
   if (act === "create") {
     const inv = [...new Set((Array.isArray(b.invite) ? b.invite : []).map((e: unknown) =>
       String(e || "").trim().toLowerCase()).filter((e: string) => looksEmail(e) && e !== me))].slice(0, 10);
-    const game = GAMES.has(String(b.game || "omok")) ? String(b.game || "omok") : "omok";
+    const game = String(b.game || "omok");
+    if (!GAMES.has(game)) return json({ error: "game" }, 400);
     const { data, error } = await db.from("omok_rooms").insert({ host: me, invited: inv, status: "waiting", game })
       .select("*").single();
     if (error || !data) return json({ error: "create" }, 500);
@@ -451,6 +456,25 @@ Deno.serve(async (req) => {
       state: { balls: chk.balls, score, seq: (st0.seq || 0) + 1, last: { by: c, kind: j.kind, pts: j.pts },
         shot: { id: BIL_CUE[c], vx, vy, by: c, from: balls, spin: bilSpin(b.spin) } },
       turn: j.kind === "score" && !won ? c : o, status: won ? "done" : "playing", winner: won ? me : null,
+    });
+    if (!n) return json({ error: "conflict" }, 409);
+    if (n.status === "done") await finish(n);
+    await announce(n);
+    return json({ room: await viewOne(n) });
+  }
+
+  if (act === "play") {
+    if (!PLAY.has(r.game)) return json({ error: "action" }, 400);
+    if (r.status !== "playing") return json({ error: "not_playing" }, 409);
+    const c = me === r.black ? "b" : me === r.white ? "w" : "";
+    if (!c || c !== r.turn) return json({ error: "turn" }, 409);
+    const st = r.state || fresh(r.game);
+    if (b.seq !== undefined && Number(b.seq) !== st.seq) return json({ error: "conflict" }, 409);
+    const out = playGame(r.game, st, c, b, rnd);
+    if (typeof out === "string") return json({ error: out }, 409);
+    const n = await save(r, {
+      state: out.state, turn: out.turn, status: out.winner ? "done" : "playing",
+      winner: !out.winner || out.winner === "draw" ? out.winner : out.winner === "b" ? r.black : r.white,
     });
     if (!n) return json({ error: "conflict" }, 409);
     if (n.status === "done") await finish(n);
