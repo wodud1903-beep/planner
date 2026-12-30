@@ -1003,6 +1003,72 @@ ok("같은 문구 기억을 켜고 '끝까지(0)' 로 돌려도 — 끝사람에
    and "같은 사람 연속 3번 건너뜀(끝사람)" in ui.logs[-1][1], (sim.sent, ui.logs[-1]))
 ok("엔진 기준 3번", km.MAX_SAME_SKIP == 3)
 
+print("[19] v1.79.1 — 목록 끝: 같은 문구 건너뛰기를 끈 채(기본)여도 마지막 사람에게 한 번만 보내고 멈춘다")
+# v1.74.0 에서 '최근 N일 내 발송함' 건너뛰기를 빼자 끝 알아채기가 같이 없어져, 마지막 사람에게 끝없이 나갔다.
+for label, hook in (("화면이 '받았나' 를 묻지 않을 때", None), ("체크를 끈 화면(늘 아니오)", lambda n: False)):
+    env, win, sim, ui, eng = make(friends("하나", "둘", "끝사람"), count="0")
+    sim.clamp = True
+    if hook is not None:
+        ui.already_got = hook
+    eng.button1_click()
+    run(env, eng, limit_ms=300_000)
+    ok(f"끝까지(0) · {label} — 셋에게 한 번씩만 보내고 멈춘다",
+       sim.sent == [("하나", "text", MSG), ("둘", "text", MSG), ("끝사람", "text", MSG)] and not eng.running,
+       (sim.sent[:6], eng.running))
+    skips = [t for k, t in ui.logs if k == "skip"]
+    ok(f"… 건너뛴 까닭은 '방금 보낸 사람: 이름' 세 번 · 멈춘 까닭은 목록 끝({label})",
+       [t.split("건너뜀: ", 1)[1] for t in skips] == [f"{km.JUST_SENT}: 끝사람"] * 3
+       and ui.logs[-1][1].endswith("→ 중단: 같은 사람 연속 3번 건너뜀(끝사람) — 목록 끝으로 보고 중지"),
+       (skips, ui.logs[-1]))
+    ok(f"… 고객 색인의 보낸 횟수도 1({label})", eng.store.items["끝사람"].send_count == 1,
+       eng.store.items["끝사람"].send_count)
+    ok(f"… 멈춘 뒤 키를 더 보내지 않는다({label})", seq(win)[-1] == "ENTER", seq(win)[-4:])
+env, win, sim, ui, eng = make(friends("하나", "둘", "끝사람"), count="10")
+sim.clamp = True
+eng.button1_click()
+run(env, eng, limit_ms=600_000)
+ok("발송인원수(10)가 친구(3)보다 많아도 — 남은 횟수만큼 마지막 사람에게 또 보내지 않는다",
+   [s_[0] for s_ in sim.sent] == ["하나", "둘", "끝사람"] and not eng.running
+   and "목록 끝으로 보고 중지" in ui.logs[-1][1], (sim.sent, ui.logs[-1]))
+env, win, sim, ui, eng = make(friends("가", "동명", "동명", "나"), count="4")
+eng.button1_click()
+run(env, eng)
+ok("이름이 같은 사람이 바로 아래 있으면 그 한 사람만 건너뛰고 이어 간다(멈추지 않는다)",
+   [s_[0] for s_ in sim.sent] == ["가", "동명", "나"] and ui.logs[-1][1].endswith("정상 종료")
+   and [t.split("건너뜀: ", 1)[1] for k, t in ui.logs if k == "skip"] == [f"{km.JUST_SENT}: 동명"],
+   (sim.sent, ui.logs[-3:]))
+env, win, sim, ui, eng = make(friends("가", "나", "가", "나"), count="4")
+eng.button1_click()
+run(env, eng)
+ok("같은 이름이 떨어져 있으면(사이에 다른 사람) 둘 다 보낸다 — '바로 앞' 만 본다",
+   [s_[0] for s_ in sim.sent] == ["가", "나", "가", "나"] and ui.logs[-1][1].endswith("정상 종료"), sim.sent)
+st19 = km.CustomerStore(TMP / "cu_v1791.tsv")
+env, win, sim, ui, eng = make(friends("하나"), count="1", store=st19)
+eng.button1_click()
+run(env, eng)
+env, win, sim2, ui, eng = make(friends("하나"), count="1", store=st19)
+eng.button1_click()
+run(env, eng)
+ok("다시 [시작] 하면 처음부터 센다 — 방금 보낸 사람에게도 다시 보낼 수 있다(v1.74.0 그대로)",
+   sim.sent == [("하나", "text", MSG)] and sim2.sent == [("하나", "text", MSG)]
+   and st19.items["하나"].send_count == 2, (sim.sent, sim2.sent))
+env, win, sim, ui, eng = make(friends("하나", "끝사람"), mode=km.MODE_IMAGE, count="0", img=str(IMG))
+sim.clamp = True
+eng.button1_click()
+run(env, eng, limit_ms=300_000)
+ok("이미지로 보낼 때도 같다 — 마지막 사람에게 한 번만",
+   [s_[0] for s_ in sim.sent] == ["하나", "끝사람"] and not eng.running
+   and "목록 끝으로 보고 중지" in ui.logs[-1][1], (sim.sent, ui.logs[-1]))
+import importlib as _il19
+kh19 = _il19.import_module("planner.kakao_history")
+p19 = kh19.parse_line(f"⏭ 2026-12-30 09:00:00 → 건너뜀: {km.JUST_SENT}: 끝사람")
+ok("발송 기록 화면이 그 줄에서 이름을 읽는다", p19 is not None and p19[1] == "skip" and p19[2] == "끝사람", p19)
+ok("화면 설명이 옛 '중복 발송 막기(일)' 를 말하지 않는다",
+   "중복 발송 막기(일)' 만 봅니다" not in (_ROOT / "python" / "planner" / "kakao_macro_view.py")
+   .read_text(encoding="utf-8"))
+ok("수정 로그 맨 위가 이 판", km.CHANGE_LOG[0][1].startswith("일정관리기 v1.79.1")
+   and "반복 발송" in km.CHANGE_LOG[0][2][0], km.CHANGE_LOG[0])
+
 print()
 print(f"{len(FAIL)}건 실패" if FAIL else "전부 통과", flush=True)
 _sys.exit(1 if FAIL else 0)
