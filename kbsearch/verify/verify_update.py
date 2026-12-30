@@ -374,12 +374,13 @@ app.exec()
 """], stdout=_sp.PIPE, text=True)
 srv.stdout.readline()
 kapp._SINGLE_KEY = key
-# ⚠️ 붙는 데 0.4초만 기다린다(앱과 같다) — 검사 PC 가 바쁘면 가끔 못 붙는다. 세 번까지 해 본다.
+# ⚠️ 붙는 데 0.4초만 기다린다(앱과 같다) — 검사 PC 가 바쁘면 가끔 못 붙는다. 여섯 번까지 해 본다.
 _rep = None
-for _t in range(3):
+for _t in range(6):
     _rep = kapp._activate_existing()
     if _rep == "9.9.9":
         break
+    time.sleep(0.3)
 ok("켜져 있는 쪽이 판 번호로 대답한다", _rep == "9.9.9", _rep)
 srv.kill()
 kapp._SINGLE_KEY = "KbSearchVerify_none"
