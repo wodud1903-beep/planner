@@ -42,7 +42,8 @@ FINANCES = ["KB캐피탈", "현대캐피탈", "농협캐피탈", "하나캐피�
             "IM캐피탈", "MG캐피탈", "메리츠캐피탈", "롯데캐피탈", "롯데렌터카", "SK렌터카", "JB우리캐피탈",
             "우리금융캐피탈"]
 RATES = [0.4, 0.5]          # 고를 수 있는 지급률(v1.70.0 지점장: "40%, 50% 두가지만") — 홈페이지는 30~60%
-STATUS_LABEL = {"none": "미작성", "draft": "작성중", "submitted": "제출완료", "confirmed": "확정"}
+# 단추가 [저장] 이라 상태 이름도 '저장완료'(v1.84.0 — 예전 '제출완료')
+STATUS_LABEL = {"none": "미작성", "draft": "작성중", "submitted": "저장완료", "confirmed": "확정"}
 # 팀(v1.71.0 지점장: "1팀이면 1팀관리자가 최상단, 아래에 1팀 팀원 · 2팀이면 2팀관리자가 1팀 아래에 최상단") — 1~9, 비우면 미지정
 TEAMS = list(range(1, 6))
 NO_TEAM = "팀 미지정"
@@ -492,7 +493,105 @@ def shape(b: dict) -> dict:
 
 # ------------------------------------------------------------------ 서버
 
+PART_LABEL = {"items": "정산 줄", "promo_level": "프로모션", "promo_amount": "프로모션 금액", "card_payment": "카판결제",
+              "memo": "메모", "rate": "지급률", "desk_fee": "책상비"}
+
+
+def diff_text(mine: dict, theirs: dict, parts) -> str:
+    """두 묶음에서 다른 곳을 짧게 — "2번 줄(홍길동) · 메모". 어느 쪽을 남길지 고를 때 보인다(v1.84.0)."""
+    a, b = shape(mine), shape(theirs)
+    out = []
+    for p in parts:
+        if p != "items":
+            if a.get(p) != b.get(p):
+                out.append(PART_LABEL.get(p, p))
+            continue
+        x, y = a["items"], b["items"]
+        rows = [i for i in range(max(len(x), len(y))) if (x[i] if i < len(x) else None) != (y[i] if i < len(y) else None)]
+        for i in rows[:3]:
+            who = (y[i] if i < len(y) else x[i]).get("customer") or (x[i] if i < len(x) else {}).get("customer") or ""
+            out.append(f"{i + 1}번 줄" + (f"({who})" if who else ""))
+        if len(rows) > 3:
+            out.append(f"그 밖에 {len(rows) - 3}줄")
+    return " · ".join(out)
+
+
+def overlay(theirs: dict, mine: dict, parts) -> dict:
+    """서버 묶음 theirs 에 내 화면(mine)의 parts 만 얹는다 — 겹친 곳은 서버 것으로 하고 나머지 내 고침은 살릴 때."""
+    b = {**(theirs or {}), "settlement": dict((theirs or {}).get("settlement") or {})}
+    s = (mine or {}).get("settlement") or {}
+    for p in parts:
+        if p == "items":
+            b["items"] = [dict(x) for x in (mine or {}).get("items") or []]
+        elif p in s:
+            b["settlement"][p] = s[p]
+    return b
+
+
+def save_checked(session, employee_id, month: str, data: dict, base: dict, sent: dict) -> dict:
+    """정산서를 저장하되, 그 사이 다른 곳에서 **같은 부분** 을 고쳤으면 덮어쓰지 않고 SettleError('conflict') (v1.84.0).
+
+    base  — {부분: 표(marks)} 고치기 전에 본 서버 표. 저장되면 보낸 부분의 표를 새것으로 바꾼다(다음 저장이 내 앞
+            저장과 다투지 않게 — 저장은 한 줄로 보내므로 여기서 바꾸면 된다).
+    sent  — {부분: 내용} 답을 못 받은 저장. 실은 서버에 들어갔을 수 있다 — 서버 것이 이것과 같으면 내 것이다.
+    충돌이면 오류에 parts(부분들) · theirs(지금 서버 묶음)를 단다."""
+    parts = [p for p in PARTS if p in data]
+
+    def send():
+        marks = {p: base[p] for p in parts if base.get(p)}
+        return session.save(employee_id, month, {**data, "base": marks} if marks else data) or {}
+    try:
+        try:
+            b = send()
+        except SettleError as e:
+            if e.code != "conflict":
+                raise
+            cur = session.get(employee_id, month) or {}
+            now, marks = shape(cur), cur.get("marks") or {}
+            if not e.parts or any(p not in sent or now.get(p) != sent[p] for p in e.parts):
+                e.theirs = cur
+                raise
+            base.update({p: marks.get(p) for p in e.parts})       # 답을 못 받은 내 저장이었다 — 그 위에 다시
+            b = send()
+    except SettleError as e:
+        if e.code in ("net", "http"):
+            mine = shape({"items": data.get("items") or [], "settlement": data})
+            sent.update({p: mine[p] for p in parts})
+        raise
+    marks = b.get("marks") or {}
+    for p in parts:
+        sent.pop(p, None)
+        if marks.get(p):
+            base[p] = marks[p]
+    return b
+
+
+def late_month(today=None) -> str:
+    """저장하지 않은 직원을 지점장에게 알릴 달(v1.84.0) — 말일 이틀 전부터 그 달, 다음 달 3일까지는 지난 달. 아니면 ""."""
+    from datetime import date, timedelta
+    d = today or date.today()
+    if d.day <= 3:
+        return shift_month(f"{d.year}-{d.month:02d}", -1)
+    return f"{d.year}-{d.month:02d}" if (d + timedelta(days=3)).month != d.month else ""
+
+
+def not_saved(bundles) -> list:
+    """아직 [저장] 하지 않은(미작성 · 작성중) 사용 중인 직원 이름들 — 팀 차례대로. 관리자는 팀이 있을 때만."""
+    es = []
+    for b in bundles or []:
+        e = (b or {}).get("employee") or {}
+        s = (b or {}).get("settlement") or {}
+        if not e.get("active", True) or (e.get("role") == "admin" and not team_of(e)):
+            continue
+        if (s.get("status") or "none") in ("none", "draft"):
+            es.append(e)
+    return [" ".join(x for x in dict.fromkeys([e.get("name") or "", e.get("rank") or ""]) if x) for e in sort_team(es)]
+
+
 ERRORS = {
+    "conflict": "그 사이 다른 곳에서 같은 곳을 고쳤습니다.",
+    "owner_row": "지점장 줄은 지점장만 바꿀 수 있습니다.",
+    "owner_role": "관리자로 올리고 내리는 것 · 관리자의 사용 끄기는 지점장만 할 수 있습니다.",
     "no_access": "직원 정산 권한이 없는 계정입니다. 지점장에게 권한을 요청해 주세요.",
     "unauthorized": "정산 로그인이 끝났습니다. 다시 열어 주세요.",
     "forbidden": "이 작업을 할 권한이 없습니다.",
@@ -511,6 +610,8 @@ class SettleError(Exception):
     def __init__(self, code: str, text: str = ""):
         super().__init__(text or ERRORS.get(code) or f"서버 오류({code})")
         self.code = code
+        self.parts: list = []                  # conflict — 겹친 부분(PARTS 가운데)
+        self.theirs: dict | None = None        # conflict — 지금 서버의 묶음(save_checked 가 단다)
 
 
 def _bearer(auth) -> str:
@@ -589,7 +690,10 @@ class Session:
         except Exception:
             msg = str(getattr(r, "text", "") or "")
         c = _code_of(msg)
-        raise SettleError(c or "http", "" if c else f"정산 서버 오류(HTTP {code}) {msg[:80]}".strip())
+        err = SettleError(c or "http", "" if c else f"정산 서버 오류(HTTP {code}) {msg[:80]}".strip())
+        if c == "conflict":
+            err.parts = [p for p in PARTS if p in msg.partition("conflict:")[2].split(",")]
+        raise err
 
     def rpc(self, fn: str, **args):
         if not self.token:

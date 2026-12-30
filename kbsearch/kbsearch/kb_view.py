@@ -309,9 +309,9 @@ class KbView(QWidget):
         elif it.get("_stale"):
             note = "회사에서 이 자료를 새로 고쳤습니다 — [자료 편집] 에서 확인해 주세요."
         self.lbl_title.setText(
-            f"<b style='font-size:15px;'>{it.get('title', '')}</b> &nbsp;"
+            f"<b style='font-size:15px;'>{_esc(it.get('title', ''))}</b> &nbsp;"
             + (_badge(src, col, bg) if src else "")
-            + (f"<br><span style='color:{theme.c('subtext')};'>{tail}</span>"
+            + (f"<br><span style='color:{theme.c('subtext')};'>{_esc(tail)}</span>"
                if tail else "")
             + (f"<br><span style='color:{theme.strong('orange')};'>{note}</span>" if note else ""))
         self.txt_body.setHtml(body_to_html(it.get("body", "")))

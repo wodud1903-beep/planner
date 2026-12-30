@@ -7,6 +7,7 @@ import path from "node:path";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
+import { spawn } from "node:child_process";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const require = createRequire(import.meta.url);
@@ -16,9 +17,28 @@ process.env.KB_ADMIN_PASSWORD = "test-pass-1234";
 const state = await import("../lib/state.js");
 const sheet = await import("../lib/sheet.js");
 
+// 네 갈래로 나눠 한꺼번에 돌린다(kb-v1.35 — 차례로 하면 50초쯤). 하나만: WEB_ONLY=9 node verify/verify_web.mjs
+const PARTS = [[3, 11], [4, 5], [6, 7], [8, 9, 10]];
+const ONLY = (process.env.WEB_ONLY || "").split(",").filter(Boolean).map(Number);
+if (!ONLY.length) {
+  const outs = await Promise.all(PARTS.map((g) => new Promise((done) => {
+    const c = spawn(process.execPath, [fileURLToPath(import.meta.url)], { env: { ...process.env, WEB_ONLY: g.join(",") } });
+    let o = "";
+    c.stdout.on("data", (d) => { o += d; }); c.stderr.on("data", (d) => { o += d; });
+    c.on("close", (code) => done([code, o]));
+  })));
+  for (const [, o] of outs) process.stdout.write(o);
+  const bad = outs.filter(([code]) => code !== 0).length;
+  console.log(bad ? `\n** 실패한 갈래 ${bad}개 — 위의 '** FAIL **' 을 보세요` : "\n전부 통과");
+  process.exit(bad ? 1 : 0);
+}
+const part = (n) => ONLY.includes(n);
+const SHOW12 = part(3);                 // [1] · [2] 는 갈래마다 돌지만(뒤의 것이 쓴다) 한 번만 보인다
+
 let FAIL = [];
+let quiet = !SHOW12;
 const ok = (name, cond, extra = "") => {
-  console.log((cond ? "  OK  " : "  ** FAIL ** ") + name + (extra ? "  " + extra : ""));
+  if (!quiet || !cond) console.log((cond ? "  OK  " : "  ** FAIL ** ") + name + (extra ? "  " + extra : ""));
   if (!cond) FAIL.push(name);
 };
 
@@ -87,7 +107,7 @@ const api = async (p, body) => {
   return [r.status, await r.json().catch(() => ({})), r.headers];
 };
 
-console.log("[1] CSV · 시트");
+if (SHOW12) console.log("[1] CSV · 시트");
 const rows = sheet.parseCsv('a,"b\n""c""",d\r\n1,2,3');
 ok("여러 줄·따옴표 칸", JSON.stringify(rows) === JSON.stringify([["a", 'b\n"c"', "d"], ["1", "2", "3"]]));
 const its = sheet.itemsFromRows([["캐피탈", "", "가", "", "본문", "", '{"title":"가","files":[{"id":"F1","name":"a.png"},{"id":"local-1","name":"b.png"}]}'],
@@ -101,7 +121,7 @@ for (const [why, f] of [["잠긴 시트(HTML)", fakeResp(200, "text/html", "<htm
   ok(`${why} → 받지 않음`, hit);
 }
 
-console.log("[2] 함수");
+if (SHOW12) console.log("[2] 함수");
 delete process.env.BLOB_READ_WRITE_TOKEN;
 let [st, j] = await api("/api/status");
 ok("저장소가 없으면 켜짐으로", st === 200 && j.on === true && j.store === false);
@@ -131,9 +151,10 @@ ok("켜기", st === 200 && j.on === true);
 ok("on 이 참/거짓이 아니면 바꾸지 않는다", st === 200 && JSON.parse(blob).on === true);
 ok("GET 으로는 못 바꾼다", (await api("/api/switch"))[0] === 405);
 
-console.log("[3] 화면 (브라우저)");
+quiet = false;
 const browser = await chromium.launch();
-{
+if (part(3)) {
+  console.log("[3] 화면 (브라우저)");
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
   const page = await ctx.newPage();
   KB_DELAY = 2500;
@@ -167,7 +188,7 @@ const browser = await chromium.launch();
   await page.screenshot({ path: path.join(process.env.SHOT_DIR || "/tmp", "kbweb-hello.png") });
   await ctx.close();
 }
-for (const [label, vp] of [["넓은 화면", { width: 1280, height: 800 }], ["폰", { width: 390, height: 800 }]]) {
+if (part(3)) for (const [label, vp] of [["넓은 화면", { width: 1280, height: 800 }], ["폰", { width: 390, height: 800 }]]) {
   const page = await browser.newPage({ viewport: vp });
   const errs = [];
   page.on("pageerror", (e) => errs.push(String(e)));
@@ -189,6 +210,21 @@ for (const [label, vp] of [["넓은 화면", { width: 1280, height: 800 }], ["�
     await page.click("#back");
     await page.waitForTimeout(200);
     ok("폰 — [← 목록] 으로 돌아간다", await page.locator(".left").isVisible());
+    // kb-v1.35 — '#제목' 주소로 바로 연 화면: 앞 기록이 없어 [← 목록] 이 빈 페이지로 나갔다
+    const direct = await (await browser.newContext({ viewport: vp })).newPage();
+    const derr = [];
+    direct.on("pageerror", (e) => derr.push(String(e)));
+    await direct.goto(BASE + "/#" + encodeURIComponent("개인 심사서류"));
+    await direct.waitForSelector("#detail .kbbody");
+    await direct.click("#back");
+    await direct.waitForTimeout(250);
+    ok("폰 — '#제목' 으로 바로 연 화면의 [← 목록] 도 목록으로", direct.url().startsWith(BASE)
+       && await direct.locator(".left").isVisible() && !direct.url().includes("#"), direct.url());
+    await direct.goto("about:blank");
+    await direct.goto(BASE + "/#%EA%B0%9");                        // 카톡에서 잘린 주소
+    await direct.waitForSelector("#list button.row");
+    ok("폰 — 주소가 '%' 에서 잘려도 목록이 뜬다", !derr.length, derr.join(" | "));
+    await direct.context().close();
   }
   const withFile = live.find((it) => (it.files || []).length);
   if (withFile && label !== "폰") {
@@ -232,8 +268,8 @@ for (const [label, vp] of [["넓은 화면", { width: 1280, height: 800 }], ["�
   await page.close();
 }
 
-console.log("[4] 이 기기에서만 고치기 — 팩스번호 등(PC 의 '이 PC 에서 고침' 과 같다)");
-{
+if (part(4)) {
+  console.log("[4] 이 기기에서만 고치기 — 팩스번호 등(PC 의 '이 PC 에서 고침' 과 같다)");
   const target = live.find((it) => /0504-214-5287/.test(it.body || ""));
   ok("팩스번호가 든 공통 자료가 있다", !!target, target && target.title);
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
@@ -337,8 +373,8 @@ async function googleCtx(G, opts = {}) {
   return ctx;
 }
 
-console.log("[5] 구글 동기화 — 나만 고친 회사 자료를 같은 계정의 PC 와 맞추기");
-{
+if (part(5)) {
+  console.log("[5] 구글 동기화 — 나만 고친 회사 자료를 같은 계정의 PC 와 맞추기");
   const S = await import("../public/sync.js");
   // ---- 합치기 규칙(PC kbsearch/sync.py 와 같다)
   const T1 = "개인 심사서류", T2 = "개인사업자 심사서류", T3 = "법인 심사서류";
@@ -565,8 +601,8 @@ const noInstallBar = () => { try { localStorage.setItem("kbsearch:install-dismis
 const isP = (f) => /\.pdf$/i.test(f.name || "") || /pdf/.test(f.mime || "");
 const MB4 = 4 * 1024 * 1024;
 
-console.log("[6] 홈 화면 앱 — 설치 · 인터넷 없이 열기");
-{
+if (part(6)) {
+  console.log("[6] 홈 화면 앱 — 설치 · 인터넷 없이 열기");
   const PUB = path.join(ROOT, "public");
   const man = JSON.parse(fs.readFileSync(path.join(PUB, "manifest.webmanifest"), "utf8"));
   ok("앱 설정 — 이름 · 시작 주소 · 독립 창 · 색", man.name === "업무자료검색" && !!man.short_name && man.start_url === "/"
@@ -684,8 +720,8 @@ console.log("[6] 홈 화면 앱 — 설치 · 인터넷 없이 열기");
   await p4.close();
 }
 
-console.log("[7] 카톡으로 보내기 — 폰 보내기 화면(본문 · 첨부 그림·PDF · 큰 PDF 는 링크)");
-{
+if (part(7)) {
+  console.log("[7] 카톡으로 보내기 — 폰 보내기 화면(본문 · 첨부 그림·PDF · 큰 PDF 는 링크)");
   const has = (it, fn) => (it.files || []).some(fn);
   const plain = live.find((it) => !(it.files || []).length && (it.body || "").trim());
   const mixed = live.find((it) => has(it, (f) => !isP(f)) && has(it, (f) => isP(f) && f.size <= MB4)
@@ -793,8 +829,8 @@ console.log("[7] 카톡으로 보내기 — 폰 보내기 화면(본문 · 첨�
   await ctx.close();
 }
 
-console.log("[8] 내 메모 — PC·일정관리기 메모를 웹에서 보기(보기만)");
-{
+if (part(8)) {
+  console.log("[8] 내 메모 — PC·일정관리기 메모를 웹에서 보기(보기만)");
   const MEMOS = [
     { category: "기타", finance: "", title: "내 거래처 메모", tags: "", body: "담당 김대리 010-1234-5678\n팩스 0504-999-1212",
       checklist: [], files: [{ id: "MEMOIMG000001x", name: "명함.png", mime: "image/png", size: 10 }], at: "2026-11-01T00:00:00Z" },
@@ -906,8 +942,8 @@ console.log("[8] 내 메모 — PC·일정관리기 메모를 웹에서 보기(�
   await ctx.close();
 }
 
-console.log("[9] v1.34.2 — 수입차 프로모션(읽기 전용) · 수당계산기");
-{
+if (part(9)) {
+  console.log("[9] v1.34.2 — 수입차 프로모션(읽기 전용) · 수당계산기");
   // 수당율 — 같은 공개 시트의 '수당율' 탭(진짜를 읽는다)
   const rrows = await sheet.readRates();
   ok("수당율 탭을 읽는다(브랜드 · 차종 · 수당율 · 화물차)", rrows.length > 20 && rrows.some((r) => r[0] === "현대")
@@ -922,7 +958,7 @@ console.log("[9] v1.34.2 — 수입차 프로모션(읽기 전용) · 수당계�
   const RATES = CM.parseRates(rj.rows);
   ok("일정관리기와 같은 풀이(commission.js)로 현대·기아", RATES && RATES.hyundai.length > 10 && RATES.kia.length > 10);
   // 같은 파일인가(일정관리기 웹의 것을 그대로 쓴다)
-  for (const f of ["promo.js", "commission.js", "fmt.js", "hangul.js", "settle.js"]) {
+  for (const f of ["promo.js", "commission.js", "fmt.js", "hangul.js", "settle.js", "net.js"]) {
     const mine = path.join(ROOT, "public", f), theirs = path.join(ROOT, "..", "..", "web", "js", f);
     if (fs.existsSync(theirs)) ok(`${f} — 일정관리기 웹과 같은 파일`, fs.readFileSync(mine, "utf-8") === fs.readFileSync(theirs, "utf-8"));
   }
@@ -981,6 +1017,16 @@ console.log("[9] v1.34.2 — 수입차 프로모션(읽기 전용) · 수당계�
   ok("결과 복사", ctext.includes(`현대 ${cars[0]}`) && ctext.includes(`최종 지급수수료 ${want.toLocaleString("ko-KR")}원`), ctext);
   await pg.check("#cfree");
   ok("면세 차량", (await pg.locator("#cres").innerText()) === "₩ " + CM.calc(50000000, pick[1], pick[2], 70, true).toLocaleString("ko-KR"));
+  // kb-v1.35 — 못 읽는 지급율을 조용히 70% 로 계산하지 않는다 · 무엇으로 계산했는지 한 줄
+  ok("금액 아래 — 차종 · 지급율 · 면세 · 수당율", /지급율 70% · 면세 · 수당율/.test(await pg.locator("#crate").innerText()),
+     await pg.locator("#crate").innerText());
+  await pg.fill("#cpay", "칠십");
+  ok("지급율을 못 읽으면 알리고 복사를 막는다", /숫자로만/.test(await pg.locator("#crate").innerText())
+     && await pg.locator("#ccopy").isDisabled() && (await pg.locator("#cres").innerText()) === "₩ 0");
+  await pg.fill("#cpay", "80%");
+  ok("'80%' 는 80 으로 읽는다", (await pg.locator("#cres").innerText())
+     === "₩ " + CM.calc(50000000, pick[1], pick[2], 80, true).toLocaleString("ko-KR"));
+  await pg.fill("#cpay", "70");
   await pg.fill("#ccar", "");
   await pg.click('#cbrand button[data-b="kia"]');
   ok("기아로 바꾸면 기아 차종", (await pg.locator("#ccars .t").allTextContents()).some((t) => /K5|쏘렌토|카니발/.test(t)));
@@ -1062,6 +1108,22 @@ console.log("[9] v1.34.2 — 수입차 프로모션(읽기 전용) · 수당계�
   // 다시 열어도 마지막 화면(프로모션)과 받아 둔 표
   await pg.reload();
   await pg.waitForSelector("#promo-view:not([hidden])");
+  // kb-v1.35 — 인터넷이 끊겨도(로그인 서버 · 시트에 못 닿아도) 받아 둔 표 + 한글 안내("Failed to fetch" 가 아니라)
+  {
+    const was = tokMode;
+    await ctx.route("**/api/auth/token", (r) => r.abort());
+    await pg.reload();
+    await pg.waitForSelector("#promolist .prow", { timeout: 5000 }).catch(() => {});
+    await pg.waitForFunction(() => /인터넷/.test(document.querySelector("#promo-foot-text").textContent), null, { timeout: 5000 }).catch(() => {});
+    const ft = await pg.locator("#promo-foot-text").innerText();
+    ok("인터넷이 끊겨도 받아 둔 프로모션 표 · 한글 안내", (await pg.locator("#promolist .promoblk").count()) === 3
+       && /받아 둔 것/.test(ft) && /인터넷/.test(ft) && !/fetch/i.test(ft), ft);
+    await ctx.unroute("**/api/auth/token");
+    await ctx.route("**/api/auth/token", (r) => was === "none" ? r.fulfill({ status: 401, json: { error: "signin" } })
+      : r.fulfill({ json: { access_token: "kb-at", expires_in: 3600, email: "me@x.com", missing: [], sheets: true } }));
+    await pg.reload();
+    await pg.waitForSelector("#promo-view:not([hidden])");
+  }
   ok("다시 열면 마지막에 본 화면", await pg.locator("#promo-view").isVisible() && !(await pg.locator("#split").isVisible()));
   await pg.click('#views button[data-v="kb"]');
   ok("자료검색으로 돌아온다", await pg.locator("#split").isVisible() && !(await pg.locator("#promo-view").isVisible()));
@@ -1070,8 +1132,8 @@ console.log("[9] v1.34.2 — 수입차 프로모션(읽기 전용) · 수당계�
   await ctx.close();
 }
 
-console.log("[10] kb-v1.28.0 — 직원 정산(권한 준 계정만 · 보고 고치기 · 자동 저장)");
-{
+if (part(10)) {
+  console.log("[10] kb-v1.28.0 — 직원 정산(권한 준 계정만 · 보고 고치기 · 자동 저장)");
   const today = new Date().toISOString();
   const emp = (id, name, rank, role = "staff") => ({ id, name, rank, role, rate_override: null });
   const mine = { employee: emp("e1", "박진호", "차장"),
@@ -1161,7 +1223,7 @@ console.log("[10] kb-v1.28.0 — 직원 정산(권한 준 계정만 · 보고 �
   ok("[직원 정산] 을 다시 열면 다른 곳에서 고친 것을 받아 온다 · 내가 고친 줄은 그대로",
      (await pg.locator(".stl textarea[data-f=memo]").inputValue()) === "관리자 메모"
      && (await pg.locator('.stl input[data-r="0"][data-f="customer"]').inputValue()) === "다라");
-  // [저장] — 묻지 않고 바로 · 제출완료
+  // [저장] — 묻지 않고 바로 · 저장완료
   const asked = [];
   pg.on("dialog", (d) => { asked.push(d.message()); d.accept(); });
   ok("[저장] 단추(예전 [제출하기] 자리)", (await pg.locator(".stl button[data-k=save]").innerText()).trim() === "저장"
@@ -1169,16 +1231,18 @@ console.log("[10] kb-v1.28.0 — 직원 정산(권한 준 계정만 · 보고 �
   await pg.click(".stl button[data-k=save]");
   for (let i = 0; i < 30 && !log.some((x) => x[0] === "st_save_settlement" && x[3].status === "submitted"); i++) await pg.waitForTimeout(100);
   await pg.waitForTimeout(200);
-  ok("[저장] → 묻지 않고 바로 제출완료 · 관리자 화면에 바로 보인다는 글", !asked.length
+  ok("[저장] → 묻지 않고 바로 저장완료 · 관리자 화면에 바로 보인다는 글", !asked.length
      && JSON.stringify(log.filter((x) => x[0] === "st_save_settlement").at(-1)[3]) === '{"status":"submitted"}'
      && (await pg.locator('.stl [data-c="state"]').innerText()).includes("관리자 화면에 바로")
-     && (await pg.locator('.stl [data-c="badge"]').innerText()).trim() === "제출완료",
+     && (await pg.locator('.stl [data-c="badge"]').innerText()).trim() === "저장완료",
      await pg.locator('.stl [data-c="state"]').innerText());
   await pg.click('#views button[data-v="kb"]');
   ok("직원 정산 — 스크립트 오류 없음", errs.length === 0, errs.join(" | "));
   await c.close();
 }
 
+if (part(11)) {
+console.log("[11] 관리 — 서버 켜고 끄기 · 사용 제한");
 const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
 page.on("dialog", (d) => d.accept());
 await page.goto(BASE + "/");
@@ -1233,6 +1297,7 @@ ok("관리 — 다시 켜면 자료가 돌아온다", JSON.parse(blob).on === tr
   await pB.waitForTimeout(400);
   ok("[로그아웃] → 로그아웃", outs.length >= 1);
   await cB.close();
+}
 }
 await browser.close();
 server.close();

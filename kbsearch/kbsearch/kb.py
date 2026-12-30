@@ -284,6 +284,14 @@ def deleted_titles() -> set:
     return set((load_meta().get("deleted") or {}).keys())
 
 
+def forget_deleted(titles) -> None:
+    """'지운 것' 표시에서 이 제목들을 뺀다 — 다른 PC · 일정관리기에서 같은 제목으로 다시 만들었다(kb-v1.35)."""
+    dead = dict(load_meta().get("deleted") or {})
+    keep = {t: v for t, v in dead.items() if t not in set(titles)}
+    if len(keep) != len(dead):
+        update_meta(deleted=keep)
+
+
 def load_all() -> list:
     """공통 + 내 메모를 합친 목록. 각 항목에 source 가 붙는다.
 

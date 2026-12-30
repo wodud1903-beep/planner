@@ -229,6 +229,7 @@ class MainWindow(QMainWindow):
         self.btn_settle.setToolTip("직원 수수료 정산서 — 지점장이 권한을 준 계정만 보입니다(일정관리기와 같은 정산 자료)")
         tb.addWidget(self.btn_settle)
         self.settle_menu = SettleMenu(self.gauth, self.btn_settle, self)
+        self.settle_menu.remind.connect(lambda title, text: self._toast(f"{title} — {text}"))   # 월말(지점장에게만)
         self.btn_settings = QPushButton("설정")
         self.btn_settings.clicked.connect(self.open_settings)
         tb.addWidget(self.btn_settings)
@@ -669,13 +670,33 @@ class MainWindow(QMainWindow):
                             "[설정] 에서 다른 키로 바꿔 주세요.")
 
     def open_quick(self) -> None:
+        # 편집 · 설정 창(모달)이 떠 있으면 띄우지 않는다(kb-v1.35) — 뜨기만 하고 눌리지 않아 멈춘 것처럼 보였다
+        if QApplication.activeModalWidget() is not None:
+            return
         if self._quick is None:
             self._quick = QuickSearch(self, auth=self.gauth)
         self._quick.popup()
         self._pull_if_stale()
 
     # ------------------------------------------------------------ 휴대폰 인증번호(kb-v1.8.0)
+    def _check_login_lost(self) -> None:
+        """구글 로그인이 뒤에서 풀렸으면(비밀번호 변경 · 권한 해제 등) 한 번만 알린다(kb-v1.35).
+
+        예전엔 인증번호 알림과 메모 동기화가 아무 말 없이 멈춰 있었다."""
+        if self.gauth.is_connected():
+            self._login_told = False
+            return
+        if not self.gauth.expired or getattr(self, "_login_told", False):
+            return
+        self._login_told = True
+        otp_on = bool(getattr(self.settings, "otp_on", False) and str(getattr(self.settings, "otp_sheet", "") or "").strip())
+        what = "인증번호 알림과 내 메모 동기화가" if otp_on else "내 메모 동기화가"
+        self._set_msg(f"구글 로그인이 풀려 {what} 멈췄습니다 — [동기화] 를 눌러 다시 로그인해 주세요.", "bad")
+        self._toast(f"구글 로그인이 풀렸습니다 — {what} 멈췄습니다.\n[동기화] 를 눌러 다시 로그인해 주세요.")
+        self.refresh_account()
+
     def _poll_otp(self) -> None:
+        self._check_login_lost()
         s = self.settings
         sid = str(getattr(s, "otp_sheet", "") or "").strip()
         if not getattr(s, "otp_on", False) or not sid:
@@ -1161,6 +1182,7 @@ class MainWindow(QMainWindow):
                 f"{self.gauth.email or '구글 계정'} 에서 로그아웃할까요?\n"
                 "이 PC 의 자료는 그대로 남고, 다음 [동기화] 때 다시 로그인합니다.") != QMessageBox.Yes:
             return
+        members.bye_async(self.gauth, "kb")      # 회원 목록에 10분 동안 '접속 중' 으로 남지 않게
         self.gauth.disconnect()
         self._set_msg("로그아웃했습니다.")
         self.refresh_account()

@@ -691,7 +691,7 @@ class KakaoMacroView(QWidget):
         ll.addWidget(self.log, 1)
         cols.addWidget(self.card_log, 10)
         root.addLayout(cols, 1)
-        self._state, self._stop_reason = "idle", ""
+        self._state, self._stop_reason, self._last_to = "idle", "", ""
         self._paint_where()
         self._paint_banner()
 
@@ -776,6 +776,8 @@ class KakaoMacroView(QWidget):
             else:
                 tone, mark = "orange", f"■  멈춤 — {why or '중단'}"
             hint = f"성공 {e.success_count} · 건너뜀 {e.skip_count} · 처리 {e.ni}건" if e is not None else ""
+            if self._last_to:                        # 어디서부터 이어 보낼지(v1.84)
+                hint = f"마지막으로 보낸 사람: {self._last_to}" + (f"  ·  {hint}" if hint else "")
         else:
             tone, mark = "", "○  대기 중"
             hint = "카톡 친구 목록에서 첫 사람을 고른 뒤 Insert 를 누르면 시작합니다"
@@ -831,7 +833,7 @@ class KakaoMacroView(QWidget):
         self.chk_same.setEnabled(not on)           # 도는 동안은 '같은 문구 건너뛰기' 를 바꾸지 않는다(v1.41)
         self.btn_start.set_busy(on)                # 도는 동안 '● 보내는 중…'(v1.39)
         if on:
-            self._state, self._stop_reason = "run", ""
+            self._state, self._stop_reason, self._last_to = "run", "", ""
             # 이번에 보내는 문구 — 받은 사람을 적고(늘), 켰으면 이미 받은 사람을 건너뛴다(v1.41 K4)
             try:
                 self._camp_key = self._current_key()
@@ -880,6 +882,12 @@ class KakaoMacroView(QWidget):
         if kind == "stop":
             m = re.search(r"→ 중단: (.*)$", text)
             self._stop_reason = m.group(1).strip() if m else ""
+        elif kind == "ok":
+            ev = kh.parse_line(text)
+            if ev and ev[1] == "ok":
+                self._last_to = ev[2]
+                if self._state == "done":            # [중단] 을 누른 뒤 지금 사람까지 마쳤다
+                    self._paint_banner()
         try:
             self.history.note(text)
         except Exception:
@@ -916,7 +924,9 @@ class KakaoMacroView(QWidget):
 
     def tray_balloon(self, title: str, text: str) -> None:
         if self.tray is not None and self.tray.isVisible():
-            self.tray.showMessage(title, text, self.tray.icon(), 4000)
+            # 마지막 사람은 이 PC 알림에만 — 폰 알림은 서버를 거치므로 고객 이름을 싣지 않는다
+            self.tray.showMessage(title, text + (f"\n마지막으로 보낸 사람: {self._last_to}" if self._last_to else ""),
+                                  self.tray.icon(), 4000)
         self._notify_phone(title, text)
 
     def already_got(self, name: str) -> bool:
@@ -1039,6 +1049,18 @@ class KakaoMacroView(QWidget):
         self.sync_history()
         self.history_synced.emit()
         return n, m
+
+    def undo_delete(self) -> int:
+        """[방금 지운 것 되돌리기](v1.84) — 발송 기록 · 같은 문구 기억을 지우기 전으로. → 되돌린 줄 수."""
+        try:
+            n = self.history.undo_delete()
+        except Exception:
+            return 0
+        if n:
+            self._paint_same()
+            self.sync_history()
+            self.history_synced.emit()
+        return n
 
     def load_log(self) -> None:
         """[로그 불러오기] — '===== 불러오기: 파일 =====' 아래에 이어 붙인다."""
@@ -1561,7 +1583,9 @@ class HistoryDialog(QDialog):
         dl.addWidget(self.lbl_del, 1)
         self.btn_del_sel = QPushButton("고른 줄 삭제")
         self.btn_del_all = QPushButton("보이는 줄 전체 삭제")
-        for b in (self.btn_del_sel, self.btn_del_all):
+        self.btn_undo = QPushButton("방금 지운 것 되돌리기")
+        self.btn_undo.hide()                               # 지운 바로 뒤에만(v1.84)
+        for b in (self.btn_undo, self.btn_del_sel, self.btn_del_all):
             b.setFixedHeight(32)
             dl.addWidget(b)
         l1.addLayout(dl)
@@ -1620,6 +1644,7 @@ class HistoryDialog(QDialog):
         self.btn_close.clicked.connect(self.close)
         self.btn_del_sel.clicked.connect(self.delete_selected)
         self.btn_del_all.clicked.connect(self.delete_shown)
+        self.btn_undo.clicked.connect(self.undo)
         view.history_synced.connect(self._on_synced)
 
     def _table(self, model, sort_col: int) -> QTableView:
@@ -1664,6 +1689,7 @@ class HistoryDialog(QDialog):
             self.doc = kh.empty()
         self._fill()
         self._paint_state()
+        self.btn_undo.setVisible(bool(self.view.history.last_deleted))
 
     def _fill(self) -> None:
         self._fill_log()
@@ -1762,12 +1788,21 @@ class HistoryDialog(QDialog):
         if QMessageBox.question(
                 self, TITLE, f"{what} {len(events)}줄(발송 {n_ok}건)을 발송 기록에서 지울까요?\n\n"
                 + (f"{show}\n\n이 사람들은 같은 문구를 다시 받을 수 있게 됩니다.\n" if names else "")
-                + "다른 PC · 업무자료검색에도 반영됩니다. 되돌릴 수 없습니다.",
+                + "다른 PC · 업무자료검색에도 반영됩니다. 잘못 지웠으면 바로 [방금 지운 것 되돌리기] 를 누르세요.",
                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
             return
         n, _m = self.view.delete_records(events)
         self.reload()
         self.lbl_state.setText(f"{n}줄을 지웠습니다 — 내 구글 계정과 맞추는 중…" if n else "지우지 못했습니다.")
+
+    def undo(self) -> None:
+        """방금 지운 줄을 되돌린다(v1.84) — 그 사람들은 다시 '이 문구를 받은 사람' 이 된다."""
+        if self.view.busy():
+            QMessageBox.information(self, TITLE, "보내는 중에는 되돌릴 수 없습니다. 멈춘 뒤 다시 눌러 주세요.")
+            return
+        n = self.view.undo_delete()
+        self.reload()
+        self.lbl_state.setText(f"{n}줄을 되돌렸습니다 — 내 구글 계정과 맞추는 중…" if n else "되돌리지 못했습니다.")
 
     def _show_person(self, index) -> None:
         if not index.isValid():

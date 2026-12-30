@@ -197,6 +197,9 @@ class Fake:
         self.sig_otp = Sig()
         self.msgs = []
 
+    def _check_login_lost(self):      # 로그인 풀림 알림(v1.84)은 따로 본다
+        pass
+
     def _macro_busy(self):
         return False                 # 카톡 매크로가 안 도는 중
 

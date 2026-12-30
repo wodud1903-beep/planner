@@ -107,6 +107,7 @@ class GoogleAuth:
         self.email = ""
         self.scopes: list = []          # 실제로 받은 권한(kb-v1.8.1) — 동의 화면에서 뺀 것을 알려 주려고
         self.token_expiry = datetime.min
+        self.expired = False            # 뒤에서 로그인이 풀렸다(kb-v1.35) — 화면이 한 번 알린다
         self._refresh_lock = threading.Lock()
         self._load()
 
@@ -153,6 +154,7 @@ class GoogleAuth:
         self.email = ""
         self.scopes = []
         self.token_expiry = datetime.min
+        self.expired = False            # 스스로 로그아웃한 것 — '풀렸다' 고 알리지 않는다
         self._save()
 
     # ---- 로그인 ----
@@ -224,6 +226,7 @@ class GoogleAuth:
         if not self.refresh_token:
             raise GoogleError("refresh_token 을 받지 못했습니다. "
                               "구글 계정의 앱 권한을 해제한 뒤 다시 시도하세요.")
+        self.expired = False
         self._save()
 
     def _refresh(self) -> None:
@@ -238,6 +241,7 @@ class GoogleAuth:
         if resp.status_code != 200:
             if "invalid_grant" in resp.text:
                 self.refresh_token = ""
+                self.expired = True
                 self._save()
                 raise GoogleError("구글 로그인이 만료되었습니다. [동기화] 를 눌러 다시 로그인하세요.")
             raise GoogleError(f"로그인 갱신 실패: {resp.text[:300]}")

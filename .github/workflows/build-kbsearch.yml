@@ -35,8 +35,10 @@ permissions:
 
 # 릴리스가 겹치지 않게 한 줄로 세운다 — 바로 이어 민 두 push 가 같은 판을 두 번 내지 않게.
 # (뒤의 것은 앞의 것이 만든 태그를 보고 빌드만 한다)
+# ⚠️ 줄은 **가지마다** 따로 세운다(kb-v1.35) — 깃허브는 한 줄에 기다리는 빌드를 하나만 두어, 다른 가지(main)를 이어
+#    밀면 기다리던 릴리스 빌드가 취소됐다. 같은 가지에서는 취소돼도 뒤의 것이 새 판을 릴리스한다.
 concurrency:
-  group: kbsearch-build
+  group: kbsearch-build-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:

@@ -80,6 +80,8 @@ export function mergeEdits(recs, dead, remote, now = stamp()) {
 let tok = null;                    // {access_token, exp, email}
 let locked = false;                // 사용 제한으로 잠갔다 — 이 화면에서는 다시 묻지 않는다
 export const account = () => (tok && tok.email) || "";
+// 마지막으로 로그인한 계정(app.js 가 적어 두는 것) — 인터넷이 끊겨 로그인 서버에 못 물을 때 받아 둔 프로모션 표를 보여 주려고(v1.35).
+export const lastAccount = () => { try { return localStorage.getItem("kbsearch:acct:v1") || ""; } catch (e) { return ""; } };
 
 /** 쓸 토큰. 로그인 안 했으면 null, 서버가 잠깐 탈났으면 throw. */
 export async function token(force = false) {

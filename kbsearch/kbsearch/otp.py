@@ -23,7 +23,7 @@ import re
 import sys
 import time
 import urllib.parse
-from datetime import date
+from datetime import date, datetime, timedelta
 
 from . import config, net, sheets_kb
 
@@ -57,11 +57,15 @@ LEAD_SEC = 45
 _BROWSER_CLASSES = ("Chrome_WidgetWin_1", "MozillaWindowClass", "IEFrame", "ApplicationFrameWindow")
 
 _KEY = r"(?:인증|승인|확인|보안|OTP|otp|Otp|코드|code|Code|CODE|비밀번호)"
-_RE_KEY = re.compile(_KEY + r"[^0-9\n]{0,20}?(?<!\d)(\d{4,8})(?!\d)")
+# 번호 뒤가 '-1234'(문의 1588-1234 · 2026-12-30) · '원'(승인 50000원) · '년' 이면 인증번호가 아니다(v1.84)
+_RE_KEY = re.compile(_KEY + r"[^0-9\n]{0,20}?(\d{4,8})(?!\d|-\d|,\d|\s*(?:원|년))")
+_RE_PAIR = re.compile(_KEY + r"[^0-9\n]{0,20}?(\d{3})[- ](\d{3})(?![\d\-])")       # 코드: 482-913
+_RE_LETTER = re.compile(r"(?<![0-9A-Za-z])[A-Z]-(\d{4,8})(?![\d\-])")               # G-482913
 _RE_BRACKET = re.compile(r"[\[\(【<]\s*(\d{4,8})\s*[\]\)】>]")
-_RE_SIX = re.compile(r"(?<![\d\-])(\d{6})(?![\d\-])")
+_RE_SIX = re.compile(r"(?<![\d\-])(\d{6})(?![\d\-]|\s*원)")
 _RE_TAG = re.compile(r"\[([^\[\]\n]{1,24})\]")
-_NOT_SENDER = {"web발신", "국외발신", "국제발신", "광고"}
+_NOT_SENDER = {"web발신", "국외발신", "국제발신", "광고", "인증번호", "인증코드", "인증문자"}
+MIDNIGHT_MIN = 10        # 자정 앞뒤 이만큼은 하루 어긋난 날짜도 방금 온 문자로 본다(v1.84)
 _RE_DATE = re.compile(r"(\d{4})\s*[.\-/년]\s*(\d{1,2})\s*[.\-/월]\s*(\d{1,2})")
 
 
@@ -153,16 +157,18 @@ def new_rows(prev_keys, cur_rows: list) -> list:
 
 def extract_code(body: str) -> str:
     s = str(body or "")
-    for rx in (_RE_KEY, _RE_BRACKET, _RE_SIX):
+    for rx in (_RE_KEY, _RE_PAIR, _RE_BRACKET, _RE_LETTER, _RE_SIX):
         m = rx.search(s)
         if m:
-            return m.group(1)
+            return "".join(m.groups())
     return ""
 
 
 def sender_of(body: str) -> str:
     for t in _RE_TAG.findall(str(body or "")):
         t = t.strip()
+        if re.search(r"\d{4,}", t):
+            continue                                 # [482913] — 번호이지 보낸 곳이 아니다
         if t and t.replace(" ", "").lower() not in _NOT_SENDER:
             return t
     return ""
@@ -178,15 +184,24 @@ def parse_day(s: str):
         return None
 
 
-def items_of(rows: list, today: date) -> list:
-    """새 줄 → 띄울 인증번호 [{code, sender, body, date}] (위에서부터 · 많아야 3개)."""
+def near_day(now: float):
+    """자정 바로 앞뒤면 함께 받아 줄 다른 날(없으면 None) — 23:59 에 온 문자를 0시에 읽으면 '어제 것' 이라 버렸다."""
+    t = datetime.fromtimestamp(now)
+    m = t.hour * 60 + t.minute
+    if m < MIDNIGHT_MIN:
+        return t.date() - timedelta(days=1)
+    return t.date() + timedelta(days=1) if m >= 24 * 60 - MIDNIGHT_MIN else None
+
+
+def items_of(rows: list, today: date, near: date | None = None) -> list:
+    """새 줄 → 띄울 인증번호 [{code, sender, body, date}] (위에서부터 · 많아야 3개). near: near_day()."""
     out = []
     for r in rows:
         code = extract_code(r["body"])
         if not code:
             continue
         d = parse_day(r["date"])
-        if d is not None and d != today:
+        if d is not None and d not in (today, near):
             continue                                 # 옛 문자
         out.append({"code": code, "sender": sender_of(r["body"]), "body": r["body"], "date": r["date"]})
     return out[:3]
@@ -216,7 +231,7 @@ class Watcher:
         news = new_rows(self.prev, rows)
         self.prev = [r["key"] for r in rows]
         self.seen_at = now
-        got = items_of(news, today or date.today())
+        got = items_of(news, today or datetime.fromtimestamp(now).date(), near_day(now) if today is None else None)
         if got:
             self.last_hit = now
         return got

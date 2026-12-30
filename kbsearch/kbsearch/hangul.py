@@ -90,6 +90,20 @@ def _tail_hit(hay: str, tok: str) -> bool:
         start = i + 1
 
 
+def _mixed_hit(hay: str, hay_cho: str, tok: str) -> bool:
+    """글자와 초성을 섞어 친 것(v1.84) — "김ㅅㅎ" → 김상현 · "더뉴ㅆㄴㅌ" → 더 뉴 쏘나타."""
+    kinds = [ch in _CHOSUNG_SET for ch in tok]
+    if all(kinds) or not any(kinds) or len(hay) != len(hay_cho):
+        return False
+    want = _loose(chosung(tok))
+    i = hay_cho.find(want)                       # 초성이 맞는 자리만 자세히 본다(빠르게)
+    while i >= 0:
+        if all(k or hay[i + j] == tok[j] for j, k in enumerate(kinds)):
+            return True
+        i = hay_cho.find(want, i + 1)
+    return False
+
+
 def _token_hit(hay: str, hay_cho: str, token: str) -> bool:
     tok = _squash(token)
     if not tok:
@@ -97,7 +111,7 @@ def _token_hit(hay: str, hay_cho: str, token: str) -> bool:
     if tok in hay:
         return True
     # 초성만 친 경우(ㄱㄴㄷ…) 또는 초성이 섞인 경우 — 초성 문자열에서 찾는다
-    if _loose(tok) in hay_cho:
+    if _loose(tok) in hay_cho or _mixed_hit(hay, hay_cho, tok):
         return True
     # 끝 글자를 아직 치는 중일 수 있다("전자약저" → 전자약정)
     return _tail_hit(hay, tok)

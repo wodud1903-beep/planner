@@ -73,6 +73,14 @@ class AlkBoard(QWidget):
             return
         self._timer.start(self.FRAME_MS)
 
+    def stop(self):
+        """다른 방으로 옮겼다(v1.84) — 앞 방의 움직임 · 겨누던 것을 그만둔다(finished 를 알리지 않는다)."""
+        self._timer.stop()
+        self._frames = []
+        self._final = None
+        self.aim_id = self.aim_to = None
+        self.last_id = None
+
     def skip(self):
         if self.animating:
             self._frames = []

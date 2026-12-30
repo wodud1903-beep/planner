@@ -476,3 +476,7 @@ div.pempty p { margin: 0 0 16px; font-size: 14px; }
 .blockedcard p { margin: 8px 0; color: var(--sub); line-height: 1.55; }
 .blockedcard .blockedmail { color: var(--text); font-weight: 700; word-break: break-all; }
 .blockedbtns { display: flex; flex-direction: column; gap: 8px; margin-top: 16px; }
+
+/* 수당계산기 — 지급율을 못 읽을 때(v1.35) */
+input.bigin.badin { outline: 2px solid var(--bad); outline-offset: -1px; }
+#crate.bad { color: var(--bad); font-weight: 600; }

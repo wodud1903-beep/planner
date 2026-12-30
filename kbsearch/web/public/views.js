@@ -113,7 +113,8 @@ function restorePromo() {
   pMarks = {};
   const c = lsGet(PROMO_KEY);
   // 로그인한 계정으로 받은 것만 — 다른 계정·로그아웃 뒤에는 보이지 않는다
-  if (c && c.email && c.email === sync.account() && Array.isArray(c.values)) {
+  // (인터넷이 끊겨 로그인 서버에 못 물으면 이 기기에서 마지막으로 로그인한 계정의 것 — v1.35)
+  if (c && c.email && c.email === (sync.account() || sync.lastAccount()) && Array.isArray(c.values)) {
     take(c);
     pMarks = promo.marksFrom(markHist(c.email));
   }
@@ -168,6 +169,7 @@ async function loadPromo(manual) {
     if (manual) pMsg = "새로 읽었습니다.";
   } catch (e) {
     pErr = navigator.onLine === false ? "인터넷에 연결되지 않았습니다." : (e && e.message) || "프로모션 시트를 읽지 못했습니다.";
+    if (!pBlocks.length) restorePromo();                     // 받아 둔 표라도 보인다(v1.35)
   } finally {
     pBusy = false;
     paintPromo();
@@ -304,7 +306,8 @@ export function accountChanged() {
 
 // ================================================================== 수당계산기
 let rates = cm.DEFAULT_RATES, fromSheet = false, rErr = "", rLoaded = false;
-let cBrand = "hyundai", cPick = -1, cPrice = "", cPay = String(cm.DEF_PAY_RATE | 0), cFree = false, cq = "";
+// cPick 은 차종의 열쇠(keyOf) — 줄 번호로 기억하면 표가 바뀔 때 다른 차종이 된다(v1.35)
+let cBrand = "hyundai", cPick = "", cPrice = "", cPay = String(cm.DEF_PAY_RATE | 0), cFree = false, cq = "";
 
 function initCalc() {
   const s = lsGet(CALC_KEY) || {};
@@ -316,7 +319,7 @@ function initCalc() {
     `<button type="button" data-b="${b}" aria-pressed="${b === cBrand}">${esc(cm.BRAND_NAMES[b])}</button>`).join("");
   for (const b of $$("#cbrand button")) {
     b.onclick = () => {
-      cBrand = b.dataset.b; cPick = -1;
+      cBrand = b.dataset.b; cPick = "";
       lsSet(CALC_KEY, { brand: cBrand, pay: cPay });
       for (const x of $$("#cbrand button")) x.setAttribute("aria-pressed", String(x.dataset.b === cBrand));
       paintCalc();
@@ -336,7 +339,7 @@ function initCalc() {
   $("#cfree").addEventListener("change", (e) => { cFree = e.target.checked; recalc(); });
   $("#ccopy").onclick = copyCalc;
   $("#creset").onclick = () => {
-    cPrice = ""; cPay = String(cm.DEF_PAY_RATE | 0); cFree = false; cPick = -1; cq = "";
+    cPrice = ""; cPay = String(cm.DEF_PAY_RATE | 0); cFree = false; cPick = ""; cq = "";
     $("#cprice").value = ""; $("#cpay").value = cPay; $("#cfree").checked = false; $("#ccar").value = "";
     paintCalc();
   };
@@ -361,7 +364,12 @@ async function loadRates() {
 }
 
 const cItems = () => (rates && rates[cBrand]) || [];
-const cPicked = () => (cPick >= 0 && cPick < cItems().length ? cItems()[cPick] : null);
+/** 차종의 열쇠 — 이름(같은 이름이 둘이면 몇 번째인지). */
+const keyOf = (all, i) => `${all[i][0]}#${all.slice(0, i).filter((x) => x[0] === all[i][0]).length}`;
+const cPicked = () => { const all = cItems(); return all.find((_x, i) => keyOf(all, i) === cPick) || null; };
+/** 지급율 — 비었으면 기본 70, 못 읽는 글이면 null(예전엔 조용히 70 으로 계산했다). */
+const payRate = () => (String(cPay || "").trim() ? cm.percentOf(cPay) : cm.DEF_PAY_RATE);
+const pct = (v) => String(+Number(v).toFixed(4));
 const num = (s, def = 0) => { const v = parseFloat(String(s || "").replace(/,/g, "").trim()); return Number.isFinite(v) ? v : def; };
 
 function paintCalc() {
@@ -381,31 +389,39 @@ function paintCars() {
   const rows = all.map((it, i) => [it, i]).filter(([it]) => !q || matches(it[0], q));
   if (!rows.length) { el.innerHTML = `<li class="cempty">${all.length ? "그런 차종이 없습니다." : "차종이 없습니다."}</li>`; return; }
   el.innerHTML = rows.map(([[name, rate, truck], i]) =>
-    `<li><button type="button" class="carrow" data-i="${i}" aria-pressed="${i === cPick}">`
+    `<li><button type="button" class="carrow" data-k="${esc(keyOf(all, i))}" aria-pressed="${keyOf(all, i) === cPick}">`
     + `<span class="t">${esc(name)}</span><span class="s">${esc(String(rate))}% · ${truck ? "화물차" : "승용차"}</span></button></li>`).join("");
-  for (const b of $$("#ccars button")) b.onclick = () => { cPick = +b.dataset.i; paintCars(); recalc(); };
+  for (const b of $$("#ccars button")) b.onclick = () => { cPick = b.dataset.k; paintCars(); recalc(); };
 }
 
 function won() {
   const it = cPicked();
-  return cm.calc(num(cPrice), it ? it[1] : 0, it ? it[2] : false, num(cPay, cm.DEF_PAY_RATE), cFree);
+  return cm.calc(num(cPrice), it ? it[1] : 0, it ? it[2] : false, payRate() || 0, cFree);
 }
 
 function recalc() {
-  const it = cPicked();
+  const it = cPicked(), pay = payRate(), bad = pay === null;
   $("#cres").textContent = "₩ " + won().toLocaleString("ko-KR");
-  $("#crate").textContent = it
-    ? `${it[0]} · 수당율 ${it[1]}% · ${it[2] ? "화물차" : "승용차"} 기준` + (cFree ? " · 면세" : "")
+  $("#cpay").classList.toggle("badin", bad);
+  $("#cpay").setAttribute("aria-invalid", String(bad));
+  $("#ccopy").disabled = bad;
+  // 무엇으로 계산한 금액인가 — 금액 바로 아래 한 줄(일정관리기와 같다)
+  const r = $("#crate");
+  r.classList.toggle("bad", bad);
+  r.textContent = bad ? "지급율은 숫자로만 적어 주세요 (예: 70 · 5.5)"
+    : it ? [it[0], `지급율 ${pct(pay)}%`, cFree ? "면세" : "", `수당율 ${it[1]}% (${it[2] ? "화물차" : "승용차"})`]
+      .filter(Boolean).join(" · ")
     : "차종을 골라 주세요";
 }
 
 function copyCalc() {
-  const it = cPicked();
+  const it = cPicked(), pay = payRate();
+  if (pay === null) return;
   const text = [
     it ? `${cm.BRAND_NAMES[cBrand]} ${it[0]}` : cm.BRAND_NAMES[cBrand],
     `차량가 ${fmt.fmtMoney(cPrice) || "0"}원`,
     it ? `수당율 ${it[1]}% (${it[2] ? "화물차" : "승용차"})` : "",
-    `지급율 ${num(cPay, cm.DEF_PAY_RATE)}%`,
+    `지급율 ${pct(pay)}%`,
     cFree ? "면세 차량" : "",
     `최종 지급수수료 ${won().toLocaleString("ko-KR")}원`,
   ].filter(Boolean).join("\n");

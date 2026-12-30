@@ -113,10 +113,11 @@ def _set_mine_stamp(stamp: str) -> None:
 # ---------------------------------------------------------------------------
 # 합치기
 # ---------------------------------------------------------------------------
-def merge_mine(local: list, remote: list, local_newer: bool, dead: set) -> list:
+def merge_mine(local: list, remote: list, local_newer: bool, dead=()) -> list:
     """두 메모 목록을 합친다. 더 최근 쪽을 앞에 두고, 다른 쪽에만 있는 제목을 뒤에 붙인다.
 
-    `dead`(이 PC 에서 지우거나 이름을 바꾼 제목)는 어느 쪽에 있든 뺀다.
+    `dead` 에 있는 제목은 어느 쪽에 있든 뺀다. ⚠️ 지운 메모는 이것 말고 **시각을 보는** drop_dead 로 뺀다 —
+    제목만 보면 다른 곳에서 같은 제목으로 다시 만든 메모를 동기화마다 또 지운다(kb-v1.35).
     """
     first, second = (local, remote) if local_newer else (remote, local)
     out, seen = [], set()
@@ -215,8 +216,14 @@ def read_bundle(auth):
         return None, None                      # 정말 없음 — 처음 쓰는 계정
     try:
         text = google_auth.appdata_read(auth, fid)
+        if not text.strip():                  # 한 번 더 — 정말 빈 파일인지
+            text = google_auth.appdata_read(auth, fid)
     except google_auth.GoogleError as e:
         raise SyncError(f"내 메모를 받지 못했습니다: {e}")
+    if not text.strip():
+        # 처음 올리다 끊겨 이름만 있고 내용이 없는 파일이다 — 지킬 것이 없으니 '새 묶음' 으로 이 파일에 쓴다(kb-v1.35).
+        # 예전엔 '모양이 깨짐' 으로 보고 영영 멈춰 있었다.
+        return None, fid
     try:
         b = json.loads(text)
     except Exception:
@@ -546,12 +553,11 @@ def run(auth, push_shared: bool = False, prefer_mine: bool = True) -> Result:
         kb.save_mine(mine, track=False)
     bundle, fid = read_bundle(auth)
     remote, rstamp = remote_mine(bundle)
-    dead = kb.deleted_titles()
-    merged = merge_mine(mine, remote, local_newer=(lstamp >= rstamp), dead=dead)
-    # 일정관리기·다른 PC 에서 지운 메모도 빼고, 이 PC 에서 지운 것은 표식으로 묶음에 싣는다
+    # 일정관리기·다른 PC 에서 지운 메모도 빼고, 이 PC 에서 지운 것은 표식으로 묶음에 싣는다.
+    # ⚠️ 합치기 **전에** 양쪽에서 뺀다 — 지운 뒤 같은 제목으로 다시 만든 것이 옛 것에 가려 함께 빠지지 않게(kb-v1.35)
     rtombs = remote_tombs(bundle)
     tombs = merge_tombs(rtombs, local_tombs())
-    merged = drop_dead(merged, tombs)
+    merged = merge_mine(drop_dead(mine, tombs), drop_dead(remote, tombs), local_newer=(lstamp >= rstamp))
     before = {it["title"] for it in mine}
     res.mine_added = sum(1 for it in merged if it["title"] not in before)
     res.mine_count = len(merged)
@@ -569,6 +575,7 @@ def run(auth, push_shared: bool = False, prefer_mine: bool = True) -> Result:
     else:
         stamp = rstamp or now_stamp()
     kb.save_mine(merged, track=False)
+    kb.forget_deleted({it["title"] for it in merged})     # 다른 곳에서 다시 만든 제목 — 이제 '지운 것' 이 아니다
     _set_mine_stamp(stamp)
 
     # 2-2) 고친 심사서류 3종 — 웹 업무자료검색과

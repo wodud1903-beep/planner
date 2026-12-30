@@ -8,6 +8,7 @@
 //   · 자료 받기는 index.html 머리의 짧은 스크립트가 이미 시작해 두었다(window.__boot).
 //   · 이 브라우저가 전에 받아 둔 자료가 있으면 그것부터 바로 그리고, 새 자료가 오면 바꾼다.
 //   · 처음이면 목록 모양의 빈 자리(skeleton)를 먼저 보여 준다.
+import "./net.js";                        // 맨 먼저 — 인터넷 오류를 한글로(v1.35)
 import * as kb from "./kb.js";
 import * as sync from "./sync.js";
 import * as views from "./views.js";       // 위 메뉴의 [수입차 프로모션] · [수당계산기](v1.34.2)
@@ -34,6 +35,11 @@ function loadMe() {
 function saveMe(me) { try { localStorage.setItem(ME_STORE, JSON.stringify(me)); } catch (e) { /* 꽉 참 */ } }
 /** 보여 줄·복사할·보낼 본문 — 내 정보 자리를 채운 것(고칠 때는 it.body 그대로). */
 const shownBody = (it) => kb.fillMe((it && it.body) || "", loadMe());
+/** 주소 뒤 '#제목' — 잘린 주소("%" 하나만 남은 것 등)여도 멈추지 않는다(v1.35). */
+const hashNow = () => {
+  const h = location.hash.slice(1);
+  try { return decodeURIComponent(h); } catch (e) { return h; }
+};
 let shared = [];                   // 받은 회사 원본(고친 것을 덮기 전)
 
 // ------------------------------------------------------------------ 브라우저에 받아 둔 자료
@@ -202,7 +208,7 @@ function setItems(list, at, fromCache) {
   const painted = items.length > 0;
   const same = painted && JSON.stringify(list) === JSON.stringify(shared);
   // 보던 자료는 새 목록에서도 제목으로 다시 찾는다(바꾸기 **전에** 적어 둔다)
-  const keep = cur >= 0 && items[cur] ? hashOf(items[cur]) : decodeURIComponent(location.hash.slice(1));
+  const keep = cur >= 0 && items[cur] ? hashOf(items[cur]) : hashNow();
   shared = list;
   items = buildItems();
   idx = kb.index(items);
@@ -368,7 +374,12 @@ function show(i, push) {
     copy.innerHTML = done ? `${CHECK_ICON}<span>복사했습니다</span>` : "<span>복사하지 못했습니다</span>";
     setTimeout(() => { copy.classList.remove("done"); copy.innerHTML = `${COPY_ICON}<span>본문 복사</span>`; }, 1400);
   };
-  $("#back").onclick = () => history.back();
+  $("#back").onclick = () => {
+    // 목록에서 눌러 들어왔으면 뒤로. '#제목' 주소로 바로 연 화면은 앞 기록이 없어(또는 다른 사이트라) 그 자리에서 목록으로(v1.35)
+    if (history.state && history.state.i != null) { history.back(); return; }
+    history.replaceState(null, "", location.pathname + location.search);
+    $("#split").classList.remove("detail");
+  };
   if ($("#edit")) $("#edit").onclick = () => startEdit(i);
   if ($("#revert")) $("#revert").onclick = () => revert(i);
   if ($("#share")) $("#share").onclick = () => openShare(it, $("#share"));
@@ -636,7 +647,7 @@ vdlg.addEventListener("touchend", (e) => {
 });
 
 window.addEventListener("popstate", () => {
-  const i = findByHash(decodeURIComponent(location.hash.slice(1)));
+  const i = findByHash(hashNow());
   if (i >= 0) show(i, false);
   else $("#split").classList.remove("detail");
 });

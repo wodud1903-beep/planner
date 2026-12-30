@@ -20,7 +20,7 @@ export const KEY = "sb_publishable_RYwAEsQlsiGhAgy_rAnOOA_4e6K24un";   // 공개
 
 // ------------------------------------------------------------------ 계산(PC settle.py 그대로)
 export const CARD_PAYMENT = { "미결제": 0, "1개월": -66000, "3개월": -198000, "6개월": -396000, "1년": -792000 };
-export const STATUS_LABEL = { none: "미작성", draft: "작성중", submitted: "제출완료", confirmed: "확정" };
+export const STATUS_LABEL = { none: "미작성", draft: "작성중", submitted: "저장완료", confirmed: "확정" };
 export const PROMO_LEVELS = ["미달성", "주임_5대이상", "과장_9대이상", "과장_12대이상", "과장_15대이상", "과장_18대이상",
   "과장_21대이상", "과장_24대이상"];
 export const DB_ROUTES = ["에이원", "기존거래처", "소개건"];
@@ -235,6 +235,7 @@ export function shape(b) {
 
 // ------------------------------------------------------------------ 서버
 export const ERRORS = {
+  conflict: "그 사이 다른 곳에서 같은 곳을 고쳤습니다.",
   no_access: "직원 정산 권한이 없는 계정입니다. 지점장에게 권한을 요청해 주세요.",
   unauthorized: "정산 로그인이 끝났습니다. 다시 열어 주세요.",
   forbidden: "이 작업을 할 권한이 없습니다.",
@@ -248,7 +249,70 @@ export class SettleError extends Error {
   constructor(code, text = "") {
     super(text || ERRORS[code] || `서버 오류(${code})`);
     this.code = code;
+    this.parts = [];                 // conflict — 겹친 부분(PARTS 가운데)
+    this.theirs = null;              // conflict — 지금 서버의 묶음(saveChecked 가 단다)
   }
+}
+const PART_LABEL = { items: "정산 줄", promo_level: "프로모션", promo_amount: "프로모션 금액", card_payment: "카판결제",
+                     memo: "메모", rate: "지급률", desk_fee: "책상비" };
+/** 두 묶음에서 다른 곳을 짧게 — "2번 줄(홍길동) · 메모"(PC settle.diff_text 와 같다). */
+export function diffText(mine, theirs, parts) {
+  const a = shape(mine), b = shape(theirs), out = [];
+  const same = (x, y) => JSON.stringify(x) === JSON.stringify(y);
+  for (const p of parts) {
+    if (p !== "items") { if (!same(a[p], b[p])) out.push(PART_LABEL[p] || p); continue; }
+    const x = a.items, y = b.items, rows = [];
+    for (let i = 0; i < Math.max(x.length, y.length); i++) if (!same(x[i], y[i])) rows.push(i);
+    for (const i of rows.slice(0, 3)) {
+      const who = (y[i] || {}).customer || (x[i] || {}).customer || "";
+      out.push(`${i + 1}번 줄${who ? `(${who})` : ""}`);
+    }
+    if (rows.length > 3) out.push(`그 밖에 ${rows.length - 3}줄`);
+  }
+  return out.join(" · ");
+}
+/** 서버 묶음 theirs 에 내 화면(mine)의 parts 만 얹는다(PC settle.overlay 와 같다). */
+export function overlay(theirs, mine, parts) {
+  const b = { ...(theirs || {}), settlement: { ...((theirs || {}).settlement || {}) } };
+  const s = (mine || {}).settlement || {};
+  for (const p of parts) {
+    if (p === "items") b.items = ((mine || {}).items || []).map((x) => ({ ...x }));
+    else if (p in s) b.settlement[p] = s[p];
+  }
+  return b;
+}
+/** 저장하되, 그 사이 다른 곳에서 **같은 부분** 을 고쳤으면 덮어쓰지 않고 SettleError("conflict") (v1.84.0).
+ *  base — {부분: 고치기 전에 본 서버 표} · 저장되면 새 표로 바꾼다(저장은 한 줄로 보낸다).
+ *  sent — {부분: 답을 못 받은 저장의 내용} · 서버 것이 이것과 같으면 내 것이다. (PC settle.save_checked 와 같다) */
+export async function saveChecked(api, eid, month, data, base, sent, opt = {}) {
+  const parts = PARTS.filter((p) => p in data);
+  const send = async () => {
+    const marks = {};
+    for (const p of parts) if (base[p]) marks[p] = base[p];
+    return (await api.save(eid, month, Object.keys(marks).length ? { ...data, base: marks } : data, opt)) || {};
+  };
+  let b;
+  try {
+    try { b = await send(); } catch (e) {
+      if (!e || e.code !== "conflict") throw e;
+      const cur = (await api.get(eid, month)) || {};
+      const mine = shape(cur), marks = cur.marks || {};
+      if (!e.parts.length || e.parts.some((p) => !(p in sent) || JSON.stringify(mine[p]) !== JSON.stringify(sent[p]))) {
+        e.theirs = cur;
+        throw e;
+      }
+      for (const p of e.parts) base[p] = marks[p];             // 답을 못 받은 내 저장이었다 — 그 위에 다시
+      b = await send();
+    }
+  } catch (e) {
+    if (e && (e.code === "net" || e.code === "http")) {
+      const mine = shape({ items: data.items || [], settlement: data });
+      for (const p of parts) sent[p] = mine[p];
+    }
+    throw e;
+  }
+  for (const p of parts) { delete sent[p]; if ((b.marks || {})[p]) base[p] = b.marks[p]; }
+  return b;
 }
 // 웹이 부르는 함수 — 정산서 보기 · 저장만(직원 관리 · 권한은 PC 에서만)
 const FNS = new Set(["st_get_settlement", "st_admin_month", "st_save_settlement", "st_logout"]);
@@ -283,7 +347,12 @@ export function client(getToken, fetchFn = (...a) => fetch(...a)) {
     const j = await r.json().catch(() => ({}));
     const msg = String(j.message || "");
     const code = Object.keys(ERRORS).find((k) => new RegExp(`\\b${k}\\b`).test(msg));
-    throw new SettleError(code || "http", code ? "" : `정산 서버 오류(HTTP ${r.status})`);
+    const err = new SettleError(code || "http", code ? "" : `정산 서버 오류(HTTP ${r.status})`);
+    if (code === "conflict") {
+      const names = (msg.split("conflict:")[1] || "").split(",");
+      err.parts = PARTS.filter((p) => names.includes(p));
+    }
+    throw err;
   }
   async function rpc(fn, args = {}, keepalive = false) {
     if (!token) await login();
@@ -393,6 +462,9 @@ const CSS = `
 .stl .stl-dirty{color:#b86a0c;font-weight:700;font-size:13px}
 .stl .stl-ok{color:#2e7d32;font-size:13px}.stl .stl-err{color:var(--stl-bad);font-size:13px}
 .stl .stl-notice{border-radius:8px;padding:8px 12px;margin:0 0 10px;background:var(--stl-head);font-size:13.5px}
+.stl .stl-clash{display:flex;flex-wrap:wrap;gap:8px;align-items:center;border:2px solid var(--stl-bad);border-radius:8px;
+  padding:8px 12px;margin:0 0 10px}
+.stl .stl-clash[hidden]{display:none}.stl .stl-clash p{flex:1 1 260px;margin:0;font-weight:600}
 .stl button.stl-b.pri{background:#2c6fb5;color:#fff;border-color:transparent;font-weight:700}
 .stl button.stl-b.save{min-width:96px;min-height:38px;font-size:15px}
 .stl .stl-live{font-size:12px;opacity:.65}
@@ -513,7 +585,7 @@ export function summaryHtml(sm, month, now = new Date()) {
       <div class="stl-kpi hero"><i>실 지급 급여액 합계</i><b>${esc(won(t.final))}원</b><small>${esc(monthLabel(month))} · 직원 ${rows.length}명</small></div>
       <div class="stl-kpi"><i>AG 수수료 / 대리점수당 합계</i><b>${esc(won(t.ag))}원</b><small>예상금액&lt;공제전&gt; ${esc(won(t.expected))}원</small></div>
       <div class="stl-kpi"><i>총 대수</i><b>${t.cars}대</b><small>렌트/리스 ${t.rentLease} · 할부/일시불 ${t.installment}</small></div>
-      <div class="stl-kpi"><i>제출</i><b>${sub}명</b><small>${rows.length}명 중</small></div>
+      <div class="stl-kpi"><i>저장완료</i><b>${sub}명</b><small>${rows.length}명 중</small></div>
     </div>
     <div class="stl-scroll"><table><thead><tr>${SUM_HEAD.map((h) => `<th>${h}</th>`).join("")}</tr></thead>
       <tbody>${body}</tbody></table></div>
@@ -639,6 +711,11 @@ export function mount(el, { getToken, signIn = null, api = null, now = () => new
           dirty: false, rev: 0, deleted: [], cur: -1, msg: "", tone: "", saving: 0,
           parts: {},                 // 고친 부분 → 그때의 rev(저장되면 지운다)
           want: null,                // [저장] 으로 올리려던 상태 — 못 보냈으면 다시 보낼 때도 이 상태로
+          base: { ...((b && b.marks) || {}) },   // 부분 → 고치기 전에 본 서버 표(saveChecked)
+          sent: {},                  // 답을 못 받은 저장의 내용
+          clash: null,               // 같은 곳을 다른 데서 먼저 고쳤다 {parts, theirs} — 고를 때까지 자동 저장을 멈춘다
+          failed: false,             // 마지막 저장을 못 했다(넘어가기 전에 알린다)
+          note: "",                  // '저장 중…' 옆에도 보일 글(줄을 지웠습니다 — 되살리기)
           tok: 0,                    // 저장을 보낼 때마다 +1 — 그 전에 물어 둔 답(자동 새로고침)은 버린다
           seen: JSON.stringify(stamp(b)) };
   }
@@ -650,11 +727,14 @@ export function mount(el, { getToken, signIn = null, api = null, now = () => new
     const rates = RATES.includes(E.rate) ? RATES : [...RATES, E.rate];
     const mine = isMine();
     const notice = mine && E.status === "submitted"
-      ? '<p class="stl-notice">저장(제출)한 정산서입니다. 더 고쳐도 자동으로 저장되어 관리자 화면에 바로 반영됩니다.</p>'
+      ? '<p class="stl-notice">저장한 정산서입니다. 더 고쳐도 자동으로 저장되어 관리자 화면에 바로 반영됩니다.</p>'
       : mine && E.status === "draft"
-        ? "<p class=\"stl-notice\">작성 중인 정산서입니다. 다 쓰면 아래 [저장] 을 눌러 주세요 — '제출완료' 로 바뀌어 관리자 화면에 올라갑니다.</p>"
+        ? "<p class=\"stl-notice\">작성 중인 정산서입니다. 다 쓰면 아래 [저장] 을 눌러 주세요 — '저장완료' 로 바뀌어 관리자 화면에 올라갑니다.</p>"
         : "";
-    return `${notice}<div class="stl-kpis" data-c="kpi"></div>
+    return `${notice}<div class="stl-clash" data-c="clash" hidden><p></p>
+      <button type="button" class="stl-b" data-k="theirs">다른 곳 내용 불러오기</button>
+      <button type="button" class="stl-b pri" data-k="mine">내 내용으로 저장</button></div>
+    <div class="stl-kpis" data-c="kpi"></div>
     <div class="stl-bar"><h3 class="stl-t">수수료 지급 정산서</h3>
       <span>${esc(E.emp.name || "")} ${esc(E.emp.rank || "")} · ${esc(monthLabel(E.month))}</span>
       <span class="stl-grow"></span><span class="stl-badge ${esc(E.status)}" data-c="badge">${esc(STATUS_LABEL[E.status] || E.status)}</span></div>
@@ -708,21 +788,31 @@ export function mount(el, { getToken, signIn = null, api = null, now = () => new
   function paintState() {
     const box = q('[data-c="state"]');
     if (!box || !E) return;
+    const cl = q('[data-c="clash"]');
+    if (cl) {
+      cl.hidden = !E.clash;
+      if (E.clash) {
+        cl.querySelector("p").textContent = "그 사이 다른 곳(다른 PC · 폰)에서 같은 곳을 고쳤습니다 — 다른 곳: "
+          + `${diffText(screen(), E.clash.theirs, E.clash.parts) || "정산서"}. 아직 저장하지 않았습니다. 어느 쪽을 남길지 골라 주세요.`;
+      }
+    }
+    const note = E.note ? ` <span class="stl-hint">${esc(E.note)}</span>` : "";
     // 저장을 못 했다는 글은 고친 것이 남아 있어도 보인다(예전엔 '저장 중…' 에 가려 실패한 줄을 몰랐다 — v1.79.0)
     if (E.msg && E.tone === "bad") box.innerHTML = `<span class="stl-err">${esc(E.msg)}</span>`;
-    else if (E.dirty) box.innerHTML = '<span class="stl-dirty">● 저장 중…</span>';
-    else box.innerHTML = E.msg ? `<span class="${E.tone === "bad" ? "stl-err" : "stl-ok"}">${esc(E.msg)}</span>` : "";
+    else if (E.clash) box.innerHTML = '<span class="stl-err">저장하지 않았습니다 — 위에서 어느 쪽을 남길지 골라 주세요.</span>';
+    else if (E.dirty) box.innerHTML = `<span class="stl-dirty">● 저장 중…</span>${note}`;
+    else box.innerHTML = (E.msg ? `<span class="${E.tone === "bad" ? "stl-err" : "stl-ok"}">${esc(E.msg)}</span>` : "") + note;
     const b = q('[data-c="badge"]');
     if (b) { b.className = `stl-badge ${E.status}`; b.textContent = STATUS_LABEL[E.status] || E.status; }
   }
 
   /** 고쳤다 — part 는 고친 부분(PARTS 가운데 하나 · 모르면 전부). 잠깐 뒤 저절로 저장한다. */
   function markDirty(part = "") {
-    E.dirty = true; E.rev++; E.msg = "";
+    E.dirty = true; E.rev++; E.msg = ""; E.note = "";
     for (const p of part ? [part] : PARTS) E.parts[p] = E.rev;
     touch();
     clearTimeout(timer);
-    timer = setTimeout(() => save(), autosaveMs);
+    if (!E.clash) timer = setTimeout(() => save(), autosaveMs);      // 겹친 곳을 고를 때까지는 저장하지 않는다
     recalc();
   }
   const hasParts = (ed) => Object.keys(ed.parts).length > 0;
@@ -733,6 +823,7 @@ export function mount(el, { getToken, signIn = null, api = null, now = () => new
     if (!E || E.locked) return queue;
     if (status) E.want = status;              // 못 보내면 다시 보낼 때도 이 상태로
     if (!E.dirty && !E.want) return queue;
+    if (E.clash) { E.dirty = true; paintState(); return queue; }        // 먼저 골라야 한다 — 덮어쓰지 않는다
     const ed = E;
     let st2 = status || ed.want;
     if (!st2 && ed.status === "none") st2 = "draft";
@@ -744,8 +835,9 @@ export function mount(el, { getToken, signIn = null, api = null, now = () => new
     ed.tok++;
     if (!status) ed.dirty = !keepalive;       // 닫는 중에 보낸 것은 다시 보내지 않는다
     const said = done || "자동 저장됨";
-    return later(() => c.save(ed.eid, ed.month, data, { keepalive }).then((b) => {
+    return later(() => saveChecked(c, ed.eid, ed.month, data, ed.base, ed.sent, { keepalive }).then((b) => {
       ed.saving--;
+      ed.failed = false;
       const sv = (b && b.settlement) || {};
       if (sv.status) ed.status = sv.status; else if (st2) ed.status = st2;
       if (st2 && ed.want === st2) ed.want = null;
@@ -761,6 +853,13 @@ export function mount(el, { getToken, signIn = null, api = null, now = () => new
       if (!more && (E.status !== was || E.locked) && (status || !handsOn())) rebuild(); else paintState();
     }, (e) => {
       ed.saving--;
+      ed.failed = true;
+      if (e && e.code === "conflict" && e.theirs) {              // 같은 곳을 다른 데서 먼저 고쳤다 — 고를 때까지 멈춘다
+        ed.dirty = true; ed.msg = ""; ed.tone = "";
+        ed.clash = { parts: e.parts, theirs: e.theirs };
+        if (ed === E) { clearTimeout(timer); paintState(); }
+        return;
+      }
       // 확정된 정산서 · 권한 없음은 다시 보내도 같다 — 다시 보내지 않는다
       const fatal = ["locked", "forbidden", "not_found", "no_access"].includes(e && e.code);
       if (fatal) ed.want = null; else ed.dirty = true;
@@ -774,7 +873,7 @@ export function mount(el, { getToken, signIn = null, api = null, now = () => new
     }));
   }
 
-  /** [저장](v1.79.0 · 예전 [제출하기] 자리) — 지금 바로 저장한다. 내 정산서면 '제출완료' 로 올린다(관리자 현황이
+  /** [저장](v1.79.0 · 예전 [제출하기] 자리) — 지금 바로 저장한다. 내 정산서면 '저장완료' 로 올린다(관리자 현황이
    *  저절로 새로고침돼 바로 보인다). 관리자가 다른 직원 것을 고칠 때는 상태는 그대로 두고 고친 것만 저장한다. */
   function commit() {
     if (!E || E.locked) return queue;
@@ -785,7 +884,55 @@ export function mount(el, { getToken, signIn = null, api = null, now = () => new
     return queue;
   }
 
-  /** 고친 것이 남았으면 저장을 보낸다(다른 달 · 직원 · 화면으로 넘어갈 때). */
+  /** [내 내용으로 저장] — 본 것 위에 내 것을 쓴다(그새 또 바뀌었으면 다시 묻는다). */
+  function keepMine() {
+    const cl = E && E.clash;
+    if (!cl) return queue;
+    for (const p of cl.parts) E.base[p] = (cl.theirs.marks || {})[p];
+    E.clash = null; E.dirty = true;
+    paintState();
+    return save(null, { done: "내 내용으로 저장했습니다" });
+  }
+  /** [다른 곳 내용 불러오기] — 겹친 곳은 서버 것으로, 겹치지 않은 내 고침은 그대로 두고 저장한다. */
+  function takeTheirs() {
+    const cl = E && E.clash;
+    if (!cl) return queue;
+    const rest = Object.keys(E.parts).filter((p) => !cl.parts.includes(p)), want = E.want, n = E.items.length;
+    const b = overlay(cl.theirs, screen(), rest);
+    st.data = b;
+    startEdit(b);
+    while (E.items.length < n) E.items.push(blankItem());
+    for (const p of rest) { E.dirty = true; E.parts[p] = ++E.rev; }
+    E.want = want;
+    E.msg = "다른 곳 내용을 불러왔습니다"; E.tone = "";
+    rebuild();
+    return E.dirty || E.want ? save(null, { done: "다른 곳 내용을 불러왔습니다 · 저장됨" }) : queue;
+  }
+
+  /** 다른 달 · 직원 · 화면으로 넘어가도 되나 — 고친 것을 저장하고, 못 했으면 묻는다(v1.84.0 — 예전엔 마지막에 고친
+   *  것이 조용히 사라졌다). 그만두면 false. */
+  let leaving = false;
+  async function leave() {
+    if (!E || E.locked || !(E.dirty || E.want)) return true;
+    if (leaving) return false;
+    leaving = true;
+    const ed = E;
+    try {
+      for (let i = 0; i < 3 && (ed.dirty || ed.want) && !ed.clash; i++) { await flush(); if (ed.failed) break; }
+      if (ed !== E || !(ed.dirty || ed.want)) return true;
+      if (ed.clash) {
+        paintState();
+        const box = q('[data-c="clash"]');
+        if (box && box.scrollIntoView) box.scrollIntoView({ block: "center" });
+        return false;
+      }
+      if (!confirm(`정산서를 저장하지 못했습니다.\n${ed.msg}\n\n저장하지 않고 넘어갈까요?`)) return false;
+      ed.dirty = false; ed.want = null; ed.parts = {};
+      clearTimeout(timer);
+      return true;
+    } finally { leaving = false; }
+  }
+  /** 고친 것이 남았으면 저장을 보낸다(화면을 닫을 때 · 앱이 다른 메뉴로 갈 때). */
   function flush(keepalive = false) {
     if (E && (E.dirty || E.want) && !E.locked) return save(null, { keepalive });
     return queue;
@@ -808,7 +955,10 @@ export function mount(el, { getToken, signIn = null, api = null, now = () => new
     const key = JSON.stringify(stamp(b));
     if (key === E.seen) return false;
     if (E.dirty || hasParts(E) || E.want || handsOn()) return false;   // 보낼 것이 남았다 — 그것부터
-    if (JSON.stringify(shape(b)) === JSON.stringify(shape(screen()))) { E.seen = key; st.data = b; return false; }
+    if (JSON.stringify(shape(b)) === JSON.stringify(shape(screen()))) {
+      E.seen = key; st.data = b; E.base = { ...(b.marks || {}) };
+      return false;
+    }
     const keep = E.items.length, cur = E.cur;        // 늘려 둔 줄 수 · 고른 줄은 그대로
     st.data = b;
     startEdit(b);
@@ -955,7 +1105,7 @@ export function mount(el, { getToken, signIn = null, api = null, now = () => new
     E.cur = -1;
     if (!isBlank(row)) markDirty("items");  // 빈 줄을 지운 것은 저장할 것이 아니다
     rebuild();
-    E.msg = `${r + 1}번 행을 지웠습니다 — [↶ 삭제 되돌리기] 로 되살릴 수 있습니다.`; E.tone = ""; paintState();
+    E.note = `${r + 1}번 행을 지웠습니다 — [↶ 삭제 되돌리기] 로 되살릴 수 있습니다.`; E.msg = ""; E.tone = ""; paintState();
   }
   function undo() {
     if (!E || E.locked || !E.deleted.length) return;
@@ -963,6 +1113,7 @@ export function mount(el, { getToken, signIn = null, api = null, now = () => new
     for (let i = 0; i < pad; i++) if (E.items.length && isBlank(E.items[E.items.length - 1])) E.items.pop();
     E.items.splice(Math.min(r, E.items.length), 0, row);
     E.cur = r;
+    E.note = "";
     if (!isBlank(row)) markDirty("items");
     rebuild();
   }
@@ -990,7 +1141,9 @@ export function mount(el, { getToken, signIn = null, api = null, now = () => new
     else if (k === "next") go(shiftMonth(st.month, 1));
     else if (k === "now") go(thisMonth(now()));
     else if (k === "sum") open("sum", null);
-    else if (k === "reload") { flush(); load(); }
+    else if (k === "reload") leave().then((yes) => { if (yes) load(); });
+    else if (k === "mine") keepMine();
+    else if (k === "theirs") takeTheirs();
     else if (k === "signin" && signIn) signIn();
     else if (k === "add1") addRows(1);
     else if (k === "add5") addRows(5);
@@ -1000,8 +1153,8 @@ export function mount(el, { getToken, signIn = null, api = null, now = () => new
     else if (k === "unconfirm") save("submitted", { done: "확정을 해제했습니다" });
   }
 
-  function go(m) { flush(); st.month = m; load(); }
-  function open(view, eid) { flush(); st.view = view; st.eid = eid; load(); }
+  async function go(m) { if (await leave()) { st.month = m; load(); } }
+  async function open(view, eid) { if (await leave()) { st.view = view; st.eid = eid; load(); } else paint(); }
 
   async function load() {
     const my = ++st.seq;
