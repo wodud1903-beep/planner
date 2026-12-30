@@ -279,6 +279,18 @@ console.log("\n[멘트] 폰 멘트 · 명함(v1.37) — PC 멘트복사와 같�
   console.log(`  ${V.bizcard_keys.length + 9}개 대조`);
 }
 
+console.log("\n[고객 메모 — v1.82] (PC customer_history 와 같은 규칙)");
+{
+  const NT = await import("../js/notes.js");
+  const m = (time, at) => ({ date: "2026-12-30", time, text: "부재중", ...(at ? { at } : {}) });
+  const a = m("10:00", "2026-12-30T01:00:00.000Z"), b = m("10:00", "2026-12-30T01:00:05.000Z");
+  const del = (n) => ({ date: n.date, text: n.text, time: n.time, del: 1, ...(n.at ? { of: n.at } : {}) });
+  eq("같은 날 같은 글 둘 중 지운 것만 빠진다", NT.visible([a, b, del(a)]), [b]);
+  eq("둘 다 지우면", NT.visible([a, b, del(a), del(b)]), []);
+  eq("옛 메모 · 옛 표식(날짜 · 글만)", NT.visible([m("09:00"), { date: "2026-12-30", text: "부재중", del: 1 }]), []);
+  eq("옛 표식은 새 메모를 지우지 않는다", NT.visible([a, { date: "2026-12-30", text: "부재중", del: 1 }]), [a]);
+}
+
 console.log("\n[고객관리 시트 만들기 — v1.47] (PC sheet_maker 와 같은 순서)");
 {
   const SM = await import("../js/sheetmaker.js");

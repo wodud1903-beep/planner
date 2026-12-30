@@ -36,28 +36,71 @@ def _esc(v) -> str:
 #
 # 메모 파일은 동기화 때 양쪽 목록을 **합친다**(다른 PC·폰에서 단 메모를 잃지 않게).
 # 그래서 그냥 빼면 다른 쪽에 남아 있던 같은 메모가 합쳐지며 되살아났다.
-# 지울 때는 {"date", "text", "del": 1} 표식을 더하고, 표식과 같은 메모는 안 보인다.
+# 지울 때는 표식({… "del": 1})을 더하고, 표식과 짝이 맞는 메모는 안 보인다.
 # 표식도 합쳐지므로 PC·폰 어디서 지워도 모두에게서 사라진다.
+#
+# v1.82 — 메모마다 적은 때(at, UTC 1/1000초)를 붙이고, 표식은 **어느 메모인지**(of = 그 메모의 at)를 적는다.
+# 예전 표식은 날짜와 글만 견줘서, 같은 날 "부재중" 을 두 번 적고 하나를 지우면 둘 다 사라지고
+# 그날 다시 적어도 안 보였다. (폰 웹 web/js/notes.js 도 같은 규칙)
 # ---------------------------------------------------------------------------
-def _same(a: dict, b: dict) -> bool:
-    return (str(a.get("date", "")) == str(b.get("date", ""))
-            and str(a.get("text", "")) == str(b.get("text", "")))
+def _hides(d: dict, n: dict) -> bool:
+    """표식 d 가 메모 n 을 지운 것인가."""
+    if (str(d.get("date", "")) != str(n.get("date", ""))
+            or str(d.get("text", "")) != str(n.get("text", ""))):
+        return False
+    at = str(n.get("at") or "")
+    if d.get("of"):
+        return at == str(d["of"])
+    if at:
+        return False                          # 옛 표식은 옛 메모(적은 때 없음)에만
+    return "time" not in d or str(d.get("time") or "") == str(n.get("time") or "")
 
 
 def visible_notes(notes: list) -> list[tuple[int, dict]]:
     """보일 메모 [(원래 자리, 메모)] — 지운 표식과 그 짝은 뺀다."""
-    notes = [n for n in (notes or []) if isinstance(n, dict)]
-    dead = [n for n in notes if n.get("del")]
+    dead = [n for n in (notes or []) if isinstance(n, dict) and n.get("del")]
     return [(i, n) for i, n in enumerate(notes or [])
             if isinstance(n, dict) and not n.get("del")
-            and not any(_same(n, d) for d in dead)]
+            and not any(_hides(d, n) for d in dead)]
+
+
+def new_note(text: str, now=None) -> dict:
+    """지금 적은 메모 한 건."""
+    from datetime import datetime
+    from . import itemsync
+    now = now or datetime.now()
+    return {"date": now.strftime("%Y-%m-%d"), "text": text, "time": now.strftime("%H:%M"), "at": itemsync.now()}
 
 
 def delete_note(notes: list, idx: int) -> list:
     """idx 의 메모를 지운 목록(표식 포함)."""
     out = list(notes or [])
     n = out.pop(idx)
-    out.append({"date": n.get("date", ""), "text": n.get("text", ""), "del": 1})
+    mark = {"date": n.get("date", ""), "text": n.get("text", ""), "time": n.get("time", ""), "del": 1}
+    if n.get("at"):
+        mark["of"] = n["at"]
+    out.append(mark)
+    return out
+
+
+def revive_notes(cur: list, point: list) -> list:
+    """백업 시점(point)에 보이던 메모를 지금 목록에 되살린다 — 그 뒤에 적은 메모는 그대로 둔다.
+    지운 표식이 다른 PC 에 남아 있어도 다시 사라지지 않게, 되살린 메모에는 새 때를 붙인다."""
+    from . import itemsync
+
+    def key(n):
+        return (str(n.get("date", "")), str(n.get("time") or ""), str(n.get("text", "")))
+    out = list(cur or [])
+    left: dict = {}
+    for _i, n in visible_notes(out):
+        left[key(n)] = left.get(key(n), 0) + 1
+    base = itemsync.now()
+    for i, (_i, n) in enumerate(visible_notes(point)):
+        k = key(n)
+        if left.get(k, 0) > 0:
+            left[k] -= 1
+            continue
+        out.append({**n, "at": f"{base[:-1]}{i:03d}Z"})
     return out
 
 
@@ -191,9 +234,7 @@ class CustomerHistoryDialog(QDialog):
         t = self.ed.text().strip()
         if not t:
             return
-        from datetime import datetime
-        self._notes.append({"date": date.today().strftime("%Y-%m-%d"), "text": t,
-                            "time": datetime.now().strftime("%H:%M")})
+        self._notes.append(new_note(t))
         self.ed.clear()
         self._refresh()
 

@@ -399,6 +399,7 @@ QTabBar::tab:selected {{
 QFrame#sidebar {{ background: {p['topbar']}; border: none; border-right: 1px solid {p['border']}; }}
 QLabel#sidetitle {{ color: {p['topbar_text']}; font-size: 17px; font-weight: bold; }}
 QLabel#sideaccount {{ color: {p['subtext']}; font-size: 12px; }}
+QLabel#sidesync {{ color: {p['status_bad']}; font-size: 12px; }}
 QLabel#sidecaption {{ color: {p['subtext']}; font-size: 11px; padding: 0 10px; }}
 QFrame#sideline {{ background: {p['border']}; border: none; min-height: 1px; max-height: 1px; }}
 QListWidget#navlist {{ background: transparent; border: none; outline: none; }}

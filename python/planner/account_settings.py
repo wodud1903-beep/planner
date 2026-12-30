@@ -175,6 +175,7 @@ def adopt(settings, remote) -> list:
         unset = not manual and str(getattr(settings, "files_drive_folder", "") or "").strip() in ("", drive_path.CUSTOMER_DIR)
         newer = str(R.get("at") or "") > str(getattr(settings, "folder_at", "") or "")
         if (unset and ref != drive_path.CUSTOMER_DIR) or (L is not None and not _same("folder", R, L) and newer):
+            was = (manual, str(getattr(settings, "files_drive_folder", "") or "").strip())
             settings.files_dir = _local_folder(ref)
             if "://" in ref:                          # 폴더 링크 — 폴더 id 로(인터넷으로 읽기가 id 도 받는다)
                 import re
@@ -184,7 +185,10 @@ def adopt(settings, remote) -> list:
                 name = ref.rstrip("/").split("/")[-1]
             settings.files_drive_folder = name or drive_path.CUSTOMER_DIR
             settings.folder_at = str(R.get("at") or "") or utc_stamp()
-            out.append("folder")
+            # 값이 실제로 바뀌었을 때만 '받았다' 고 한다(v1.82). "영업/고객정보" 처럼 이 PC 에 없는 경로는 이름만
+            # 적혀 기본값과 같아 보여, 동기화 때마다(10분) 다시 받고 알림을 띄웠다.
+            if was != (settings.files_dir, settings.files_drive_folder):
+                out.append("folder")
     return out
 
 

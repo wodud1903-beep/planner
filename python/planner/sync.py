@@ -80,26 +80,66 @@ _CFG_GROUPS = (
 )
 
 
+KEY_AT = "keyAt"             # 설정 칸마다 바꾼 때(v1.82, models.AppSettings.save)
+_DEFAULT_CFG: dict = {}
+
+
+def _default_cfg() -> dict:
+    """설정 기본값 — '아직 정하지 않은 칸' 을 알아보려고."""
+    if not _DEFAULT_CFG:
+        from .models import AppSettings
+        _DEFAULT_CFG.update(AppSettings().to_json())
+    return _DEFAULT_CFG
+
+
 def merge_cfg(new: dict, old: dict) -> dict:
-    """설정 두 판 → 합친 것(new = 파일이 더 최신인 쪽). 계산만 한다."""
+    """설정 두 판 → 합친 것(new = 파일이 더 최신인 쪽). 계산만 한다.
+
+    v1.82 — 칸마다 고른다. 예전엔 파일째 최신 쪽을 써서, 메뉴를 접기만 한 PC 의 옛 안내 멘트가 다른 PC 에서
+    방금 고친 멘트를 덮었다.
+      · 바꾼 때(keyAt)가 있는 쪽이 이긴다. 둘 다 있으면 나중 것.
+      · 둘 다 없으면(옛 판이 쓴 것) 최신 파일 쪽 — 단, 그쪽이 기본값 그대로면 정해 둔 쪽을 남긴다.
+    """
     if not isinstance(new, dict) or not isinstance(old, dict):
         return new if isinstance(new, dict) else old
     out = dict(new)
+    grouped = {k for _at, keys, _f in _CFG_GROUPS for k in keys}
+    nt = new.get(KEY_AT) if isinstance(new.get(KEY_AT), dict) else {}
+    ot = old.get(KEY_AT) if isinstance(old.get(KEY_AT), dict) else {}
+    dflt = _default_cfg()
+    for k, ov in old.items():
+        if k in (KEY_AT, "monthlyLast", "autoOn") or k in grouped:
+            continue
+        if k not in out:
+            out[k] = ov
+            continue
+        if out[k] == ov:
+            continue
+        na, oa = str(nt.get(k) or ""), str(ot.get(k) or "")
+        if oa > na or (not na and not oa and k in dflt and out[k] == dflt[k]):
+            out[k] = ov
     for at, keys, is_set in _CFG_GROUPS:
         na, oa = (str(new.get(at) or ""), str(old.get(at) or "")) if at else ("", "")
+        if not at:                        # 바꾼 때 칸이 따로 없는 묶음(지점 캘린더) — 칸마다 적은 때로
+            na, oa = (max((str(t.get(k) or "") for k in keys), default="") for t in (nt, ot))
         if na and oa:
             take_old = oa > na
+        elif not at and (na or oa):
+            take_old = bool(oa)
         else:
             take_old = not is_set(new) and is_set(old)
         if take_old:
             for k in keys:
                 if k in old:
                     out[k] = old[k]
+    if nt or ot:
+        out[KEY_AT] = {k: max(str(nt.get(k) or ""), str(ot.get(k) or "")) for k in {**ot, **nt}}
     # 월 마감을 적은 달은 늦은 쪽(이미 적은 달을 다시 적지 않게)
     ml = max(str(new.get("monthlyLast") or ""), str(old.get("monthlyLast") or ""))
     if ml:
         out["monthlyLast"] = ml
     return out
+
 
 _TS_FMT = "%Y-%m-%dT%H:%M:%SZ"
 
@@ -374,11 +414,18 @@ def _remote_bundle(auth):
     fid = google_client.drive_find(auth, SYNC_FILE)
     if not fid:
         return None
-    try:
-        b = json.loads(google_client.drive_read(auth, fid))
-    except Exception:
-        return None
-    return b if isinstance(b, dict) else None
+    # ⚠️ 읽기 실패를 '구글에 자료가 없다' 로 보지 않는다(v1.82). 예전엔 구글이 잠깐 실패하면 이 PC 것만으로
+    #    덮어 올려, 마지막으로 받은 뒤 폰이 남긴 고객 메모가 사라졌다. 실패는 그대로 던진다(그 회차는 올리지 않는다).
+    for _try in range(2):
+        text = google_client.drive_read(auth, fid) or ""
+        if not text.strip():
+            return None                    # 빈 파일(만들다 끊긴 것) — 새로 올린다
+        try:
+            b = json.loads(text)
+        except ValueError:
+            continue                       # 받다가 잘렸을 수 있다 — 한 번 더
+        return b if isinstance(b, dict) else None
+    return None                            # 정말 깨진 파일 — 이 PC 것으로 새로 올린다(드라이브 기록에 옛 판이 남는다)
 
 
 def _remote_time(b: dict, name: str) -> str:
@@ -511,26 +558,52 @@ def pull(auth) -> bool:
     return changed or kb_changed
 
 
-def push(auth) -> None:
-    """로컬을 올린다. **먼저 원격을 읽어 합친다** — 남의 최신 파일을 지우지 않게."""
+class PushFailed(Exception):
+    """받기는 됐는데 올리지 못했다(v1.82). changed = 받은 것이 있어 화면을 다시 읽어야 한다.
+
+    예전엔 이 경우 '바뀐 것 없음' 으로 알려, 받은 할일 · 알람이 다시 켤 때까지 화면에 없고 울리지도 않았다."""
+
+    def __init__(self, changed: bool, err):
+        super().__init__(str(err))
+        self.changed = bool(changed)
+
+
+def push(auth) -> bool:
+    """로컬을 올린다. **먼저 원격을 읽어 합친다** — 남의 최신 파일을 지우지 않게.
+
+    올리는 사이 다른 PC 가 올린 것을 받아 이 PC 파일이 바뀌었으면 True(v1.82 — 화면이 다시 읽는다)."""
     b = _remote_bundle(auth)
-    out = _write_checked(auth, b, merged_bundle(b))
+    before = {n: _read(n) for n in _FILES}
+
+    def changed():
+        return any(_read(n) != t for n, t in before.items())
+    try:
+        out = _write_checked(auth, b, merged_bundle(b))
+    except Exception as e:
+        raise PushFailed(changed(), e) from e
     _set_local_updated(out["updatedAt"])
     _kb_edits(auth)
     _account_settings(auth)
+    return changed()
 
 
 def sync_now(auth) -> bool:
     """받고 → 합쳐서 올린다. 로컬이 바뀌었으면 True.
 
-    [지금 동기화] 버튼과 주기 동기화가 쓴다.
+    [지금 동기화] 버튼과 주기 동기화가 쓴다. 받은 뒤 올리다 실패하면 PushFailed(받은 것은 살린다).
     """
     b = _remote_bundle(auth)
-    changed = apply_remote(b) if b else False
     before = {n: _read(n) for n in _FILES}
-    out = _write_checked(auth, b, merged_bundle(b))
-    changed = changed or any(_read(n) != t for n, t in before.items())
+    if b:
+        apply_remote(b)
+
+    def changed():
+        return any(_read(n) != t for n, t in before.items())
+    try:
+        out = _write_checked(auth, b, merged_bundle(b))
+    except Exception as e:
+        raise PushFailed(changed(), e) from e
     _set_local_updated(out["updatedAt"])
     kb_changed = _kb_edits(auth)
     _account_settings(auth)
-    return kb_changed or changed
+    return kb_changed or changed()

@@ -143,6 +143,17 @@ class UpdateProgress(QWidget):
             self.bar.setRange(0, 0)               # 크기를 모르면 오가는 막대
             self.lbl_msg.setText(f"새 버전을 받는 중입니다…  {mb(got)} MB")
 
+    def waiting(self) -> None:
+        """다 받았는데 고치는 창이 열려 있다 — 닫으면 바꾼다(v1.82)."""
+        self.state = "wait"
+        self._close_timer.stop()
+        self._set_bad(False)
+        self.bar.setRange(0, 100)
+        self.bar.setValue(100)
+        self.lbl_msg.setText("다 받았습니다. 하던 일을 마치면 새 버전으로 바꿉니다.")
+        self.lbl_sub.setText("열어 둔 창을 저장하거나 닫으면 저절로 이어집니다.")
+        self.pop()
+
     def applying(self) -> None:
         """다 받았다 — 바꾸는 중(곧 이 프로그램이 닫히고 새 판이 켜진다)."""
         self.state = "apply"

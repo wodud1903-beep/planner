@@ -72,13 +72,22 @@ def rd(name):
     return json.loads(F(name).read_text(encoding="utf-8"))
 
 
+def N(t):
+    return {"date": "2026-12-01", "time": "10:00", "text": t}
+
+
+def seen():
+    from planner import customer_history as _ch
+    return sorted(n["text"] for _i, n in _ch.visible_notes(rd("customer_notes.json")["홍길동"]))
+
+
 # 처음 모습: 할일 셋 · 인사말 둘 · 고객 메모
 t = [TodoItem(title="보험 갱신"), TodoItem(title="탁송 확인"), TodoItem(title="계약서")]
 save_list(F("todos.json"), t)
 F("greetings.json").write_text(json.dumps([{"name": "기본", "after": "안녕하세요", "miss": ""},
                                            {"name": "출고", "after": "출고 축하", "miss": ""}], ensure_ascii=False),
                                encoding="utf-8")
-F("customer_notes.json").write_text(json.dumps({"홍길동": ["첫 메모"]}, ensure_ascii=False), encoding="utf-8")
+F("customer_notes.json").write_text(json.dumps({"홍길동": [N("첫 메모")]}, ensure_ascii=False), encoding="utf-8")
 stamp = bd.make_backup()
 pt = next(p for p in bd.list_points() if p[0] == stamp)
 _t.sleep(0.02)
@@ -92,7 +101,7 @@ save_list(F("todos.json"), cur)
 g = rd("greetings.json")
 tombs.stamp("greetings.json", g, [x for x in g if x["name"] != "출고"])
 F("greetings.json").write_text(json.dumps([x for x in g if x["name"] != "출고"], ensure_ascii=False), encoding="utf-8")
-F("customer_notes.json").write_text(json.dumps({"홍길동": ["바뀐 메모"]}, ensure_ascii=False), encoding="utf-8")
+F("customer_notes.json").write_text(json.dumps({"홍길동": [N("바뀐 메모")]}, ensure_ascii=False), encoding="utf-8")
 
 print("[1] 고른 것만 되살리기")
 texts = bd.local_texts(pt[2])
@@ -134,14 +143,14 @@ ok("내용도 그 시점", next(x for x in now if x.title == "계약서").ment =
 gone_uid = next(d for d in json.loads(bd._live("todos.json") or "[]") if d["title"] == "계약서")["uid"]
 dead = tombs.load().get("todos.json", {})
 ok("빠진 할일엔 지운 표식 — 다른 PC 에서도 빠진다", len(dead) == 1 and gone_uid not in dead, dead)
-ok("고객 메모도 그 시점", rd("customer_notes.json") == {"홍길동": ["첫 메모"]})
+ok("고객 메모도 그 시점 것이 돌아온다(그 뒤에 적은 메모는 남긴다 — v1.82)", seen() == ["바뀐 메모", "첫 메모"], seen())
 ok("지운 표식 파일을 통째로 옛것으로 덮지 않는다", tombs.FILE in sync._FILES)
 
 print("[4] 고른 것 — 파일 통째")
-F("customer_notes.json").write_text(json.dumps({"홍길동": ["또 바뀜"]}, ensure_ascii=False), encoding="utf-8")
+F("customer_notes.json").write_text(json.dumps({"홍길동": [N("또 바뀜")]}, ensure_ascii=False), encoding="utf-8")
 ch = bd.changes(texts)
 okc, bad = bd.restore_pick(texts, [c for c in ch if c["file"] == "customer_notes.json"])
-ok("고객 메모 파일만 되돌린다", rd("customer_notes.json") == {"홍길동": ["첫 메모"]} and okc == 1)
+ok("고객 메모 파일만 되돌린다", seen() == ["또 바뀜", "첫 메모"] and okc == 1, seen())
 
 print("[5] 구글 드라이브 기록 — 다른 PC 가 올린 옛 판")
 sync.sync_now(AUTH)                                   # 1판: 지금 모습
