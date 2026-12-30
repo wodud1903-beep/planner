@@ -223,8 +223,8 @@ print("[7] 최근 N일 건너뛰기 제거")
 src = (_ROOT / "python/planner/kakao_macro.py").read_text(encoding="utf-8")
 ok("엔진이 '최근 N일 내 발송함' 으로 건너뛰지 않는다", "sent_within_days(name, self.dupdays)" not in src
    and "최근 {self.dupdays}일 내 발송함" not in src)
-ok("수정로그 맨 위에 이번 판", km.CHANGE_LOG[0][1].startswith("일정관리기 v1.74.0") and any(
-    "최근 N일" in x for x in km.CHANGE_LOG[0][2]))
+_v174 = [e for e in km.CHANGE_LOG if e[1].startswith("일정관리기 v1.74.0")]      # 뒤 판(v1.79.1 …)이 위에 쌓인다
+ok("수정로그에 이번 판", len(_v174) == 1 and any("최근 N일" in x for x in _v174[0][2]), km.CHANGE_LOG[:2])
 
 print()
 if FAIL:

@@ -86,6 +86,7 @@ PRESET_AT = "2026-11-30T01:20:00.000000Z"
 #   notify:   끝나거나 저절로 멈추면 폰으로 알림(K5 — 처음부터 켠다 · 폰 웹에서 알림을 켠 사람만 받는다)
 OPTIONS = {"skipsame": 0, "notify": 1}
 SAME_SKIP = "같은 문구 받음"       # 건너뛴 까닭 글 — '⏭ … → 건너뜀: 같은 문구 받음: 이름'
+JUST_SENT = "방금 보낸 사람"       # 목록 끝(v1.79.1) — '⏭ … → 건너뜀: 방금 보낸 사람: 이름'
 
 TSV_HEADER = "이름\t최초발견\t최종발송\t발송횟수\t수신거부\t메모"
 DT_FMT = "%Y-%m-%d %H:%M:%S"
@@ -101,6 +102,9 @@ TITLE_MAX = 100                     # 문구 제목 길이(예전 문구 서버�
 # v1.41 지점장: "업데이트 이력 로그는 현재 너무 긴데, 최대한 간결하게 — OO기능 추가/제거/변경 정도로만."
 # ---------------------------------------------------------------------------
 CHANGE_LOG = (
+    ("2026-12-30", "일정관리기 v1.79.1 · 업무자료검색 v1.33.1", (
+        "목록 끝에서 마지막 사람에게 반복 발송되던 문제 수정",
+    )),
     ("2026-12-16", "일정관리기 v1.74.0 · 업무자료검색 v1.30.0", (
         "발송 기록 고른 줄 · 보이는 줄 삭제 기능 추가",
         "발송 로그 화면 전체 삭제 기능 추가",
@@ -723,6 +727,7 @@ class MacroEngine:
         self.consecutive_fail = 0
         self._skip_name = ""              # 연달아 건너뛴 사람 · 몇 번째인지(v1.56 — 목록 끝 알아채기)
         self._skip_same = 0
+        self._last_sent = ""              # 방금 보낸 사람(v1.79.1 — 같은 방이 또 열리면 목록 끝이다)
         self.start_tick = 0
         self.kakao_pid = 0
         self.current_name = ""
@@ -879,6 +884,7 @@ class MacroEngine:
         self.success_count = self.stop_count = self.skip_count = self.consecutive_fail = 0
         self.current_name = ""
         self._skip_name, self._skip_same = "", 0
+        self._last_sent = ""
         self.start_tick = self.env.tick()
         self.ui.set_stats("성공: 0", "중단: 0", "건너뜀: 0", "0.0건/분")
         self.c = str_to_int_def(self.ui.count_text(), 0)
@@ -973,6 +979,14 @@ class MacroEngine:
         if seen is not None and seen(name):
             self.pass_step(f"{SAME_SKIP}: {name}", name)
             return
+        # 3-1) 방금 보낸 사람의 방이 또 열렸다(v1.79.1) — 목록 끝에서는 ↓ 가 더 내려가지 않아 같은 방이 다시 열린다.
+        #      v1.74.0 에서 '최근 N일 내 발송함' 건너뛰기를 빼면서 이 끝 알아채기까지 없어져, 같은 문구 건너뛰기를
+        #      끈 채(기본) '끝까지(0)' 로 돌리면 마지막 사람에게 같은 문구가 [Delete] 를 누를 때까지 나갔다.
+        #      체크와 상관없이 다시 보내지 않는다 — 3-0 과 같은 길(pass_step)이라 연달아 MAX_SAME_SKIP 번이면 멈춘다.
+        #      (이름이 같은 다른 사람이 바로 아래 있으면 그 사람은 건너뛴다 — v1.74.0 전에도 그랬다.)
+        if name.strip() and name.strip() == self._last_sent:
+            self.pass_step(f"{JUST_SENT}: {name}", name)
+            return
         # (예전 3) '최근 N일 내 발송함' 건너뛰기는 뺐다 — v1.74.0 지점장: "최근 1일내 발송하면 카톡이 안가는 조건도
         #  삭제해줘. 같은 문구를 이미 받은 사람은 건너뛰기 정도만 있어도 될 것 같아." 위 3-0 만 남는다.
         # 4) 보내기
@@ -1023,6 +1037,7 @@ class MacroEngine:
         self.success_count += 1
         self.consecutive_fail = 0
         self._skip_name, self._skip_same = "", 0
+        self._last_sent = name.strip()
         # 5) 다음 방으로
         if not self.goto_next_room():
             return

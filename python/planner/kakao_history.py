@@ -53,7 +53,8 @@ _DT = r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}"
 _DT_RE = re.compile(_DT)
 # '✅ 2026-11-27 09:00:00 → 홍길동 발송완료' — 앞 표시는 가리지 않는다(예전 A1Auto 가 ANSI 로 저장해 '?' 가 된 줄)
 _LINE_RE = re.compile(r"^\S*\s*(" + _DT + r") → (.*)$")
-_DUP_RE = re.compile(r"^(?:최근 \d+일 내 발송함|" + re.escape(km.SAME_SKIP) + r"): (.*)$")
+_DUP_RE = re.compile(r"^(?:최근 \d+일 내 발송함|" + re.escape(km.SAME_SKIP) + "|" + re.escape(km.JUST_SENT)
+                     + r"): (.*)$")
 
 
 class HistoryError(Exception):
