@@ -25,11 +25,12 @@ def build(out: str = "") -> str:
     line = 'import { createClient } from "npm:@supabase/supabase-js@2";'
     assert line in src, "index.ts 의 supabase import 줄이 바뀌었습니다 — run.py 도 고쳐 주세요"
     (d / "index.ts").write_text(src.replace(line, 'import { createClient } from "./fake_supabase.mjs";')
-                                .replace('from "./rules.ts"', 'from "./rules.js"'), encoding="utf-8")
-    shutil.copy(FN / "rules.ts", d / "rules.ts")
+                                .replace('from "./rules.ts"', 'from "./rules.js"').replace('from "./games.ts"', 'from "./games.js"'), encoding="utf-8")
+    for t in ("rules.ts", "games.ts"):
+        shutil.copy(FN / t, d / t)
     for f in HERE.glob("*.mjs"):
         shutil.copy(f, d / f.name)
-    r = _esbuild([str(d / "index.ts"), str(d / "rules.ts"), "--format=esm", "--outdir=" + str(d)])
+    r = _esbuild([str(d / "index.ts"), str(d / "rules.ts"), str(d / "games.ts"), "--format=esm", "--outdir=" + str(d)])
     if r.returncode != 0:
         print("  (esbuild)", r.stderr[:400])
         return ""
@@ -42,10 +43,10 @@ def run(d: str, name: str):
 
 
 def js(d: str, code: str, data=None):
-    """rules.js 를 불러 셈 — code 는 R(규칙 모듈) · D(준 자료)로 값을 돌려주는 식."""
+    """rules.js 를 불러 셈 — code 는 R(rules) · G(games) · D(준 자료)로 값을 돌려주는 식."""
     p = os.path.join(d, "_q.mjs")
     with open(p, "w", encoding="utf-8") as f:
-        f.write('import * as R from "./rules.js"; import fs from "node:fs";\n'
+        f.write('import * as R from "./rules.js"; import * as G from "./games.js"; import fs from "node:fs";\n'
                 'const D = JSON.parse(fs.readFileSync(0, "utf8"));\n'
                 f'console.log(JSON.stringify(({code})));\n')
     r = subprocess.run([shutil.which("node"), p], input=json.dumps(data), capture_output=True, text=True, timeout=120)

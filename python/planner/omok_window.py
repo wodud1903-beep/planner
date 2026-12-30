@@ -15,7 +15,7 @@ import html as _html
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
-    QButtonGroup, QComboBox, QDialog, QDialogButtonBox, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
+    QButtonGroup, QComboBox, QDialog, QDialogButtonBox, QFrame, QGridLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
     QListWidget, QListWidgetItem, QMessageBox, QPushButton, QRadioButton, QSizePolicy, QSlider, QSplitter,
     QStackedWidget, QTextBrowser, QVBoxLayout, QWidget,
 )
@@ -23,14 +23,18 @@ from PySide6.QtWidgets import (
 from . import desk_palette as pal
 from . import alkkagi as ak
 from . import carom as cm
+from . import darts, pairs, reversi, yut
 from . import omok, searchcombo, theme
 from .alkkagi_board import AlkBoard
 from .carom_board import CaromBoard
 
-GAMES = (("omok", "오목"), ("alkkagi", "알까기"), ("carom", "당구 4구"))   # v1.58 · v1.61 — 방을 만들 때 고른다
+GAMES = omok.GAMES                                         # 방을 만들 때 고른다
 PHYS = ("alkkagi", "carom")                                # 끌어서 치는 게임 — 쏜 사람 PC 가 셈하고 상대는 같은 움직임
 SHOT_ACT = {"alkkagi": "alk_shot", "carom": "bil_shot"}
-GAME_NAME = dict(GAMES)
+# 판 놀이(v1.85) — 규칙 · 운은 서버가 정하고, 여기서는 누른 것만 보낸다('play'). 모듈마다 head(점수 줄) · TIP(하는 법)
+TABLE = {"reversi": (reversi, reversi.ReversiBoard), "darts": (darts, darts.DartBoard),
+         "yut": (yut, yut.YutBoard), "pairs": (pairs, pairs.PairBoard)}
+GAME_NAME = omok.GAME_NAME
 
 
 def game_of(room: dict) -> str:
@@ -201,15 +205,16 @@ class InviteDialog(QDialog):
         self.game = "omok"
         self.rb_game = {}
         if with_game:                                   # 새 방 — 어떤 게임(v1.58)
-            grow = QHBoxLayout()
-            grow.addWidget(QLabel("게임"))
+            grow = QGridLayout()                        # 넷씩 두 줄(v1.85)
+            grow.setHorizontalSpacing(14)
+            grow.addWidget(QLabel("게임"), 0, 0)
             self.game_group = QButtonGroup(self)
             for k, (key, name) in enumerate(GAMES):
                 rb = QRadioButton(name)
                 self.game_group.addButton(rb, k)
                 self.rb_game[key] = rb
-                grow.addWidget(rb)
-            grow.addStretch(1)
+                grow.addWidget(rb, k // 4, 1 + k % 4)
+            grow.setColumnStretch(5, 1)
             self.rb_game["omok"].setChecked(True)
             v.addLayout(grow)
         v.addWidget(QLabel("초대할 회원"))
@@ -495,7 +500,7 @@ class OmokWindow(QWidget):
         super().__init__(parent)
         self.hub = hub
         self.setWindowFlag(Qt.Window, True)
-        self.setWindowTitle("오목 · 알까기")
+        self.setWindowTitle("미니게임")
         self.setObjectName("omokwin")
         self.resize(900, 640)
         self.current = ""
@@ -580,6 +585,7 @@ class OmokWindow(QWidget):
         lv.addLayout(row)
         self.lbl_me = QLabel("")
         self.lbl_me.setObjectName("hint")
+        self.lbl_me.setWordWrap(True)
         lv.addWidget(self.lbl_me)
         # 투명도(v1.51) — 이 오목 창만 옅게(앱 창 · 초대 알림 창은 그대로). 이 PC 에 기억한다.
         orow = QHBoxLayout()
@@ -610,7 +616,19 @@ class OmokWindow(QWidget):
         self.lbl_status.setFont(f2)
         srow = QHBoxLayout()
         srow.addWidget(self.lbl_status)
+        self.lbl_say = QLabel("")                               # 판 놀이 — 방금 한 일(v1.85)
+        self.lbl_say.setMinimumWidth(1)
+        srow.addWidget(self.lbl_say)
         srow.addStretch(1)
+        # 전적(v1.54) — 지금 상대와 나 사이 모든 판. 기권 단추 옆(v1.85 — 이름 · 점수 줄과 겹쳐 창이 넓어지지 않게)
+        self.lbl_record = QLabel("")
+        self.lbl_record.setObjectName("omokrecord")
+        f3 = QFont(self.lbl_record.font())
+        f3.setBold(True)
+        f3.setPointSize(f3.pointSize() + 1)
+        self.lbl_record.setFont(f3)
+        srow.addWidget(self.lbl_record)
+        srow.addSpacing(8)
         # 기권(v1.54) — 판 위쪽 오른쪽, 눈에 띄게(전에는 판 아래 작은 단추라 잘 안 보였다)
         self.btn_resign = QPushButton("🏳 기권")
         self.btn_resign.setObjectName("omokresign")
@@ -624,14 +642,6 @@ class OmokWindow(QWidget):
         self.lbl_players.setTextFormat(Qt.RichText)            # 닉네임 아래 작은 이메일(v1.64)
         prow.addWidget(self.lbl_players)
         prow.addStretch(1)
-        # 전적(v1.54) — 지금 상대와 나 사이 모든 판
-        self.lbl_record = QLabel("")
-        self.lbl_record.setObjectName("omokrecord")
-        f3 = QFont(self.lbl_record.font())
-        f3.setBold(True)
-        f3.setPointSize(f3.pointSize() + 1)
-        self.lbl_record.setFont(f3)
-        prow.addWidget(self.lbl_record)
         rv.addLayout(prow)
         self._paint_resign_style()
         self.board = Board()
@@ -648,6 +658,16 @@ class OmokWindow(QWidget):
         self.stack.addWidget(self.board)
         self.stack.addWidget(self.alk)
         self.stack.addWidget(self.car)
+        self.table = {}                                            # 판 놀이 넷(v1.85)
+        for key, (_mod, cls) in TABLE.items():
+            bd = self.table[key] = cls()
+            bd.play.connect(self.on_play)
+            bd.finished.connect(self._alk_done)
+            self.stack.addWidget(bd)
+        self.lbl_tip = QLabel("")                                   # 하는 법 한 줄
+        self.lbl_tip.setObjectName("hint")
+        self.lbl_tip.setWordWrap(True)
+        rv.addWidget(self.lbl_tip)
         # 채팅(v1.64) — 판 아래. 판과 채팅 사이 경계를 끌어 크기를 바꾼다.
         chat = QWidget()
         cv = QVBoxLayout(chat)
@@ -798,7 +818,7 @@ class OmokWindow(QWidget):
         if rid0 != self._board_room:
             self._board_room = rid0
             self._pending_win = None
-            for bd in (self.alk, self.car):
+            for bd in (self.alk, self.car, *self.table.values()):
                 bd.stop()
         for b in (self.btn_accept, self.btn_decline, self.btn_invite, self.btn_leave,
                   self.btn_resign, self.btn_rematch):
@@ -810,9 +830,13 @@ class OmokWindow(QWidget):
             self.lbl_online.setText("")
             self.stack.setCurrentWidget(self.board)
             self.board.set_state([], False, "b")
+            self.lbl_tip.setVisible(False)
+            self.lbl_say.setText("")
             self._paint_conn()
             return
         st = r.get("status")
+        if st != "done":
+            self._pending_win = None                                # 그사이 '한 판 더' — 앞 판의 승리 화면은 띄우지 않는다
         invited_me = st == "waiting" and me in (r.get("invited") or [])
         self.btn_accept.setVisible(invited_me)
         self.btn_decline.setVisible(invited_me)
@@ -825,7 +849,20 @@ class OmokWindow(QWidget):
         self.lbl_status.setText(omok.status_text(r, me) + (f"  ·  {rnd}판째" if rnd > 1 else ""))
         game = game_of(r)
         alk = game in PHYS
-        if r.get("black"):
+        tb = self.table.get(game)
+        if tb is not None:
+            tb.set_room(r, mine, st == "playing" and bool(mine) and r.get("turn") == mine)
+        self.lbl_tip.setVisible(tb is not None)
+        self.lbl_tip.setText(TABLE[game][0].TIP if tb is not None else "")
+        if tb is not None:                                            # 두 줄 자리를 잡아 둔다 — 작은 창에서 판 아래가 잘리지 않게
+            self.lbl_tip.ensurePolished()
+            fm = self.lbl_tip.fontMetrics()
+            self.lbl_tip.setMinimumHeight(2 * max(fm.height(), fm.lineSpacing()) + 6)
+        if tb is None:
+            self.lbl_say.setText("")
+        if tb is not None and tb.animating and self.lbl_players.text():
+            pass                                                     # 점수 줄은 움직임이 끝난 뒤에(윷이 떨어지기 전에 결과를 말하지 않는다)
+        elif r.get("black"):
             def who(e):
                 """닉네임(나) 굵게 + 그 아래 작은 이메일(v1.64)."""
                 n = "나" if e == me else omok.name(e)
@@ -842,6 +879,12 @@ class OmokWindow(QWidget):
                 self.lbl_players.setText(self._players_html(("○ 흰 공", who(r.get("black")), f"{sc['b']}점"),
                                                             ("● 노란 공", who(r.get("white")), f"{sc['w']}점"),
                                                             f"{cm.TARGET}점 먼저" + tail))
+            elif tb is not None:
+                (m1, s1), (m2, s2), tail = TABLE[game][0].head(r, mine)
+                c1, c2 = ("", "") if game == "reversi" else (pal.SIDE_RED, pal.SIDE_BLUE)
+                self.lbl_players.setText(self._players_html((m1, who(r.get("black")), s1, c1),
+                                                            (m2, who(r.get("white")), s2, c2)))
+                self.lbl_say.setText(tail)
             elif alk:
                 stn = ak.stones_of(r)
                 self.lbl_players.setText(self._players_html(("● 흑", who(r.get("black")), f"{ak.alive(stn, 'b')}알"),
@@ -868,6 +911,8 @@ class OmokWindow(QWidget):
             else:
                 self._alk_local.pop(r["id"], None)
             bd.set_state(stones, can and not bd.animating, mine or "b")
+        elif tb is not None:
+            self.stack.setCurrentWidget(tb)
         else:
             self.stack.setCurrentWidget(self.board)
             self.board.set_state(r.get("moves") or [], can, mine or "b", win)
@@ -877,13 +922,15 @@ class OmokWindow(QWidget):
 
     @staticmethod
     def _players_html(a: tuple, b: tuple, tail: str = "") -> str:
-        """두 사람 — (표시, 이름 html, 점수) 둘 · 끝에 붙일 말. 한 줄 표, 이름 아래 이메일."""
+        """두 사람 — (표시, 이름 html, 점수[, 표시 색]) 둘 · 끝에 붙일 말. 한 줄 표, 이름 아래 이메일."""
         def cell(t):
-            mark, who_html, score = t
+            mark, who_html, score = t[:3]
+            paint = f"; color:{t[3]}" if len(t) > 3 and t[3] else ""
+            wide = " width='84'" if len(t) > 3 else ""           # 점수 자릿수가 바뀌어도 줄 길이가 그대로 — 판이 밀리지 않게
             sc = f"&nbsp;&nbsp;<b>{_html.escape(score)}</b>" if score else ""
-            return (f"<td style='padding-right:18px; vertical-align:top'>{_html.escape(mark)}&nbsp;</td>"
+            return (f"<td style='padding-right:18px; vertical-align:top{paint}'>{_html.escape(mark)}&nbsp;</td>"
                     f"<td style='padding-right:22px; vertical-align:top'>{who_html}</td>"
-                    f"<td style='padding-right:26px; vertical-align:top'>{sc}</td>")
+                    f"<td{wide} style='padding-right:26px; vertical-align:top'>{sc}</td>")
         end = f"<td style='vertical-align:top'>·&nbsp;&nbsp;{_html.escape(tail)}</td>" if tail else ""
         return f"<table cellspacing='0' cellpadding='0'><tr>{cell(a)}{cell(b)}{end}</tr></table>"
 
@@ -998,7 +1045,10 @@ class OmokWindow(QWidget):
                 self._alk_seq[rid] = max(seq, seen or seq)       # 안 보고 있던 방의 수는 돌아왔을 때 끝 자리로만 보인다
         if (rid == self.current and was == "playing" and r.get("status") == "done"
                 and r.get("winner") not in (None, "", "draw")):
-            if game_of(r) in PHYS and self._pboard(game_of(r)).animating:
+            if game_of(r) in TABLE:
+                self._show_room()                             # 마지막 수의 움직임을 먼저 시작한다
+            bd = self.table.get(game_of(r)) or (self._pboard(game_of(r)) if game_of(r) in PHYS else None)
+            if bd is not None and bd.animating:
                 self._pending_win = r.get("winner")          # 움직임이 끝난 뒤에
             else:
                 self.celebrate(r.get("winner"))
@@ -1045,6 +1095,10 @@ class OmokWindow(QWidget):
         else:
             self._room_act("alk_shot", stone=sid, vx=vx, vy=vy, result=final)
 
+    def on_play(self, what: dict):
+        """판 놀이(v1.85) — 내가 한 것을 서버에 보낸다. 결과는 서버가 돌려준 판으로만 그린다."""
+        self._room_act("play", **what)
+
     def _alk_done(self):
         self._show_room()
         w = self._pending_win
@@ -1085,6 +1139,11 @@ class OmokWindow(QWidget):
             self.board.pending = None
             self.board.update()
         ask = code in ("conflict", "turn", "taken_cell", "not_playing", "double_three")
+        if tag == "act:play" and rid:
+            bd = self.table.get(game_of(self.hub.rooms.get(rid) or {}))
+            if bd is not None and bd.rid == rid:
+                bd.unsend()                                  # 다시 누를 수 있게
+            ask = code not in ("no_room", "not_yours")       # 답을 못 받은 것도 — 서버에는 됐을 수 있다
         if tag in ("act:alk_shot", "act:bil_shot") and rid:
             self._alk_seq.pop(rid, None)                   # 서버 판으로 다시 맞춘다 — 그 방에서 다시 칠 수 있게
             self._alk_local.pop(rid, None)

@@ -16,7 +16,7 @@
   매크로 화면 도구 → 수정로그에 그대로 보인다(지점장 v1.38 요청: "수정로그는 앞으로 너가 직접 업데이트해서 올려줘").
 - `kakao_win.py` · `kakao_macro.py` · `kakao_history.py` · `kakao_macro_view.py` · `members.py` · `member_lock.py` 는 업무자료검색
   (`kbsearch/kbsearch/`)과 **글자 하나 다르지 않은 사본**이다 — 고치면 그쪽에도 옮기고 업무자료검색도 낸다.
-  (`settle*.py` · `omok*.py` · `alkkagi*.py` · `carom*.py` · `kb_shared.py` · `busy.py` 도 같은 사본이다.)
+  (`settle*.py` · `omok*.py` · `alkkagi*.py` · `carom*.py` · `table_board.py` · `reversi.py` · `darts.py` · `yut.py` · `pairs.py` · `kb_shared.py` · `busy.py` 도 같은 사본이다.)
 - A1Auto 동작(키 순서 · 기다리는 시간 · 로그 줄 · customers.tsv 모양)은 바꾸지 않는다. 바꾼 것은 kakao_macro 맨 위
   'A1Auto 와 다른 것' 에 적는다.
 
@@ -30,6 +30,9 @@
 - 직원 정산 저장은 처음 받은 때의 판을 함께 보내는 길로만(v1.84 — 남이 먼저 고쳤으면 서버가 'conflict', 묻고 나서 덮는다).
 - 미니게임 결과는 **서버가 셈한다**(v1.84): 규칙 · 물리를 고치면 PC(`omok.py` · `alkkagi.py` · `carom.py`)와 서버
   `supabase/functions/omok/rules.ts` 를 같이 고친다 — `verify_v184_games.py` 가 두 쪽 셈을 견주고, `omok_server/` 가 서버를 가짜 DB 로 돌린다.
+- 판 놀이 넷(리버시 · 다트 · 윷놀이 · 같은 그림 찾기, v1.85)은 규칙 · 운을 서버 `functions/omok/games.ts` 가 정하고 PC 는 'play' 로
+  누른 것만 보낸다. **같은 그림 찾기의 덮인 그림(`deck`)은 서버 밖으로 내보내지 않는다**(`hideState`). 게임을 더하면 `omok.GAMES` ·
+  `index.ts` GAMES · 표 제약(`omok_games_four.sql`)을 같이 고친다 — `verify_v185_games.py` 가 견준다.
 - `kbsearch/web/vercel.json` 은 main 과 업무자료검색 브랜치에 **똑같이** 둔다 — main 에서 업무자료검색 웹이 배포되지 않게 막는 파일이다
   (지우면 일정관리기를 올릴 때마다 Vercel 실패 메일이 온다. main 의 `kbsearch/web` 에는 이 파일만 둔다).
 - 저장소는 공개 — 토큰 · 비밀번호 · 개인 정보는 넣지 않는다. 검사 자료는 지어낸 것만.

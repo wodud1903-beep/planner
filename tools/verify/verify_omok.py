@@ -708,8 +708,8 @@ ok("끝난 판에서는 기권 단추를 감춘다", not win8.btn_resign.isVisib
 win8.fx.dismiss()
 win8.close()
 fn3 = (_ROOT / "supabase/functions/omok/index.ts").read_text(encoding="utf-8")
-ok("서버 — 판이 끝나면(이김 · 무승부 · 기권 · 알까기 · 당구) 전적 표에 한 번", fn3.count("await finish(n);") == 4
-   and fn3.count('if (n.status === "done") await finish(n);') == 3 and 'onConflict: "room,round"' in fn3)
+ok("서버 — 판이 끝나면(이김 · 무승부 · 기권 · 알까기 · 당구 · 판 놀이) 전적 표에 한 번", fn3.count("await finish(n);") == 5
+   and fn3.count('if (n.status === "done") await finish(n);') == 4 and 'onConflict: "room,round"' in fn3)
 ok("서버 — 방을 보낼 때 두 사람 전적을 붙인다", "record: r.guest ?" in fn3 and "await viewOne(n)" in fn3
    and "return await viewAll(" in fn3)
 
@@ -941,7 +941,7 @@ ok("서버가 결과를 안 받으면 판을 다시 받는다", ("act:state", "s
 winA.close()
 
 dlg_g = InviteDialog(hub2, "게임 — 새 방 만들기", with_game=True)
-ok("새 방 창 — 게임 고르기(오목 · 알까기 · 당구 4구, 처음엔 오목)", set(dlg_g.rb_game) == {"omok", "alkkagi", "carom"}
+ok("새 방 창 — 게임 고르기(오목이 처음)", list(dlg_g.rb_game) == [k for k, _n in omok.GAMES]
    and dlg_g.rb_game["omok"].isChecked())
 dlg_g.rb_game["alkkagi"].setChecked(True)
 dlg_g.cmb.setCurrentIndex(0)
