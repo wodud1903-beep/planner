@@ -25,6 +25,7 @@ import json
 import math
 import sys
 import threading
+import uuid
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from typing import Optional
@@ -310,6 +311,28 @@ def quick_reminders(all_day: bool) -> list[tuple[str, Optional[list]]]:
             ("30분 전", [30]), ("1시간 전", [60]), ("하루 전", [1440])]
 
 
+def quick_end_day(v: dict, d0: date, all_day: bool, t0: time | None, t1: time | None) -> date:
+    """빠른 창에서 저장할 끝 날짜(v1.81).
+
+    빠른 창에는 끝 날짜 칸이 없다. 예전엔 시각이 있으면 늘 '시작한 날(또는 다음 날)' 로 적어서, 12/30 10:00 ~
+    1/2 18:00 일정을 열어 저장만 해도 당일 일정으로 잘렸다. 여러 날 일정은 걸친 날 수를 그대로 지킨다.
+    """
+    span = max(0, ((v.get("d1") or v["d0"]) - v["d0"]).days)
+    if all_day or t0 is None or t1 is None:
+        return d0 + timedelta(days=span)
+    was0, was1 = v.get("t0"), v.get("t1")
+    if (t0, t1) == (was0, was1):
+        return d0 + timedelta(days=span)              # 시각을 안 건드렸다 — 길이도 그대로
+    overnight = span == 1 and was0 is not None and was1 is not None and was1 <= was0
+    if span and not overnight:
+        return d0 + timedelta(days=span)
+    return d0 if t1 > t0 else d0 + timedelta(days=1)  # 자정을 넘기는 일정
+
+
+def day_ko(d: date) -> str:
+    return f"{d.month}/{d.day}({WEEK_KO[d.weekday()]})"
+
+
 def build_body(v: dict, new: bool = True) -> dict:
     """편집 값 → 구글 일정 본문.
 
@@ -325,8 +348,8 @@ def build_body(v: dict, new: bool = True) -> dict:
     d0: date = v["d0"]
     d1: date = max(v.get("d1") or d0, d0)
     if v.get("all_day", True) or v.get("t0") is None:
-        body["start"] = {"date": d0.isoformat(), "dateTime": None}
-        body["end"] = {"date": (d1 + timedelta(days=1)).isoformat(), "dateTime": None}
+        body["start"] = {"date": d0.isoformat(), "dateTime": None, "timeZone": None}
+        body["end"] = {"date": (d1 + timedelta(days=1)).isoformat(), "dateTime": None, "timeZone": None}
     else:
         tz = datetime.now().astimezone().tzinfo
         t0: time = v["t0"]
@@ -335,8 +358,10 @@ def build_body(v: dict, new: bool = True) -> dict:
         e = datetime.combine(d1, t1).replace(tzinfo=tz)
         if e <= s:
             e = s + timedelta(hours=1)
-        body["start"] = {"dateTime": s.isoformat(), "date": None}
-        body["end"] = {"dateTime": e.isoformat(), "date": None}
+        # 시간대 이름(v1.81) — 시각 있는 반복 일정은 이것이 없으면 구글이 거절한다
+        tzn = google_client.tz_name()
+        body["start"] = {"dateTime": s.isoformat(), "timeZone": tzn, "date": None}
+        body["end"] = {"dateTime": e.isoformat(), "timeZone": tzn, "date": None}
     if new:
         for k in ("start", "end"):              # 새로 넣을 때는 빈 칸을 보내지 않는다
             body[k] = {a: b for a, b in body[k].items() if b is not None}
@@ -1022,7 +1047,19 @@ class _EditorBase(QDialog):
             return cb
         for label, rule in repeat_choices(d):
             cb.addItem(label, rule)
+        # 빠른 창에서 고른 반복을 큰 창이 그대로 받는다(v1.81 — 예전엔 '반복 안 함' 으로 돌아갔다)
+        cb.setCurrentIndex(max(0, cb.findData(self.v.get("rrule") or "")))
         return cb
+
+    def _refill_repeat(self, d: date):
+        """날짜가 바뀌면 '매주 ○요일 · 매월 ○일' 을 그 날짜로(고른 줄은 그대로)."""
+        if self.editing or not self.cb_repeat.isEnabled():
+            return
+        cur = self.cb_repeat.currentIndex()
+        self.cb_repeat.clear()
+        for label, rule in repeat_choices(d):
+            self.cb_repeat.addItem(label, rule)
+        self.cb_repeat.setCurrentIndex(cur)
 
     @staticmethod
     def _small_btn(text: str, icon: QIcon | None = None) -> QPushButton:
@@ -1122,7 +1159,15 @@ class QuickPanel(_EditorBase):
         g.addWidget(self._ic("clock", ic), r, 0)
         self.btn_date = DateButton(v["d0"])
         self.btn_date.changed.connect(self._date_changed)
-        g.addWidget(self.btn_date, r, 1)
+        drow = QHBoxLayout()
+        drow.addWidget(self.btn_date)
+        self.lbl_until = QLabel("")              # 여러 날 일정이면 '~ 1/2(토) 18:00'(v1.81)
+        self.lbl_until.setObjectName("deskUntil")
+        self.lbl_until.setStyleSheet(f"color:{th['text']};font-weight:bold;")
+        self.lbl_until.setToolTip("여러 날 이어지는 일정입니다 — 끝나는 날은 오른쪽 위 ⤢ 큰 창에서 바꿉니다")
+        drow.addWidget(self.lbl_until)
+        drow.addStretch(1)
+        g.addLayout(drow, r, 1)
         r += 1
         line = QHBoxLayout()
         self.btn_time = self._small_btn("  시간 추가", make_icon("plus", ic, 14))
@@ -1133,6 +1178,7 @@ class QuickPanel(_EditorBase):
         for te in (self.t0, self.t1):
             te.setDisplayFormat("HH:mm")
         self.t0.timeChanged.connect(self._t0_changed)
+        self.t1.timeChanged.connect(lambda _t: self._paint_until())
         self.lbl_tilde = QLabel("~")
         line.addWidget(self.btn_time)
         line.addWidget(self.t0)
@@ -1246,6 +1292,7 @@ class QuickPanel(_EditorBase):
                   self.lbl_cal, self.cb_cal, self.cb_color, self.lbl_bag, self.cb_busy,
                   self.cb_vis, self.btn_expand):
             w.setVisible(not task)
+        self._paint_until()
         if not task:
             # 보이기만 다시 맞춘다 — '바쁨' · 알림을 기본값으로 되돌리지 않게(v1.57 수정: 빠른 창을 열기만 해도
             # 시각 일정이 '바쁨' · '기본 알림' 으로 바뀌어 저장됐다). 기본값은 사람이 [시간 추가] 를 누를 때만.
@@ -1266,20 +1313,36 @@ class QuickPanel(_EditorBase):
             self._fill_rem(None)                              # 종일 ↔ 시각은 알림 꼴이 달라 기본으로
         else:
             self._fill_rem(self._rem_value())
+        self._paint_until()
         self.adjustSize()
 
     def _t0_changed(self, t: QTime):
-        # 시작을 옮기면 길이를 지키며 끝도 따라 옮긴다(구글 캘린더처럼)
-        if self.t1.time() <= t:
+        # 시작을 옮기면 길이를 지키며 끝도 따라 옮긴다(구글 캘린더처럼). 여러 날 일정은 끝 시각이 다른 날의
+        # 것이라 시작보다 일러도 그대로 둔다(v1.81).
+        if self.t1.time() <= t and (self.v.get("d1") or self.v["d0"]) == self.v["d0"]:
             self.t1.setTime(t.addSecs(3600))
+        self._paint_until()
 
     def _date_changed(self, d: date):
-        if self.cb_repeat.isEnabled():
-            cur = self.cb_repeat.currentIndex()
-            self.cb_repeat.clear()
-            for label, rule in repeat_choices(d):
-                self.cb_repeat.addItem(label, rule)
-            self.cb_repeat.setCurrentIndex(cur)
+        self._refill_repeat(d)
+        self._paint_until()
+
+    def _end_day(self) -> date:
+        on = self.btn_time.isChecked()
+        return quick_end_day(self.v, self.btn_date.date(), not on,
+                             self.t0.time().toPython() if on else None,
+                             self.t1.time().toPython() if on else None)
+
+    def _paint_until(self):
+        if not hasattr(self, "lbl_until"):
+            return
+        d0, d1 = self.btn_date.date(), self._end_day()
+        many = d1 > d0 and not self.btn_tk.isChecked()
+        if many:
+            self.lbl_until.setText(f"~ {day_ko(d1)}" + (
+                f" {self.t1.time().toString('HH:mm')}" if self.btn_time.isChecked()
+                else f" · {(d1 - d0).days + 1}일"))
+        self.lbl_until.setVisible(many)
 
     def _fill_rem(self, current):
         all_day = not self.btn_time.isChecked()
@@ -1305,13 +1368,12 @@ class QuickPanel(_EditorBase):
         v = dict(self.v)
         task = self.btn_tk.isChecked()
         d0 = self.btn_date.date()
-        old_span = (self.v.get("d1", self.v["d0"]) - self.v["d0"]).days
         v.update({
             "kind": "task" if task else "event",
             "title": self.ed_title.text().strip(),
             "description": self.ed_desc.text(),
             "d0": d0,
-            "d1": d0 + timedelta(days=max(0, old_span)),
+            "d1": d0 if task else self._end_day(),
             "all_day": not self.btn_time.isChecked(),
             "t0": self.t0.time().toPython() if self.btn_time.isChecked() else None,
             "t1": self.t1.time().toPython() if self.btn_time.isChecked() else None,
@@ -1324,8 +1386,6 @@ class QuickPanel(_EditorBase):
             "transparent": bool(self.cb_busy.currentData()),
             "visibility": self.cb_vis.currentData() or "default",
         })
-        if not v["all_day"]:
-            v["d1"] = d0 if v["t1"] > v["t0"] else d0 + timedelta(days=1)   # 자정을 넘기는 일정
         return v
 
     def _ok(self):
@@ -1566,6 +1626,7 @@ class EventEditor(_EditorBase):
         span = (self.btn_d1.date() - self.v["d0"]).days
         self.v["d0"] = d
         self.btn_d1.set_date(d + timedelta(days=max(0, span)))
+        self._refill_repeat(d)
 
     def _time_toggled(self, on: bool):
         for w in (self.t0, self.t1):
@@ -1862,10 +1923,13 @@ def _keep_bottom(message) -> None:
 # ---------------------------------------------------------------------------
 # 위젯 본체
 # ---------------------------------------------------------------------------
+LOGIN_TEXT = "구글 로그인 뒤에 일정이 보입니다 (일정관리기 → Google 로그인)"
+
+
 class DeskCalendar(QWidget):
     sig_data = Signal(object, object, object, str, int)      # cals, events, tasks, 오류, 세대
     sig_search = Signal(str, object, str)                    # 검색어, 일정, 오류
-    sig_wrote = Signal(str, str)                             # 오류, 알림 글
+    sig_wrote = Signal(str, str, object)                     # 오류, 알림 글, 다시 열 내용(실패했을 때)
     changed = Signal()                                       # 구글에 쓴 뒤 — 앱 본창도 새로 받게
     turned_off = Signal()
 
@@ -2330,27 +2394,50 @@ class DeskCalendar(QWidget):
         self.apply_prefs()
 
     # ---- 자료 받기 ----
-    def visible_range(self) -> tuple[date, date]:
+    def ranges(self) -> list[tuple[date, date]]:
+        """받을 구간 — 보이는 달력 + 옆 목록(고른 날부터). 떨어져 있으면 둘로(v1.81 — 예전엔 앞달로 넘기면
+        옆 목록의 날짜가 받는 구간 밖이라 '이벤트 없음' 이 됐다)."""
         gs = grid_start(self.grid.year, self.grid.month, self.prefs["week_start"])
         ge = gs + timedelta(days=7 * weeks_in(self.grid.year, self.grid.month, self.prefs["week_start"]))
-        ae = self.grid.selected + timedelta(days=self.prefs["agenda_days"])
-        return gs, max(ge, ae)
+        a0 = self.grid.selected
+        a1 = a0 + timedelta(days=self.prefs["agenda_days"])
+        if a0 <= ge and a1 >= gs:
+            return [(min(gs, a0), max(ge, a1))]
+        return [(gs, ge), (a0, a1)]
+
+    def clear(self):
+        """로그아웃 · 계정 바꾸기(v1.81) — 앞 계정의 일정 · 할일을 남기지 않는다. 오는 중이던 답도 버린다."""
+        self._epoch += 1
+        self.cals, self.events, self.tasks, self.items = [], [], [], []
+        for w in list(self._editors):
+            try:
+                w.close()
+            except RuntimeError:
+                pass
+        if self._search_q:
+            self.close_search()
+        self._rebuild_items()
+        self.lbl_state.setText(LOGIN_TEXT)
+
+    def _connected(self) -> bool:
+        try:
+            return bool(self.auth.is_connected())
+        except Exception:
+            return False
 
     def reload(self, force: bool = False):
         if not self.isVisible() and not force:
             return
-        connected = False
-        try:
-            connected = self.auth.is_connected()
-        except Exception:
-            pass
-        if not connected:
-            self.lbl_state.setText("구글 로그인 뒤에 일정이 보입니다 (일정관리기 → Google 로그인)")
+        if not self._connected():
+            if self.events or self.tasks or self.cals:
+                self.clear()
+            self.lbl_state.setText(LOGIN_TEXT)
             self._refresh_view()
             return
         self._epoch += 1
         epoch = self._epoch
-        start, end = self.visible_range()
+        ranges = self.ranges()
+        before = list(self.events)
         hidden = list(self.prefs["hidden"])
         want_tasks = bool(self.prefs["tasks"])
         self.lbl_state.setText("불러오는 중…")
@@ -2361,10 +2448,23 @@ class DeskCalendar(QWidget):
             try:
                 cals = google_client.fetch_calendars_full(self.auth)
                 ids = [c["id"] for c in cals if c["id"] not in hidden]
-                try:
-                    events = google_client.fetch_range_events(self.auth, ids, start, end)
-                except google_client.PartialResult as pr:
-                    events, err = pr.data, pr.message
+                events, have = [], set()
+
+                def take(evs):
+                    for e in evs:
+                        k = (e.get("cal_id"), e.get("id"))
+                        if not e.get("id") or k not in have:
+                            have.add(k)
+                            events.append(e)
+                for start, end in ranges:
+                    try:
+                        take(google_client.fetch_range_events(self.auth, ids, start, end))
+                    except google_client.PartialResult as pr:
+                        take(pr.data)
+                        err = pr.message
+                        # 못 읽은 캘린더의 일정은 들고 있던 것을 남긴다 — 없어진 것처럼 보이지 않게
+                        take([e for e in before if e.get("cal_id") in pr.failed])
+                events.sort(key=lambda e: (e["start"], not e["all_day"]))
                 if want_tasks:
                     try:
                         tasks = google_client.fetch_tasks(self.auth)
@@ -2538,8 +2638,10 @@ class DeskCalendar(QWidget):
                     "d0": tk.due, "d1": tk.due, "all_day": True, "t0": None, "t1": None,
                     "task": tk, "reminders": None}
         ev = it.ev
+        # 시각 있는 일정의 끝 날은 구글이 준 그대로(v1.81) — 막대의 끝(it.d1)은 0시에 끝나면 전날이라, 그대로
+        # 쓰면 '1/2 0시까지' 가 '1/1 0시까지' 로 하루 줄었다.
         v = {"kind": "event", "title": ev.get("summary", ""), "description": ev.get("description", ""),
-             "d0": it.d0, "d1": it.d1, "all_day": it.all_day,
+             "d0": it.d0, "d1": it.d1 if it.all_day else max(it.d0, ev["end"].date()), "all_day": it.all_day,
              "t0": None if it.all_day else ev["start"].time(),
              "t1": None if it.all_day else ev["end"].time(),
              "cal_id": ev.get("cal_id", ""), "color_id": ev.get("color_id", ""),
@@ -2583,9 +2685,12 @@ class DeskCalendar(QWidget):
             try:
                 moved = google_client.move_event(self.auth, old["cal_id"], old["id"], v["cal_id"], notify=notify)
             except google_client.GoogleError:
-                google_client.save_event(self.auth, v["cal_id"], build_body(v, new=True), notify=notify)
+                v.setdefault("new_id", uuid.uuid4().hex)      # 지우기만 실패해 다시 저장해도 둘이 되지 않게(v1.81)
+                google_client.save_event(self.auth, v["cal_id"], dict(build_body(v, new=True), id=v["new_id"]),
+                                         notify=notify)
                 google_client.delete_event(self.auth, old["cal_id"], old["id"])
                 return
+            v["ev"] = dict(old, cal_id=v["cal_id"], id=moved.get("id") or old["id"])   # 다시 저장하면 '고치기' 만
             body = patch_body(v)
             if set(v.get("attendees") or []) == set(old.get("attendees") or []):
                 body.pop("attendees", None)
@@ -2603,8 +2708,10 @@ class DeskCalendar(QWidget):
             google_client.save_event(self.auth, old["cal_id"], body,
                                      event_id=old["id"], notify=notify)
         else:
+            # 번호를 미리 정해 보낸다(v1.81) — 구글에는 들어갔는데 답만 못 받은 뒤 다시 저장해도 하나만 남는다
+            v.setdefault("new_id", uuid.uuid4().hex)
             google_client.save_event(self.auth, v.get("cal_id") or "primary",
-                                     build_body(v, new=True), notify=notify)
+                                     dict(build_body(v, new=True), id=v["new_id"]), notify=notify)
 
     def _write_task(self, v: dict):
         tk = v.get("task")
@@ -2625,24 +2732,35 @@ class DeskCalendar(QWidget):
 
     def _run_write(self, fn, arg, ok_text: str):
         self.lbl_state.setText("저장하는 중…")
+        redo = arg if fn in (self._write_event, self._write_task) else None
 
         def worker():
             try:
                 fn(arg)
-                self.sig_wrote.emit("", ok_text)
+                self.sig_wrote.emit("", ok_text, None)
             except Exception as e:
-                self.sig_wrote.emit(str(e) or "저장하지 못했습니다", "")
+                self.sig_wrote.emit(str(e) or "저장하지 못했습니다", "", redo)
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def _on_wrote(self, err: str, ok_text: str):
+    def _on_wrote(self, err: str, ok_text: str, redo=None):
+        self.reload(force=True)
         if err:
             self.lbl_state.setText("저장 실패")
-            QMessageBox.warning(None, "바탕화면 캘린더", err)
+            QMessageBox.warning(None, "바탕화면 캘린더",
+                                err + ("\n\n방금 쓴 내용으로 창을 다시 엽니다." if redo else ""))
+            if redo and self._connected():
+                self._reopen(redo)
+            return
+        self.lbl_state.setText(ok_text)
+        self.changed.emit()
+
+    def _reopen(self, v: dict):
+        """저장하지 못한 내용으로 편집 창을 다시 연다(v1.81) — 다시 치지 않게."""
+        if v.get("kind") == "task":
+            self._open_quick(v, self.mapToGlobal(QPoint(self.width() // 2, self.height() // 3)))
         else:
-            self.lbl_state.setText(ok_text)
-            self.changed.emit()
-        self.reload(force=True)
+            self.open_full(v)
 
     # ---- 설정 · 끄기 ----
     def open_settings(self):

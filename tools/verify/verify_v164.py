@@ -99,7 +99,7 @@ ok("끝을 모르면 예전처럼", ks(google_client.CalEvent(start=datetime(202
                                                     summary="x"), date(2026, 1, 2), False, time(9, 0))
    == (None, None))
 b = google_client._event_body("휴가", date(2026, 12, 20), None, None, True, None, date(2026, 12, 22))
-ok("종일 여러 날 본문 — 끝은 마지막 날 다음 날", b["end"] == {"date": "2026-12-23"}, b)
+ok("종일 여러 날 본문 — 끝은 마지막 날 다음 날", b["end"]["date"] == "2026-12-23", b)
 ok("메모(description)를 안 주면 보내지 않는다", "description" not in b)
 b2 = google_client._event_body("회의", date(2026, 12, 17), time(23, 0), time(2, 0), False, None,
                                 date(2026, 12, 18))

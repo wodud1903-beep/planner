@@ -10,6 +10,8 @@
 from __future__ import annotations
 
 import threading
+import time as _clock
+import uuid
 import webbrowser
 from datetime import date, datetime, time, timedelta
 
@@ -195,9 +197,10 @@ class AddEventDialog(QDialog):
 
     event 를 주면 '수정' 모드가 된다. 다른 캘린더로 옮기는 것은 구글에서 별도
     move 요청이라 수정 모드에서는 캘린더 선택을 잠근다(제목·날짜·시각만 바꾼다).
+    fill — 저장이 실패해 다시 열 때, 방금 쓴 내용(values() 꼴)(v1.81).
     """
 
-    def __init__(self, day: date, calendars: list[dict], parent=None, event=None):
+    def __init__(self, day: date, calendars: list[dict], parent=None, event=None, fill=None):
         super().__init__(parent)
         self.edit_mode = event is not None
         self.setWindowTitle(("일정 수정 · " if self.edit_mode else "일정 추가 · ")
@@ -235,7 +238,8 @@ class AddEventDialog(QDialog):
         form.addRow("시각", self.dt_time)
 
         if self.edit_mode:
-            self.ed_title.setText(event.summary)
+            # 화면에만 붙인 '[지점] ' 은 떼고 연다 — 그대로 저장하면 꼬리표가 구글에 쌓였다(v1.81)
+            self.ed_title.setText(google_client.plain_title(event))
             self.chk_allday.setChecked(not event.has_time)
             if event.has_time:
                 self.dt_time.setTime(QTime(event.start.hour, event.start.minute))
@@ -244,6 +248,22 @@ class AddEventDialog(QDialog):
                 self.cmb_cal.setCurrentIndex(idx)
             self.cmb_cal.setEnabled(False)
             self.cmb_cal.setToolTip("수정할 때는 다른 캘린더로 옮길 수 없습니다.")
+            last = google_client.ev_days(event)[1]
+            if last != event.start.date():
+                self.lbl_span = QLabel(f"~ {last:%m-%d}({config.kdow(last)})"
+                                       + (f" {event.end:%H:%M}" if event.has_time else "")
+                                       + " 까지 이어지는 일정 — 날짜를 옮겨도 길이는 그대로입니다.")
+                self.lbl_span.setWordWrap(True)
+                form.addRow(self.lbl_span)
+        if fill:
+            self.ed_title.setText(fill["title"])
+            idx = self.cmb_cal.findData(fill.get("calendar_id"))
+            if idx >= 0:
+                self.cmb_cal.setCurrentIndex(idx)
+            fd = fill["day"]
+            self.de_day.setDate(QDate(fd.year, fd.month, fd.day))
+            self.chk_allday.setChecked(bool(fill["all_day"]))
+            self.dt_time.setTime(QTime(fill["time"].hour, fill["time"].minute))
 
         row = QHBoxLayout()
         row.addStretch()
@@ -303,10 +323,24 @@ def keep_span(ev, new_day: date, all_day: bool, new_time=None) -> tuple:
 
 
 PENDING_GRACE_SEC = 60   # 서버 반영이 늦어도 이 시간까지는 방금 추가한 일정을 유지
+FRESH_SEC = 20           # 다시 열 때 이보다 오래된 것이면 새로 받는다(v1.81)
+MONTH_SEC = 300          # 넘겨 본 달을 다시 받는 간격
+
+
+def month_window(y: int, m: int) -> tuple[date, date]:
+    """그 달을 볼 때 받을 [시작, 끝) — 앞달 1일 ~ 다음다음 달 1일(달력 칸의 앞뒤 자투리까지 덮는다)."""
+    def first(yy, mm):
+        k = yy * 12 + (mm - 1)
+        return date(k // 12, k % 12 + 1, 1)
+    return first(y, m - 1), first(y, m + 2)
+
+
+def clock_text(t: datetime) -> str:
+    return f"{'오전' if t.hour < 12 else '오후'} {t.hour % 12 or 12}:{t.minute:02d}"
 
 
 class CalendarWindow(QWidget):
-    sig_events = Signal(object, str, int)   # (list[CalEvent]|None, error, 조회시작 epoch)
+    sig_events = Signal(object, str, int, object)   # (list[CalEvent]|None, error, 조회시작 epoch, 조회 정보)
     sig_cals = Signal(object)               # list[dict]
     sig_added = Signal(object, object, str)  # (임시기록, 실제 CalEvent|None, error)
     sig_changed = Signal(str, str)           # (error, 성공 메시지) — 수정/삭제 결과
@@ -323,6 +357,12 @@ class CalendarWindow(QWidget):
         self._pending: list[dict] = []
         self._epoch = 0
         self._adding = False       # 일정 하나가 아직 구글로 올라가는 중인가
+        self._req = 0              # 마지막으로 보낸 조회 번호 — 늦게 온 옛 답은 버린다(v1.81)
+        self._got: dict = {}       # (해, 달) -> 받은 때(monotonic)
+        self._stamp: datetime | None = None      # 마지막으로 제대로 받은 때
+        self._shown_once = False
+        self._warned = False
+        self._retry: tuple | None = None         # 저장이 실패하면 다시 열 (일정|None, 쓴 내용)
 
         self.setWindowTitle("구글 캘린더")
         # ⚠️ **따로 뜨는 창**이다. parent 를 주면서 이 깃발을 안 켜면 그냥 자식
@@ -363,7 +403,9 @@ class CalendarWindow(QWidget):
         self.btn_refresh = QPushButton("새로고침")
         # '불러오는 중…' 으로 글자가 길어져도 잘리지 않게 폭을 미리 잡아 둔다
         self.btn_refresh.setMinimumWidth(110)
-        self.btn_refresh.clicked.connect(self.reload)
+        self.btn_refresh.clicked.connect(lambda: self.reload())
+        self.lbl_stamp = QLabel("")              # '오전 9:12 기준' — 지금 보는 것이 언제 것인가(v1.81)
+        self.lbl_stamp.setObjectName("calStamp")
         # 바탕화면 캘린더(v1.43 — 지점장: "브라우저에서 열기 왼쪽에 캘린더 위젯 사용 버튼") — 켜면 PC 를 켤 때
         # 일정관리기와 함께 바탕화면에 뜬다. 모니터 · 테마는 위젯의 ⚙ 설정에서.
         self.btn_desk = QPushButton("캘린더 위젯 사용")
@@ -376,6 +418,7 @@ class CalendarWindow(QWidget):
         self.btn_close = QPushButton("닫기")
         self.btn_close.clicked.connect(self.close)
         top.addWidget(self.btn_refresh)
+        top.addWidget(self.lbl_stamp)
         top.addSpacing(10)
         top.addWidget(self.lbl_hint, 1)
         top.addWidget(self.btn_desk)
@@ -386,6 +429,13 @@ class CalendarWindow(QWidget):
         self.cal = EventCalendar()
         self.cal.clicked.connect(self._on_day_selected)
         self.cal.activated.connect(lambda _d: self._add_for_selected())
+        # 달을 넘기면 그 달을 받는다(v1.81) — 예전엔 늘 오늘 −31 ~ +62일뿐이라, 먼 달은 일정이 있어도
+        # 빈 달로 보이고 거기에 넣은 일정이 1분 뒤 화면에서 사라졌다. 휠로 휙휙 넘길 때는 멈춘 달만.
+        self._page_timer = QTimer(self)
+        self._page_timer.setSingleShot(True)
+        self._page_timer.setInterval(250)
+        self._page_timer.timeout.connect(self._page_settled)
+        self.cal.currentPageChanged.connect(lambda _y, _m: self._page_timer.start())
 
         # 그 날의 일정은 **오른쪽 한 열**에 세운다.
         # 예전엔 달력 아래에 높이 120px 로 눕혀 뒀는데, 그러면 세 건만 넘어도
@@ -546,7 +596,7 @@ class CalendarWindow(QWidget):
           "[출고 1개월] 홍길동"   팔로업 할일이 캘린더에 올라간 것
           "홍길동 출고"           출고일을 정할 때 자동으로 만든 것
         """
-        title = getattr(ev, "summary", "") or ""
+        title = google_client.plain_title(ev)
         name = followup.followup_name(title)
         if name:
             return name
@@ -623,6 +673,7 @@ class CalendarWindow(QWidget):
         self.setStyleSheet(f"#calwin{{background:{theme.c('window_bg')};}}")
         self.lbl_day.setStyleSheet(self._day_label_css())
         self.lbl_hint.setStyleSheet(self._hint_css())
+        self._paint_stamp()
         self.cal.apply_colors()
         self.cal.updateCells()
         # 목록의 라벨색도 테마 색이다 — 같이 다시 칠한다
@@ -634,18 +685,43 @@ class CalendarWindow(QWidget):
         self._on_day_selected(self.cal.selectedDate())
 
     # ---- 로드 ----
+    def showEvent(self, e):            # noqa: N802
+        """닫았다 다시 열면 새로 받는다(v1.81) — 예전엔 아침에 한 번 열면 하루 종일 그 목록이었다."""
+        super().showEvent(e)
+        if not self._shown_once:
+            self._shown_once = True              # 처음은 만들 때 이미 받기로 했다
+            return
+        old = (datetime.now() - self._stamp).total_seconds() if self._stamp else 1e9
+        if old > (MONTH_SEC if e.spontaneous() else FRESH_SEC):
+            self.reload()
+
+    def _page_settled(self):
+        """넘겨 본 달을 아직 안 받았거나 받은 지 오래면 받는다."""
+        key = (self.cal.yearShown(), self.cal.monthShown())
+        t = self._got.get(key)
+        if t is None or _clock.monotonic() - t > MONTH_SEC:
+            self.reload()
+
     def reload(self):
+        """보이는 달(앞뒤 한 달씩 함께)을 새로 받는다."""
         self.btn_refresh.setEnabled(False)
         self.btn_refresh.setText("불러오는 중…")
         epoch = self._epoch   # 조회 '시작' 시점의 세대
+        self._req += 1
+        y, m = self.cal.yearShown(), self.cal.monthShown()
+        start, end = month_window(y, m)
+        info = {"req": self._req, "start": start, "end": end, "month": (y, m), "failed": []}
 
         def worker():
             # 1) 화면에 바로 필요한 '일정'을 먼저 조회 → 체감 속도 향상
             try:
-                evs = google_client.fetch_calendar_events(self.auth, back_days=31, forward_days=62)
-                self.sig_events.emit(evs, "", epoch)
+                evs = google_client.fetch_calendar_events(self.auth, start=start, end=end)
+                self.sig_events.emit(evs, "", epoch, info)
+            except google_client.PartialResult as pr:
+                # 캘린더 몇 개만 못 읽었다 — 받은 만큼은 보여 준다(v1.81, 예전엔 전부 버렸다)
+                self.sig_events.emit(pr.data, pr.message, epoch, dict(info, failed=pr.failed))
             except Exception as e:
-                self.sig_events.emit(None, str(e), epoch)
+                self.sig_events.emit(None, str(e), epoch, info)
             # 2) [추가] 대화상자용 캘린더 목록은 뒤이어 조회(표시엔 불필요)
             try:
                 cals = google_client.fetch_calendar_list(self.auth)
@@ -656,44 +732,96 @@ class CalendarWindow(QWidget):
         threading.Thread(target=worker, daemon=True).start()
 
     def _on_cals(self, cals):
-        self.calendars = cals or []
+        self.calendars = cals or self.calendars      # 한 번 못 받았다고 아는 목록을 비우지 않는다
 
-    def _on_events(self, evs, err, fetch_epoch: int = 0):
+    def _on_events(self, evs, err, fetch_epoch: int = 0, info=None):
+        info = info or {}
+        if info.get("req") is not None and info["req"] != self._req:
+            return                       # 그사이 다른 달을 받기 시작했다 — 그 답을 기다린다
         self.btn_refresh.setEnabled(True)
         self.btn_refresh.setText("새로고침")
         if evs is None:
-            # 이미 메인 창 데이터로 표시 중이면 조용히 무시(모달로 방해하지 않음)
-            if not self.events:
+            # 이미 메인 창 데이터로 표시 중이면 조용히(모달로 방해하지 않음) — 언제 것인지는 옆 글자가 말한다
+            self._paint_stamp("새로 받지 못했습니다")
+            if not self.events and not self._warned:
+                self._warned = True
                 QMessageBox.warning(self, config.APP_NAME, "일정을 불러오지 못했습니다:\n" + err)
             return
-        self.events = self._merge_pending(evs, fetch_epoch)
+        self.events = self._merge_pending(evs, fetch_epoch, info.get("start"), info.get("end"),
+                                          info.get("failed") or ())
+        self._stamp = datetime.now()
+        if info.get("month") and not err:
+            now = _clock.monotonic()
+            self._got[info["month"]] = now
+        self._paint_stamp(f"캘린더 {len(info.get('failed') or [1])}개를 못 읽었습니다" if err else "")
         self._redraw()
 
-    def _merge_pending(self, server: list, fetch_epoch: int) -> list:
+    def _paint_stamp(self, warn: str = ""):
+        txt = f"{clock_text(self._stamp)} 기준" if self._stamp else ""
+        if warn:
+            txt = f"⚠ {warn}" + (f" — {txt}" if txt else "")
+        self.lbl_stamp.setText(txt)
+        self.lbl_stamp.setStyleSheet(
+            f"color:{theme.c('status_bad' if warn else 'subtext')};background:transparent;")
+
+    def clear(self):
+        """로그아웃 · 계정 바꾸기(v1.81) — 앞 계정의 일정을 남기지 않는다. 오는 중이던 답도 버린다."""
+        self._req += 1
+        self._epoch += 1
+        self.events, self.calendars, self._pending, self._got = [], [], [], {}
+        self._stamp, self._retry, self._warned = None, None, False
+        self.btn_refresh.setEnabled(True)
+        self.btn_refresh.setText("새로고침")
+        self._paint_stamp()
+        self._redraw()
+
+    def _merge_pending(self, server: list, fetch_epoch: int, start: date | None = None,
+                       end: date | None = None, failed=()) -> list:
         """서버 목록 위에, 아직 반영 확인이 안 된 방금 추가한 일정을 얹는다.
 
         이 조회가 등록보다 먼저 출발했다면(fetch_epoch < epoch) 새 일정이 없는 게
         당연하므로 유지한다 → 추가한 일정이 깜빡 사라졌다 나타나지 않는다.
+        start · end — 이번에 받은 구간(v1.81). 그 밖의 일정은 들고 있던 그대로 두고, 못 읽은 캘린더(failed)의
+        것도 남긴다(하나를 못 읽었다고 그 일정이 없어진 것처럼 보이지 않게).
         """
         now = datetime.now()
-        alive, out = [], list(server)
+        inside = (lambda e: google_client.ev_overlaps(e, start, end)) if start and end else (lambda e: True)
+        mine = [p["ev"] for p in self._pending]
+        out = list(server)
+        have = {(e.cal_id, e.event_id) for e in server if e.event_id}
+        for e in self.events:
+            if any(e is m for m in mine) or (e.event_id and (e.cal_id, e.event_id) in have):
+                continue
+            if (start and end and not inside(e)) or e.cal_id in failed:
+                out.append(e)
+        alive = []
         for p in self._pending:
             ev = p["ev"]
             if any(s.start == ev.start and s.summary == ev.summary for s in server):
                 continue                       # 서버에 실제로 생김 → 임시본 폐기
-            if p["epoch"] == 0 or fetch_epoch < p["epoch"] or now < p["deadline"]:
+            if (p["epoch"] == 0 or fetch_epoch < p["epoch"] or now < p["deadline"]
+                    or not inside(ev)):
                 alive.append(p)
                 out.append(ev)
         self._pending = alive
         return sorted(out, key=lambda e: e.start)
 
+    def _days_of(self, ev) -> list:
+        """그 일정이 걸친 날들 — 몇 해짜리 일정은 보이는 달 둘레만."""
+        first, last = google_client.ev_days(ev)
+        if first == last:
+            return [first]
+        a, b = month_window(self.cal.yearShown(), self.cal.monthShown())
+        if (last - first).days > 400:
+            first, last = max(first, a), min(last, b)
+        return [first + timedelta(days=i) for i in range((last - first).days + 1)]
+
     def _mark_dates(self):
-        # 날짜별 일정명을 달력 칸에 직접 표시하도록 맵 구성
+        # 날짜별 일정명을 달력 칸에 직접 표시하도록 맵 구성 — 여러 날 일정은 걸친 날마다(v1.81)
         by_date: dict = {}
         for ev in sorted(self.events, key=lambda e: e.start):
-            d = ev.start.date()
-            tm = "" if not ev.has_time else ev.start.strftime("%H:%M")
-            by_date.setdefault(d, []).append((tm, ev.summary))
+            for d in self._days_of(ev):
+                by_date.setdefault(d, []).append((google_client.day_text(ev, d), ev.summary))
         self.cal.set_events(by_date)
 
     def _on_day_selected(self, qd: QDate):
@@ -703,7 +831,8 @@ class CalendarWindow(QWidget):
         # config.DAY_NAMES 는 1=일 … 7=토 이고, isoweekday() 는 월=1 … 일=7 이라
         # %7+1 로 자리를 맞춘다.
         dow = config.kdow(d)
-        day_evs = sorted([e for e in self.events if e.start.date() == d],
+        day_evs = sorted([e for e in self.events
+                          if google_client.ev_overlaps(e, d, d + timedelta(days=1))],
                          key=lambda e: e.start)
         self.lbl_day.setText(f"{d:%Y-%m-%d} ({dow}) 일정  {len(day_evs)}건")
         self.lst.clear()
@@ -713,7 +842,9 @@ class CalendarWindow(QWidget):
             self.lst.addItem(li)
             return
         for i, e in enumerate(day_evs):
-            li = QListWidgetItem(f"{e.time_text()}  {e.summary}")
+            first, last = google_client.ev_days(e)
+            span = f"  ({first:%m-%d} ~ {last:%m-%d})" if last != first else ""
+            li = QListWidgetItem(f"{google_client.day_text(e, d) or '종일'}  {e.summary}{span}")
             li.setData(Qt.UserRole, e)      # 수정/삭제에 쓸 원본 일정
             # 읽기 좋게 크게, 그리고 달력 칸과 **같은 색**으로 칠한다.
             # ⚠️ 색은 EventCalendar.chip_bg 를 그대로 쓴다. 두 곳이 같은 순서
@@ -741,16 +872,17 @@ class CalendarWindow(QWidget):
             return None
         return ev
 
-    def _edit_selected(self):
-        ev = self._selected_event()
+    def _edit_selected(self, ev=None, fill=None):
+        ev = ev or self._selected_event()
         if ev is None:
             return
         cals = self.calendars or [{"id": ev.cal_id or "primary",
                                    "name": "내 캘린더", "primary": True}]
-        dlg = AddEventDialog(ev.start.date(), cals, self, event=ev)
+        dlg = AddEventDialog(ev.start.date(), cals, self, event=ev, fill=fill)
         if dlg.exec() != QDialog.Accepted:
             return
         vals = dlg.values()
+        self._retry = (ev, vals)          # 저장이 실패하면 이 내용으로 다시 연다(v1.81)
         end_time, end_day = keep_span(ev, vals["day"], vals["all_day"], vals.get("time"))
 
         def worker():
@@ -776,6 +908,7 @@ class CalendarWindow(QWidget):
                 "삭제하면 휴대폰 등 다른 기기에서도 사라집니다.") != QMessageBox.Yes:
             return
 
+        self._retry = None
         # 화면에서 먼저 지운다 (되돌리기는 실패 응답에서 새로고침으로 처리)
         self.events = [e for e in self.events
                        if getattr(e, "event_id", "") != ev.event_id]
@@ -791,23 +924,34 @@ class CalendarWindow(QWidget):
 
     def _on_changed(self, err: str, msg: str):
         """수정/삭제 결과 처리 — 어느 쪽이든 서버 기준으로 다시 맞춘다."""
-        if err:
-            QMessageBox.warning(self, config.APP_NAME, "실패했습니다:\n" + err)
+        retry, self._retry = self._retry, None
         self._epoch += 1
         self.reload()
+        if err:
+            QMessageBox.warning(self, config.APP_NAME, "실패했습니다:\n" + err
+                                + ("\n\n방금 쓴 내용으로 창을 다시 엽니다." if retry else ""))
+            if retry:
+                self._edit_selected(*retry)
+            return
+        # 본창의 '이번주 일정' · 알람 · 바탕화면 캘린더도 새로 받는다(v1.81)
+        fetch = getattr(self.parent(), "fetch_all_async", None)
+        if callable(fetch):
+            fetch()
 
     # ---- 추가 ----
-    def _add_for_selected(self):
+    def _add_for_selected(self, fill=None):
         if getattr(self, "_adding", False):
             return                 # 앞의 추가가 아직 올라가는 중이다
         qd = self.cal.selectedDate()
         d = date(qd.year(), qd.month(), qd.day())
         # 캘린더 목록을 아직 못 받았어도 기본 캘린더로 바로 추가할 수 있게 한다
         cals = self.calendars or [{"id": "primary", "name": "내 캘린더", "primary": True}]
-        dlg = AddEventDialog(d, cals, self)
+        dlg = AddEventDialog(d, cals, self, fill=fill)
         if dlg.exec() != QDialog.Accepted:
             return
         vals = dlg.values()
+        # 번호를 미리 정해 보낸다(v1.81) — 구글에는 들어갔는데 답만 못 받은 뒤 다시 저장해도 하나만 남는다
+        vals["new_id"] = (fill or {}).get("new_id") or uuid.uuid4().hex
         d = vals["day"]          # 대화상자에서 날짜를 바꿨을 수 있다
 
         # ── 네트워크보다 먼저 화면에 그린다 (POST 가 오래 걸려도 즉시 보인다) ──
@@ -818,7 +962,7 @@ class CalendarWindow(QWidget):
             start, has_time = datetime(d.year, d.month, d.day, t.hour, t.minute), True
         ev = google_client.CalEvent(start=start, has_time=has_time,
                                     summary=vals["title"], uid="")
-        pend = {"ev": ev, "epoch": 0,
+        pend = {"ev": ev, "epoch": 0, "vals": vals,
                 "deadline": datetime.now() + timedelta(seconds=PENDING_GRACE_SEC)}
         self._pending.append(pend)
         self.events = sorted(list(self.events) + [ev], key=lambda e: e.start)
@@ -832,7 +976,7 @@ class CalendarWindow(QWidget):
                 real = google_client.insert_event(
                     self.auth, vals["calendar_id"], vals["title"], d,
                     start_time=None if vals["all_day"] else vals["time"],
-                    all_day=vals["all_day"], reminder_minutes=rmin)
+                    all_day=vals["all_day"], reminder_minutes=rmin, new_id=vals["new_id"])
                 self.sig_added.emit(pend, real, "")
             except Exception as e:
                 self.sig_added.emit(pend, None, str(e))
@@ -861,7 +1005,9 @@ class CalendarWindow(QWidget):
             except ValueError:
                 pass
             self._redraw()
-            QMessageBox.warning(self, config.APP_NAME, "일정 추가 실패:\n" + err)
+            QMessageBox.warning(self, config.APP_NAME, "일정 추가 실패:\n" + err
+                                + "\n\n방금 쓴 내용으로 창을 다시 엽니다.")
+            self._add_for_selected(pend.get("vals"))
             return
 
         self._epoch += 1

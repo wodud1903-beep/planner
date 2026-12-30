@@ -625,6 +625,15 @@ class MainWindow(QMainWindow):
             self._desk.turned_off.connect(lambda: self._desk_sync_ui(False))
         self._desk.turn_on()
 
+    def _calendars_clear(self):
+        """로그아웃 · 다른 계정(v1.81) — 바탕화면 캘린더 · 캘린더 창에 앞 계정의 일정을 남기지 않는다."""
+        for w in (self._desk, getattr(self, "_cal_win", None)):
+            if w is not None:
+                try:
+                    w.clear()
+                except Exception:
+                    pass
+
     def _desk_sync_ui(self, on: bool):
         """트레이 줄(✓) · 캘린더 창 단추를 지금 상태로 — 서로 다시 부르지 않게 신호를 막고."""
         if hasattr(self, "act_desk"):
@@ -783,6 +792,7 @@ class MainWindow(QMainWindow):
         if before != email:
             # 지난번 계정과 다르다(또는 처음) — 이 계정 폴더로 다시 읽는다.
             # 들고 있던 시트 줄은 다른 계정 시트의 것일 수 있다 → 비우고 새로 읽는다.
+            self._calendars_clear()
             if before:
                 self._reset_sheet_cache()
                 self._auto_load_started = False
@@ -4488,6 +4498,7 @@ class MainWindow(QMainWindow):
             else:
                 self.cal_events = []
                 self.gtasks = []
+                self._calendars_clear()
                 self.refresh_calendar()
                 self.refresh_todo()
         elif accepted:
@@ -4519,6 +4530,7 @@ class MainWindow(QMainWindow):
         self._apply_carry()
         self.lbl_account.setText("")
         self.cal_events, self.gtasks = [], []
+        self._calendars_clear()
         self.refresh_calendar()
         self.refresh_todo()
 

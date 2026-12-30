@@ -73,6 +73,8 @@ EVENTS = [
     ev("[출고 1개월] 김상현", DAY),
     ev("치과 예약", DAY),
 ]
+# 캘린더 창은 달을 넘기면 그 달을 새로 받는다(v1.81) — 구간을 주는 조회에는 위 일정을 돌려준다
+google_client.fetch_calendar_events = lambda *a, **k: list(EVENTS) if k.get("start") else []
 
 
 def customer(name, row, model="", deliver=""):
